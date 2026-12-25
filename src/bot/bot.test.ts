@@ -47,6 +47,13 @@ describe('loadBotConfig', () => {
     expect(() => loadBotConfig({ ...base, GAMELINK_TOKEN_FILE: '/etc/gl/token' }, '/r')).toThrow(/GAMELINK_SOCKET/);
     expect(() => loadBotConfig({ ...base, DISCORD_GALLERY_THREAD: 'adventure-log' }, '/r')).toThrow(/must differ/);
   });
+  test('one line names every setting that is missing', () => {
+    const missing = (env: Record<string, string>) => { try { loadBotConfig(env, '/r'); return ''; } catch (err) { return (err as Error).message; } };
+    expect(missing({})).toBe('missing settings: DISCORD_TOKEN, DISCORD_CHANNEL_ID, RS_ACCOUNT, RS_PASSWORD (docs/running-the-bot.md#settings-reference)');
+    // Gamelink holds the password in split mode, and the entries of GUILDS_FILE name their own channel, account and password.
+    expect(missing({ GAMELINK_SOCKET: '/run/gl.sock' })).toStartWith('missing settings: DISCORD_TOKEN, DISCORD_CHANNEL_ID, RS_ACCOUNT (');
+    expect(missing({ GUILDS_FILE: 'guilds.json' })).toStartWith('missing settings: DISCORD_TOKEN (');
+  });
   test('the demo world needs RS_ALLOW_DEMO=1', () => {
     expect(() => loadBotConfig({ ...base, RS_SERVER_HOST: '' }, '/r')).toThrow(/RS_ALLOW_DEMO/);
     expect(loadBotConfig({ ...base, RS_SERVER_HOST: '', RS_ALLOW_DEMO: '1' }, '/r').game.serverHost).toBe('rs-sdk.maxbittker.com');
@@ -61,7 +68,7 @@ describe('loadBotConfig', () => {
   test('needs a role or an explicit allow-everyone', () => {
     const { DISCORD_ALLOWED_ROLE_ID: _, ...noRole } = base;
     expect(() => loadBotConfig(noRole, '/r')).toThrow(/DISCORD_ALLOW_EVERYONE/);
-    expect(loadBotConfig({ ...noRole, DISCORD_ALLOW_EVERYONE: '1' }, '/r').allowedRoleId).toBeNull();
+    expect(loadBotConfig({ ...noRole, DISCORD_ALLOW_EVERYONE: '1' }, '/r').guilds[0]!.allowedRoleId).toBeNull();
   });
   test('model settings and the instruction time limit', () => {
     const c = loadBotConfig({ ...base, AI_MODEL: 'claude-opus-5-5', ESCALATION_MODEL: 'none', AI_MAX_INSTRUCTION_MIN: '30' }, '/r');
@@ -137,7 +144,7 @@ describe('GUILDS_FILE', () => {
       .toEqual([['alpha', 7800, 'acca', 'secretA', 'rsbox', '423456789012345678'], ['beta', 7801, 'accb', 'secretB', 'rsbox2', null]]);
     expect(c.guilds[0]!.dataDir.replace(/\\/g, '/')).toMatch(/\/d\/alpha$/);
     expect(c.guilds[1]!.dataDir.replace(/\\/g, '/')).toMatch(/\/d\/b$/);
-    expect(c.channelId).toBe('323456789012345678');
+    expect(c.guilds[0]!.channelId).toBe('323456789012345678');
   });
   test('the password comes only from the named variable, and errors never print it', () => {
     const { PW_BETA: _, ...noPw } = env;

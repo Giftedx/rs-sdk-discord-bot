@@ -31,6 +31,10 @@ function run(args: string[], env: Record<string, string>, cwd?: string) {
   return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString() };
 }
 
+/** The name that server-backup.sh gives an archive of that time: rs-discord-bot-<YYYYmmddTHHMMSSZ>.tar.gz. */
+const backupName = (hoursAgo = 0) =>
+  `rs-discord-bot-${new Date(Date.now() - hoursAgo * 3_600_000).toISOString().replace(/[-:]|\.\d+/g, '')}.tar.gz`;
+
 function firewallStubs(p: (n: string) => string) {
   mkdirSync(p('bin'));
   stub(p, 'id', '[ "$1" = -u ] && echo 0; exit 0');
@@ -191,14 +195,17 @@ test.skipIf(!bash)('restore test opens the database of the newest backup and lea
     mkdirSync(p('t'));
     // Relative paths: the tar of Git Bash reads "C:" as a remote host.
     const tar = (name: string, parts: string) => run(['-c', `tar -czf bk/${name} -C stage ${parts}`], {}, dir);
+    const newest = backupName(24);
     expect(tar('rs-discord-bot-20260101T000000Z.tar.gz', 'secrets').code).toBe(0);
-    expect(tar('rs-discord-bot-20260102T000000Z.tar.gz', 'secrets data').code).toBe(0);
+    expect(tar(newest, 'secrets data').code).toBe(0);
+    // A name that server-backup.sh does not write sorts last. It is not the newest backup.
+    expect(tar('rs-discord-bot-keep.tar.gz', 'secrets').code).toBe(0);
     const env = {
       PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`, BACKUP_DIR: 'bk', TMPDIR: 't', BUN: fwd(process.execPath),
       GAMELINK_ETC: 'no-gamelink-etc', SQLITE3: 'nonexistent-sqlite3', RUNUSER_LOG: p('runuser.log'),
     };
     const r = run([script('server-restore-test.sh')], env, dir);
-    expect(r.out).toContain('rs-discord-bot-20260102T000000Z.tar.gz');
+    expect(r.out).toContain(`archive bk/${newest} (`);
     expect(r.out).toContain('integrity_check ok, 1 tables');
     expect(r.out).toContain('restore test passed');
     expect(r.code).toBe(0);
@@ -209,6 +216,59 @@ test.skipIf(!bash)('restore test opens the database of the newest backup and lea
     expect(old.out).toContain('FAILED data/bot.sqlite is not in the archive');
   });
 }, 30_000);
+
+test.skipIf(!bash)('restore test fails on a newest backup that is older than 72 h, but not when the operator named the archive', () => {
+  withDir((p, dir) => {
+    mkdirSync(p('bin'));
+    stub(p, 'id', '[ "$1" = -u ] && echo 0; exit 0');
+    runuserLogStub(p);
+    mkdirSync(p('stage/secrets'), { recursive: true });
+    mkdirSync(p('stage/data'));
+    writeFileSync(p('stage/secrets/bot.env'), 'X=1\n');
+    const db = new Database(join(dir, 'stage', 'data', 'bot.sqlite'));
+    db.run('CREATE TABLE t (a INTEGER)');
+    db.close();
+    mkdirSync(p('bk'));
+    mkdirSync(p('t'));
+    const env = {
+      PATH: stubPath(p), BACKUP_DIR: 'bk', TMPDIR: 't', BUN: fwd(process.execPath), GAMELINK_ETC: 'no-gamelink-etc',
+      SQLITE3: 'nonexistent-sqlite3', RUNUSER_LOG: p('runuser.log'),
+    };
+    const archive = (hoursAgo: number) => {
+      const name = backupName(hoursAgo);
+      expect(run(['-c', `tar -czf bk/${name} -C stage secrets data`], {}, dir).code).toBe(0);
+      return name;
+    };
+
+    const old = archive(96);
+    const stale = run([script('server-restore-test.sh')], env, dir);
+    expect(stale.out).toContain('rs-restore-test: FAILED the newest backup is 96 h old (limit 72 h).');
+    expect(stale.out).toContain('systemctl enable --now rs-backup.timer');
+    // The archive itself is good, and the operator sees that too.
+    expect(stale.out).toContain('integrity_check ok, 1 tables');
+    expect(stale.out).toContain('restore test FAILED');
+    expect(stale.code).toBe(1);
+
+    const named = run([script('server-restore-test.sh'), `bk/${old}`], env, dir);
+    expect(named.out).toContain('restore test passed');
+    expect(named.code).toBe(0);
+
+    // Two days: a host that was off for a day or two gives no false alert.
+    archive(48);
+    const recent = run([script('server-restore-test.sh')], env, dir);
+    expect(recent.out).toContain('restore test passed');
+    expect(recent.code).toBe(0);
+  });
+}, 30_000);
+
+test('the script that pulls a backup warns at the age at which the restore test fails', () => {
+  const pull = readFileSync(script('backup-pull.ps1'), 'utf8');
+  const limit = /^MAX_AGE_H=(\d+)$/m.exec(readFileSync(script('server-restore-test.sh'), 'utf8').replace(/\r\n/g, '\n'))?.[1];
+  expect(limit).toBe('72');
+  const warning = pull.split(/\r?\n/).find(l => l.includes('Write-Warning'));
+  expect(warning).toContain(`if ($ageHours -ge ${limit}) { Write-Warning "On the server, the newest backup is $ageHours h old (limit ${limit} h).`);
+  expect(warning).not.toMatch(/exit|throw/);
+});
 
 test.skipIf(!bash)('restore test refuses a ".." path that comes before a long listing', () => {
   withDir((p, dir) => {
@@ -423,6 +483,39 @@ test.skipIf(!bash)('alert handles an empty stamp file, validates env readability
     expect(emptyStamp.code).toBe(0);
     expect(emptyStamp.out).toContain('HTTP status 200');
     expect(readFileSync(p('curl.log'), 'utf8')).toBe('https://discord.com/api/v10/channels/22222222222222222/messages\n');
+  });
+}, 30_000);
+
+test.skipIf(!bash)('alert: an outage of Discord ends with exit 75 so that systemd tries again, a refusal with exit 1, and only a delivered message leaves a stamp', () => {
+  withDir(p => {
+    mkdirSync(p('bin'));
+    stub(p, 'systemctl', 'echo failed\nexit 0');
+    // curl prints 000 and fails when it gets no answer.
+    stub(p, 'curl', 'printf "%s" "$HTTP_CODE"\n[ "$HTTP_CODE" != 000 ]');
+    writeFileSync(p('bot.env'), 'DISCORD_TOKEN=tok-123\nDISCORD_CHANNEL_ID=11111111111111111\nALERT_CHANNEL_ID=22222222222222222\n');
+    const alert = (code: string) => run([script('server-alert.sh'), 'rs-discord-bot.service'], {
+      APP_DIR: p('.'), ENV_FILE: p('bot.env'), ALERT_WAIT_SEC: '0', SYSTEMCTL: p('bin/systemctl'), CURL: p('bin/curl'), HTTP_CODE: code,
+    });
+    const stamp = p('data/alert-rs-discord-bot.service.last');
+    for (const code of ['000', '429', '500', '503']) {
+      const r = alert(code);
+      expect({ code, exit: r.code }).toEqual({ code, exit: 75 });
+      expect(r.out).toContain(`message about rs-discord-bot.service not delivered, HTTP status ${code}; the next try is in 5 min`);
+      expect(r.out).not.toContain('sent to Discord');
+      expect(existsSync(stamp)).toBe(false);
+    }
+    for (const code of ['401', '403', '404']) {
+      const r = alert(code);
+      expect({ code, exit: r.code }).toEqual({ code, exit: 1 });
+      expect(r.out).toContain(`not delivered, HTTP status ${code}; check DISCORD_TOKEN, ALERT_CHANNEL_ID`);
+      expect(existsSync(stamp)).toBe(false);
+    }
+    // Discord is back: the message goes out, and the next hour stays quiet.
+    const sent = alert('200');
+    expect(sent.code).toBe(0);
+    expect(sent.out).toContain('sent to Discord, HTTP status 200');
+    expect(existsSync(stamp)).toBe(true);
+    expect(alert('200').out).toContain('less than an hour ago');
   });
 }, 30_000);
 
@@ -812,6 +905,7 @@ test.skipIf(!bash)('server-deploy-check detects matching vs drifted scripts, uni
     chmodSync(p('bin/bun-stub'), 0o755);
     stub(p, 'stat', 'echo "${STAT_OUT:-root 0 755}"');
     stub(p, 'systemd-analyze', '[ "${VERIFY_FAIL:-}" = 1 ] && exit 1; exit 0');
+    stub(p, 'systemctl', 'echo active');
 
     const env = (extra: Record<string, string> = {}) => ({
       PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`,
@@ -908,6 +1002,7 @@ test.skipIf(!bash || !timeoutBin || swapTools.some(([, path]) => !path))('server
       chmodSync(p('bin/bun-stub'), 0o755);
       stub(p, 'stat', 'echo "root 0 755"');
       stub(p, 'systemd-analyze', 'exit 0');
+      stub(p, 'systemctl', 'echo active');
       // Each program that can open the file swaps it first, once: the type check has passed by then,
       // and the open that follows meets the FIFO or the link.
       for (const [name, real] of swapTools) {
@@ -1006,6 +1101,7 @@ test.skipIf(!bash)('server-deploy-check validates rs-boxd.socket, optional drop-
     chmodSync(p('bin/bun-stub'), 0o755);
     stub(p, 'stat', 'if [ -n "${BAD_STAT_PATH:-}" ] && [ "$3" = "$BAD_STAT_PATH" ]; then echo "$BAD_STAT_OUT"; else case "$3" in */rs-server-*) echo "root 0 755" ;; *) echo "root 0 644" ;; esac; fi');
     stub(p, 'systemd-analyze', 'shift; printf "%s\\n" "$@" >"$VERIFY_LOG"; exit 0');
+    stub(p, 'systemctl', 'echo active');
 
     const env = (extra: Record<string, string> = {}) => ({
       PATH: `${join(p('bin'))}${delimiter}${process.env.PATH ?? ''}`,
@@ -1245,6 +1341,7 @@ test.skipIf(!bash)('server-deploy-check ignores unrelated rs* units and allows o
     chmodSync(p('bin/bun-stub'), 0o755);
     stub(p, 'stat', 'case "$3" in */rs-server-*) echo "root 0 755" ;; *) echo "root 0 644" ;; esac');
     stub(p, 'systemd-analyze', 'exit 0');
+    stub(p, 'systemctl', 'echo active');
 
     // Unrelated masked system unit matching rs*.service must not be checked or fail.
     expect(run(['-c', 'ln -s /dev/null systemd/rsyslog.service'], {}, dir).code).toBe(0);
@@ -1691,7 +1788,7 @@ test.skipIf(!bash)('restore test runs sqlite3 only as nobody, on a copy of the a
     writeFileSync(p('stage/data/bot.sqlite'), 'SQLite format 3\0');
     mkdirSync(p('bk'));
     mkdirSync(p('t'));
-    expect(run(['-c', 'tar -czf bk/rs-discord-bot-20260108T000000Z.tar.gz -C stage secrets data'], {}, dir).code).toBe(0);
+    expect(run(['-c', `tar -czf bk/${backupName()} -C stage secrets data`], {}, dir).code).toBe(0);
     const r = run([script('server-restore-test.sh')], {
       PATH: stubPath(p), BACKUP_DIR: 'bk', TMPDIR: 't', BUN: '/nonexistent-bun', GAMELINK_ETC: 'no-gamelink-etc',
       RUNUSER_LOG: p('runuser.log'), SQLITE_LOG: p('sqlite.log'),
@@ -1721,7 +1818,7 @@ test.skipIf(!bash)('restore test uses bun:sqlite as nobody when SQLITE3 names no
     db.close();
     mkdirSync(p('bk'));
     mkdirSync(p('t'));
-    expect(run(['-c', 'tar -czf bk/rs-discord-bot-20260109T000000Z.tar.gz -C stage secrets data'], {}, dir).code).toBe(0);
+    expect(run(['-c', `tar -czf bk/${backupName()} -C stage secrets data`], {}, dir).code).toBe(0);
     const r = run([script('server-restore-test.sh')], {
       PATH: stubPath(p), BACKUP_DIR: 'bk', TMPDIR: 't', BUN: fwd(process.execPath), GAMELINK_ETC: 'no-gamelink-etc',
       SQLITE3: 'nonexistent-sqlite3', RUNUSER_LOG: p('runuser.log'),
@@ -1928,6 +2025,57 @@ test('Dependabot updates bun.lock, keeps puppeteer pinned, and a weekly read-onl
   // Actions stay SHA-pinned, as in ci.yml.
   for (const s of steps) if (s.uses) expect(s.uses).toMatch(/@[0-9a-f]{40}$/);
 });
+
+test('Dependabot proposes a new version of a package or an action only 7 days after its release', () => {
+  const { updates } = Bun.YAML.parse(repoFile('.github/dependabot.yml')) as { updates: Array<{ 'package-ecosystem': string; cooldown?: unknown }> };
+  expect(updates.map(u => [u['package-ecosystem'], u.cooldown])).toEqual([['github-actions', { 'default-days': 7 }], ['bun', { 'default-days': 7 }]]);
+});
+
+// The merge job reads GitHub through gh and jq. gh is a stand-in that answers from files.
+test.skipIf(!bash || !Bun.which('jq'))('merge-dependabot.yml merges a minor or patch update, and leaves a change of the major version for a person', () => {
+  const workflow = Bun.YAML.parse(repoFile('.github/workflows/merge-dependabot.yml')) as Workflow;
+  const step = workflow.jobs!.merge!.steps![0]!.run!;
+  withDir(p => {
+    mkdirSync(p('bin'));
+    stub(p, 'gh', [
+      'expr=.; method=GET; url=""; shift',
+      'while [ $# -gt 0 ]; do case "$1" in',
+      '  --jq) expr="$2"; shift 2 ;; --method) method="$2"; shift 2 ;; -f) shift 2 ;; --paginate) shift ;; *) url="$1"; shift ;;',
+      'esac; done',
+      'case "$method $url" in',
+      `  "PUT repos/owner/repo/pulls/46/merge") echo merged >>"$GH_DIR/log"; echo '{"merged":true}'; exit 0 ;;`,
+      '  "GET repos/owner/repo/pulls/46") file=pr ;;',
+      '  "GET repos/owner/repo/commits/headsha") file=commit ;;',
+      '  "GET repos/owner/repo/actions/runs/7/jobs?per_page=100") file=jobs ;;',
+      '  *) echo "unexpected: $method $url" >&2; exit 1 ;;',
+      'esac',
+      'jq -r "$expr" "$GH_DIR/$file.json"',
+    ].join('\n'));
+    const json = (name: string, value: unknown) => writeFileSync(p(`${name}.json`), JSON.stringify(value));
+    json('event', { workflow_run: { id: 7, path: '.github/workflows/ci.yml', head_sha: 'headsha', pull_requests: [{ number: 46, base: { sha: 'basesha' } }] } });
+    json('pr', {
+      user: { login: 'dependabot[bot]', type: 'Bot' }, state: 'open', draft: false, mergeable: true, mergeable_state: 'clean',
+      base: { ref: 'main', sha: 'basesha' }, head: { ref: 'dependabot/bun/a-1.23.0', sha: 'headsha', repo: { full_name: 'owner/repo' } },
+    });
+    json('jobs', { jobs: ['check', 'windows', 'browser-tests'].map(name => ({ name, conclusion: 'success' })) });
+    /** Runs the step on a commit of Dependabot with these packages, and tells whether it merged. */
+    const merge = (...types: (string | null)[]) => {
+      const list = types.map((t, i) => `- dependency-name: package-${i}\n  dependency-version: 2.0.0\n  dependency-type: direct:production${t ? `\n  update-type: ${t}` : ''}`);
+      json('commit', { commit: { message: `Bump package-0 from 1.0.0 to 2.0.0\n\nBumps package-0.\n\n---\nupdated-dependencies:\n${list.join('\n')}\n...\n\nSigned-off-by: dependabot[bot] <support@github.com>` } });
+      rmSync(p('log'), { force: true });
+      const r = run(['-c', step], { PATH: stubPath(p), GH_DIR: p('.'), GITHUB_EVENT_PATH: p('event.json'), GITHUB_REPOSITORY: 'owner/repo' });
+      return { code: r.code, merged: existsSync(p('log')), waits: r.out.includes('A person reviews and merges it.') };
+    };
+    const [major, minor, patch] = ['major', 'minor', 'patch'].map(t => `version-update:semver-${t}`) as [string, string, string];
+    expect(merge(minor)).toEqual({ code: 0, merged: true, waits: false });
+    expect(merge(patch, minor)).toEqual({ code: 0, merged: true, waits: false });
+    // A waiting pull request is no failed run.
+    expect(merge(major)).toEqual({ code: 0, merged: false, waits: true });
+    expect(merge(patch, major)).toEqual({ code: 0, merged: false, waits: true });
+    expect(merge(null)).toEqual({ code: 0, merged: false, waits: true });
+    expect(merge()).toEqual({ code: 0, merged: false, waits: true });
+  });
+}, 30_000);
 
 test('the backup header says, as the script does, that bot.sqlite needs sqlite3 or bun and only other databases fall back to a plain copy', () => {
   const text = repoFile('scripts/server-backup.sh');

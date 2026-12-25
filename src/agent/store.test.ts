@@ -26,8 +26,8 @@ describe('store', () => {
     s.saveScript('fish', 'Fish', 'return 2;');
     expect(s.listScripts()[0]!.knownGoodAt).toBeUndefined();
     s.markScriptRun('fish', true);
-    expect(() => s.deleteScript('fishes')).toThrow('no script named fishes');
-    s.deleteScript('fish');
+    expect(() => s.archiveScript('fishes', 'old')).toThrow('no script named fishes');
+    s.archiveScript('fish', 'old');
     s.saveScript('fish', 'Fish', 'return 3;');
     expect(s.listScripts()[0]!.knownGoodAt).toBeUndefined();
     // No script: no mark file.
@@ -35,12 +35,12 @@ describe('store', () => {
     expect(s.listScripts().map(x => x.name)).toEqual(['fish']);
   });
 
-  test('saves, lists, reads and deletes a script', () => {
+  test('saves, lists, reads and archives a script', () => {
     const s = createStore(mkdtempSync(join(tmpdir(), 'store-')));
     s.saveScript('chop-trees', 'Chop trees\nnear Lumbridge', 'await bot.chopTree();');
     expect(s.listScripts()).toMatchObject([{ name: 'chop-trees', description: 'Chop trees near Lumbridge', lines: 2, hasGoodBackup: false, version: 1 }]);
     expect(s.readScript('chop-trees')).toContain('await bot.chopTree();');
-    s.deleteScript('chop-trees');
+    s.archiveScript('chop-trees', 'old');
     expect(s.listScripts()).toEqual([]);
   });
 
@@ -156,7 +156,7 @@ describe('store', () => {
     expect(readdirSync(join(dir, 'notes-archive'))).toHaveLength(20);
   });
 
-  test('markScriptRun(true) pins the known-good version; deleteScript removes every version', () => {
+  test('markScriptRun(true) pins the known-good version; archiveScript takes every version away', () => {
     const dir = mkdtempSync(join(tmpdir(), 'store-good-'));
     const s = createStore(dir);
     s.saveScript('chop', 'Chop', 'return 1;');
@@ -168,7 +168,7 @@ describe('store', () => {
     s.markScriptRun('chop', false);
     expect(s.listScripts()).toMatchObject([{ name: 'chop', description: 'Chop v2', lines: 2, hasGoodBackup: true, version: 2, knownGoodVersion: 1 }]);
     expect(readFileSync(join(dir, 'scripts', 'chop.v1.ts'), 'utf8')).toBe('// Chop\nreturn 1;');
-    s.deleteScript('chop');
+    s.archiveScript('chop', 'old');
     expect(existsSync(join(dir, 'scripts', 'chop.v1.ts'))).toBe(false);
     expect(existsSync(join(dir, 'scripts', 'chop.json'))).toBe(false);
   });

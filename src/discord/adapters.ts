@@ -16,12 +16,11 @@ import {
   type ThreadChannel,
   type User,
 } from 'discord.js';
-import { createRateLimit } from '../shared/concurrency';
 import { asBuffer } from '../shared/runtime';
 import type { LogThread, LogThreadHost } from './adventure-log';
 import type { PostChannel } from './posts';
 import type { ReactionInput } from './queue-votes';
-import { MAX_CARD_BUTTONS, RECENT_CARD_LOOKUP, type CardChannel, type CardMessage, type RecentMessage } from './status-card';
+import { MAX_CARD_BUTTONS, RECENT_CARD_LOOKUP, type CardButton, type CardChannel, type CardMessage, type RecentMessage } from './status-card';
 
 const NO_PINGS = { parse: [] as [] };
 
@@ -46,23 +45,21 @@ function pngFiles(pngs: (Uint8Array | undefined)[], base: string, alt: string): 
 }
 
 function cardPayload(msg: CardMessage, keepAttachment = false) {
-  const capped = msg.buttons.slice(0, MAX_CARD_BUTTONS);
-  const components: ActionRowBuilder<ButtonBuilder>[] = [];
-  for (let i = 0; i < capped.length; i += 5) {
-    components.push(
-      new ActionRowBuilder<ButtonBuilder>().addComponents(
-        capped.slice(i, i + 5).map((b) => {
-          const button = b.url
-            ? new ButtonBuilder().setURL(b.url).setLabel(b.label).setStyle(ButtonStyle.Link)
-            : new ButtonBuilder()
-                .setCustomId(b.id)
-                .setLabel(b.label)
-                .setStyle(b.danger ? ButtonStyle.Danger : ButtonStyle.Secondary);
-          return b.emojiId ? button.setEmoji({ id: b.emojiId }) : button;
-        }),
-      ),
-    );
+  const rows: CardButton[][] = [];
+  for (const b of msg.buttons.slice(0, MAX_CARD_BUTTONS)) {
+    const row = rows.at(-1);
+    if (!row || row.length === 5 || b.newRow) rows.push([b]);
+    else row.push(b);
   }
+  const components = rows.map(row => new ActionRowBuilder<ButtonBuilder>().addComponents(row.map((b) => {
+    const button = b.url
+      ? new ButtonBuilder().setURL(b.url).setLabel(b.label).setStyle(ButtonStyle.Link)
+      : new ButtonBuilder()
+          .setCustomId(b.id)
+          .setLabel(b.label)
+          .setStyle(b.danger ? ButtonStyle.Danger : b.primary ? ButtonStyle.Primary : ButtonStyle.Secondary);
+    return b.emojiId ? button.setEmoji({ id: b.emojiId }) : button;
+  })));
   const base = { content: msg.content, components, allowedMentions: NO_PINGS };
   // discord.js turns any `files` array, even an empty one, into an explicit `attachments` list, and
   // Discord removes every attachment that list leaves out. To keep the frame, send no `files` key.
@@ -178,7 +175,7 @@ export function logThreadHost(channel: TextChannel): LogThreadHost {
 export function postChannel(channel: TextChannel): PostChannel {
   return {
     async send(content, png, opts) {
-      const files = pngFiles([png, ...(opts?.extra ?? [])], 'card', `Picture for: ${content}`);
+      const files = pngFiles([png, ...(opts?.extra ?? [])], 'card', opts?.alt ?? `Picture for: ${content}`);
       const sent = await channel.send({ content, files, allowedMentions: NO_PINGS, ...silentFlags(opts?.silent) });
       // The main post already succeeded. A missing reaction permission cannot cause a second post.
       if (opts?.reaction) void sent.react(opts.reaction).catch(() => {});
@@ -186,28 +183,22 @@ export function postChannel(channel: TextChannel): PostChannel {
   };
 }
 
-const defaultReactionLimiter = createRateLimit(5, 10_000, Date.now, 512);
-
 export interface ReactionInputOptions {
-  shouldCheckUser?: (messageId: string, emoji: string | null) => boolean;
-  allowUser?: (userId: string) => boolean;
+  shouldCheckUser: (messageId: string, emoji: string | null) => boolean;
+  allowUser: (userId: string) => boolean;
 }
 
 /** Maps a messageReactionAdd event to the input of QueueVotes.onReaction without fetching the message. */
 export async function reactionInput(
   reaction: MessageReaction | PartialMessageReaction,
   user: User | PartialUser,
-  shouldCheckUserOrOpts?: ((messageId: string, emoji: string | null) => boolean) | ReactionInputOptions,
+  { shouldCheckUser, allowUser }: ReactionInputOptions,
 ): Promise<ReactionInput | null> {
   try {
     const messageId = reaction.message.id;
     const emoji = reaction.emoji.name;
-    const opts = typeof shouldCheckUserOrOpts === 'function'
-      ? { shouldCheckUser: shouldCheckUserOrOpts }
-      : (shouldCheckUserOrOpts ?? {});
-    if (opts.shouldCheckUser && !opts.shouldCheckUser(messageId, emoji)) return null;
-    const allow = opts.allowUser ?? defaultReactionLimiter;
-    if (typeof user.id === 'string' && user.id.length > 0 && !allow(user.id)) return null;
+    if (!shouldCheckUser(messageId, emoji)) return null;
+    if (typeof user.id === 'string' && user.id.length > 0 && !allowUser(user.id)) return null;
     const u = user.partial ? await user.fetch() : user;
     return { messageId, userId: u.id, userIsBot: u.bot, emoji };
   } catch {

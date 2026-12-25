@@ -301,6 +301,30 @@ describe('runInstruction', () => {
 });
 
 describe('optional tools and wake kinds', () => {
+  test('a request that may be partly done gets no plan that can only do all of it', async () => {
+    const tools = async (request: string, restarted: boolean) => {
+      const { d, calls } = deps([reply([{ type: 'tool_use', id: 'a', name: 'finish', input: { summary: 'Done.' } }])], {
+        playerPos: () => ({ x: 3012, z: 3225 }),
+        interactionState: () => ({ bank: { isOpen: true } }) as never,
+        worldData: { shopCatalog: () => [] } as never,
+      });
+      await runInstruction(d, request, 'alice', new AbortController().signal, 'instruction', { restarted });
+      const { tools, messages } = calls[0] as { tools: { name: string }[]; messages: unknown };
+      return { names: tools.map(t => t.name), plan: JSON.stringify(messages).includes('Available run_steps plan') };
+    };
+    for (const [request, tool] of [['Buy 100 feathers in Port Sarim', 'shop_order'], ['Deposit 1 coin, then withdraw 1 coin, then close the bank', 'run_steps']] as const) {
+      const first = await tools(request, false);
+      expect(first.names).toContain(tool);
+      expect(first.names).not.toContain('run_code');
+      expect(first.plan).toBe(tool === 'run_steps');
+      const again = await tools(request, true);
+      expect(again.names).toContain('run_code');
+      expect(again.names).not.toContain('shop_order');
+      expect(again.names).not.toContain('run_steps');
+      expect(again.plan).toBe(false);
+    }
+  });
+
   const names = (c: unknown) => (c as { tools: { name: string }[] }).tools.map(t => t.name);
 
   test('optional tools are offered only when deps support them', async () => {
@@ -553,7 +577,7 @@ describe('context, diary, time cap and escalation from the start', () => {
     expect(timeouts).toEqual([120_000]);
     expect(r.stopReason).toBe('time_cap');
     expect(r.turns).toBe(1);
-    expect(r.summary).toBe('I ran out of time (time limit reached), so I stopped here.');
+    expect(r.summary).toBe('This request used its time limit, so I stopped.');
   });
 
   test('no maxInstructionMs means no time cap', async () => {
@@ -807,17 +831,18 @@ describe('screenshot pruning', () => {
     expect(trimmed).toContain('characters trimmed from earlier turn');
     expect(trimmed.length).toBeLessThan(3_000);
 
-    // Many medium (<= 4,000-char) tool results across > keepTurns turns stay under 60k, and newest keepTurns stay intact.
+    // An edit leaves at most 30k here, and the next one comes after 50k more. So many medium (<= 4,000-char) tool
+    // results across > keepTurns turns stay under 80k, and newest keepTurns stay intact.
     const medOutputs = Array.from({ length: 32 }, (_, i) => `${i}:`.padEnd(3_000, i % 2 === 0 ? 'a' : 'b'));
     const medMsgs = await runTurns(medOutputs);
-    expect(totalToolChars(medMsgs)).toBeLessThanOrEqual(60_000);
+    expect(totalToolChars(medMsgs)).toBeLessThanOrEqual(80_000);
     expect(toolText(medMsgs, 30).length).toBeGreaterThanOrEqual(3_000);
     expect(toolText(medMsgs, 31).length).toBeGreaterThanOrEqual(3_000);
 
-    // Even hundreds of small turns fall under 60k via omitted backstop while newest keepTurns remain intact.
+    // Even hundreds of small turns fall under 80k via omitted backstop while newest keepTurns remain intact.
     const smallOutputs = Array.from({ length: 250 }, (_, i) => `${i}:`.padEnd(350, 'c'));
     const manyMsgs = await runTurns(smallOutputs);
-    expect(totalToolChars(manyMsgs)).toBeLessThanOrEqual(60_000);
+    expect(totalToolChars(manyMsgs)).toBeLessThanOrEqual(80_000);
     expect(toolText(manyMsgs, 248).length).toBeGreaterThanOrEqual(350);
     expect(toolText(manyMsgs, 249).length).toBeGreaterThanOrEqual(350);
   });
@@ -1483,7 +1508,7 @@ describe('Wave 2 ledger fixes (F-012, F-013, F-014)', () => {
     });
     const rSleep = await runInstruction(dSleep, 'x', 'alice', new AbortController().signal);
     expect(rSleep.stopReason).toBe('month_cap');
-    expect(rSleep.summary).toBe('The monthly spend cap is reached. I stopped.');
+    expect(rSleep.summary).toBe('My budget is used up, so I stopped.');
     expect(sleepCalls).toBe(1);
 
     // 2. overCap() flips true inside callModel when a non-transient error is thrown.
@@ -1503,7 +1528,7 @@ describe('Wave 2 ledger fixes (F-012, F-013, F-014)', () => {
     });
     const rCall = await runInstruction(dCall, 'x', 'alice', new AbortController().signal);
     expect(rCall.stopReason).toBe('month_cap');
-    expect(rCall.summary).toBe('The monthly spend cap is reached. I stopped.');
+    expect(rCall.summary).toBe('My budget is used up, so I stopped.');
 
     // 3. Concurrent budget.reserve() returns null and callModel throws 'monthly spend cap reached' while overCap() is still false.
     const { d: dReserve } = deps([], {
@@ -1514,7 +1539,7 @@ describe('Wave 2 ledger fixes (F-012, F-013, F-014)', () => {
     });
     const rReserve = await runInstruction(dReserve, 'x', 'alice', new AbortController().signal);
     expect(rReserve.stopReason).toBe('month_cap');
-    expect(rReserve.summary).toBe('The monthly spend cap is reached. I stopped.');
+    expect(rReserve.summary).toBe('My budget is used up, so I stopped.');
   });
 
   test('F-013: wrapXmlData escapes closing tags with attributes or extra chars before > in tool outputs and instructions', async () => {
@@ -1959,6 +1984,23 @@ describe('preserved thinking: the history-editing check', () => {
     expect(JSON.stringify(requests.at(-1)!.messages)).toContain('characters trimmed from earlier turn');
   });
 
+  test('25 turns with long jobs edit the history at most 4 times, and between two edits the thinking stays', async () => {
+    const { r, logs, requests } = await run(
+      Array.from({ length: 25 }, (_, i) => ['run_code', { code: `return ${i}`.padEnd(3_000, ' ') }] as Step),
+      { maxTurns: 40, runJob: async () => ({ exitCode: 0, output: 'y'.repeat(6_000), timedOut: false, aborted: false, durationMs: 1 }) },
+      'z'.repeat(16_000),
+    );
+    expect(logs).toEqual([]);
+    expect(r.stopReason).toBe('finished');
+    expect(requests.length).toBe(26);
+    // A request that does not start with all of the last one met a changed history: it pays for the messages again.
+    const edited = requests.slice(1).map((req, i) => !canon(req.messages).startsWith(canon(requests[i]!.messages).slice(0, -1)));
+    expect(edited.filter(Boolean).length).toBeLessThanOrEqual(4);
+    expect(edited.filter(Boolean).length).toBeGreaterThan(1);
+    // The history stays small: 16K of request, what an edit leaves of the turns, and 50K of growth.
+    expect(Math.max(...requests.map(req => canon(req.messages).length))).toBeLessThan(110_000);
+  });
+
   test('the final wrap-up turn sends the same tools and still runs only notes_write, diary_append and finish', async () => {
     let jobs = 0;
     const { r, logs, requests } = await run(
@@ -2152,6 +2194,29 @@ describe('per-turn time limit of a model call', () => {
     expect(r.stopReason).toBe('error');
     expect(r.summary).toBe('The AI request timed out. Please try again.');
     expect(attempts).toBe(2);
+  });
+
+  test('each call that runs out of time is logged with its size and without its text, and leaves no spend row', async () => {
+    const logs: string[] = [];
+    const rows: string[] = [];
+    let attempts = 0;
+    const { d } = deps([], {
+      sleep: async () => {},
+      log: line => logs.push(line),
+      spend: { add: model => { rows.push(model); return 0; }, spentUsd: () => 0, capUsd: 100, overCap: () => false },
+      callModel: async () => { attempts++; throw new Anthropic.APIUserAbortError(); },
+    });
+    await runInstruction(d, 'chop-a-tree. '.repeat(4_000), 'alice', new AbortController().signal);
+    const lines = logs.filter(l => l.includes('a model call timed out'));
+    expect(attempts).toBe(2);
+    expect(lines).toHaveLength(2);
+    // 52,000 characters of request are 13,000 tokens. The system prompt and the tools come on top.
+    const tokens = Number(/about ([\d,]+) input tokens/.exec(lines[0]!)![1]!.replaceAll(',', ''));
+    expect(tokens).toBeGreaterThan(13_000);
+    expect(tokens).toBeLessThan(60_000);
+    expect(lines[0]).toContain(d.model);
+    expect(logs.join('\n')).not.toContain('chop-a-tree');
+    expect(rows).toEqual([]);
   });
 
   test('a user stop during a model call still stops the instruction', async () => {

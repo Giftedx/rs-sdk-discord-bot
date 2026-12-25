@@ -370,7 +370,9 @@ const wakePriority = (wake: WakeKind): number => (
 // instructions_queue reads only the waiting and running rows. The planner otherwise picks
 // instructions_guild_wake_created and reads every finished autopilot row of the guild.
 export const ACTIVE_WAKE_SQL = "SELECT 1 FROM instructions INDEXED BY instructions_queue WHERE guild = ? AND status IN ('waiting', 'running') AND wake = ? LIMIT 1";
+// The summary names the number.
 const MAX_RESTARTS = 3;
+const GAVE_UP_SUMMARY = 'I restarted three times during this request, so I stopped it.';
 
 // Retain the whole spend chain while a queued or interrupted step can still run.
 const ACTIVE_CHAIN = `SELECT 1 FROM instructions AS active INDEXED BY instructions_queue
@@ -426,25 +428,22 @@ function isDefaultVisibleExclude(excludeTypes: readonly string[]): boolean {
 }
 
 export function openDb(path: string, now: () => number = Date.now) {
-  const db = new Database(path, { create: true, strict: true });
-  db.exec('PRAGMA busy_timeout = 5000;');
-  if (userVersion(db) === 0) {
-    try { db.exec('PRAGMA auto_vacuum = INCREMENTAL;'); } catch { /* ignore if unsupported */ }
-  }
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA cache_size = -1024; PRAGMA temp_store = FILE;');
-  // A DELETE overwrites the freed bytes, so the Discord text, display names and summaries that
-  // pruning removes are not left in the file (or in its backups). ON, not FAST: FAST leaves the
-  // overflow pages of a long row on the freelist unchanged, and a bot.sqlite created before
-  // auto_vacuum keeps its freelist. The setting is per connection, so every open sets it.
-  db.exec('PRAGMA secure_delete = ON;');
-  migrate(db);
-  ensurePerformanceIndexes(db);
+  const db = openFile(path);
+
+  const saveOutcome = (id: number, root: number, outcome: string): void => {
+    db.query(
+      'INSERT INTO request_results (instruction_id, root_id, outcome) VALUES (?, ?, ?) ON CONFLICT (instruction_id) DO UPDATE SET root_id = excluded.root_id, outcome = excluded.outcome',
+    ).run(id, root, outcome);
+  };
+  const reopenResult = (resumedBy: number): void => {
+    db.query('UPDATE request_results SET resumed_by = NULL WHERE resumed_by = ?').run(resumedBy);
+  };
 
   /** Ends a waiting row. It never ran, so the result that it was to take further is open again. */
   const endWaiting = (id: number, summary: string): boolean => {
     const row = db.query("UPDATE instructions SET status = 'stopped', ended_at = ?, summary = ? WHERE id = ? AND status = 'waiting' RETURNING wake, text").get(now(), summary, id) as { wake: string; text: string } | null;
     if (!row) return false;
-    db.query('UPDATE request_results SET resumed_by = NULL WHERE resumed_by = ?').run(id);
+    reopenResult(id);
     // The step before promised this one.
     const root = row.wake === 'continue' ? parseContinuation(row.text)?.rootId : undefined;
     if (root !== undefined) {
@@ -453,7 +452,25 @@ export function openDb(path: string, now: () => number = Date.now) {
     }
     return true;
   };
-  chmodDbFiles(path);
+
+  /**
+   * The row with the newest result, in any state: of the request that this message belongs to, else of this player
+   * (never by display name). A plain reply is no result of a player.
+   */
+  const newestResult = (guild: string, by: { target: string } | { userId: string }): InstructionRow | null => {
+    // "+guild": without it the planner reads every row of the guild to find the few of one message.
+    const [where, value] = 'target' in by
+      ? [`+i.guild = ?1 AND i.id IN (SELECT instruction_id FROM request_results WHERE root_id IN (
+          SELECT id FROM instructions WHERE message_id = ?2 UNION SELECT root_id FROM request_results WHERE receipt_id = ?2))`, by.target]
+      : ["i.guild = ?1 AND i.wake IN ('instruction', 'continue') AND i.status IN ('done', 'stopped') AND i.user_id = ?2 AND (r.outcome <> 'reply' OR (r.outcome IS NULL AND i.wake = 'continue'))", by.userId];
+    const r = db.query(`SELECT i.*, r.root_id AS root FROM instructions i LEFT JOIN request_results r ON r.instruction_id = i.id
+      WHERE ${where} ORDER BY i.ended_at DESC, i.id DESC LIMIT 1`).get(guild, value) as Raw | null;
+    // A next step that was cancelled while it waited has no result, but it ended its request.
+    const root = r && r.root === null ? parseContinuation(r.text as string)?.rootId : undefined;
+    const before = root === undefined ? null
+      : db.query('SELECT * FROM instructions WHERE id = (SELECT MAX(instruction_id) FROM request_results WHERE root_id = ?)').get(root) as Raw | null;
+    return r && toInstruction(before ?? r);
+  };
 
   let spendVer = 0;
   const pausedCache = new Map<string, boolean>();
@@ -509,6 +526,13 @@ export function openDb(path: string, now: () => number = Date.now) {
     waitingByMessage(guild: string, messageId: string): number | null {
       const r = db.query('SELECT id FROM instructions WHERE guild = ? AND status = \'waiting\' AND message_id = ?').get(guild, messageId) as { id: number } | null;
       return r?.id ?? null;
+    },
+    /** The newest row that this Discord message asked for or shows the result of, in any status, or null. */
+    rowByMessage(guild: string, messageId: string): InstructionRow | null {
+      const r = db.query(`SELECT * FROM instructions WHERE +guild = ? AND id IN (
+        SELECT id FROM instructions WHERE message_id = ? UNION SELECT instruction_id FROM request_results WHERE receipt_id = ?
+      ) ORDER BY id DESC LIMIT 1`).get(guild, messageId, messageId) as Raw | null;
+      return r ? toInstruction(r) : null;
     },
     /** The Discord message that asked for this row, or null. */
     messageIdOf(id: number): string | null {
@@ -583,33 +607,36 @@ export function openDb(path: string, now: () => number = Date.now) {
         WHERE guild = ? AND started_at IS NOT NULL AND wake <> 'review'`).get(guild) as { ended: number | null };
       return row.ended;
     },
-    saveRequestOutcome(id: number, root: number, outcome: string): void {
-      db.query(
-        'INSERT INTO request_results (instruction_id, root_id, outcome) VALUES (?, ?, ?) ON CONFLICT (instruction_id) DO UPDATE SET root_id = excluded.root_id, outcome = excluded.outcome',
-      ).run(id, root, outcome);
-    },
+    saveRequestOutcome: saveOutcome,
     linkReceipt(id: number, messageId: string): void {
       db.query('UPDATE request_results SET receipt_id = ? WHERE instruction_id = ?').run(messageId, id);
+    },
+    /** The message that shows the result of this row, or null. */
+    receiptOf(id: number): string | null {
+      const r = db.query('SELECT receipt_id AS receipt FROM request_results WHERE instruction_id = ?').get(id) as { receipt: string | null } | null;
+      return r?.receipt ?? null;
     },
     isReceipt(guild: string, messageId: string): boolean {
       return !!db.query(`SELECT 1 FROM request_results r JOIN instructions i ON i.id = r.instruction_id
         WHERE r.receipt_id = ? AND i.guild = ?`).get(messageId, guild);
     },
+    /** The newest result in the channel from before the result of this row, or null. */
+    resultBefore(guild: string, id: number): number | null {
+      const r = db.query(`SELECT i.id FROM request_results r JOIN instructions i ON i.id = r.instruction_id
+        WHERE i.guild = ? AND i.wake IN ('instruction', 'continue') AND i.status IN ('done', 'stopped') AND i.id <> ? AND r.receipt_id IS NOT NULL
+        ORDER BY i.ended_at DESC, i.id DESC LIMIT 1`).get(guild, id) as { id: number } | null;
+      return r?.id ?? null;
+    },
+    /** The newest result of a request: the row of its last step, or null. */
+    lastResultOf(root: number): number | null {
+      const r = db.query('SELECT instruction_id AS id FROM request_results WHERE root_id = ? ORDER BY instruction_id DESC LIMIT 1').get(root) as { id: number } | null;
+      return r?.id ?? null;
+    },
     requestOutcome(id: number): string | null {
       const row = db.query('SELECT outcome FROM request_results WHERE instruction_id = ?').get(id) as Raw | null;
       return row?.outcome as string ?? null;
     },
-    /**
-     * The results of the last 24 hours that a message can mean: the one it replies to, else the last result
-     * of this player. Never select by display name.
-     */
-    resumeCandidates(guild: string, by: { target: string } | { userId: string }): ResumeTarget[] {
-      const [where, value] = 'target' in by
-        ? ['? IN (step.message_id, root.message_id, r.receipt_id)', by.target]
-        : [`step.id = (SELECT x.instruction_id FROM request_results x JOIN instructions s ON s.id = x.instruction_id
-            WHERE s.guild = step.guild AND s.user_id = ? AND x.outcome <> 'reply' ORDER BY s.ended_at DESC, s.id DESC LIMIT 1)`, by.userId];
-      return db.query(`${RESUME_SQL} AND ${where} ORDER BY step.ended_at DESC, step.id DESC LIMIT 2`).all(guild, now() - DAY_MS, value) as ResumeTarget[];
-    },
+    newestResult,
     /** One result by the ID of its step, or null when it is done, too old or already resumed. */
     resumeTarget(guild: string, id: number): ResumeTarget | null {
       return db.query(`${RESUME_SQL} AND step.id = ?`).get(guild, now() - DAY_MS, id) as ResumeTarget | null;
@@ -704,7 +731,7 @@ export function openDb(path: string, now: () => number = Date.now) {
     story(guild: string, opts: { from?: number; feats?: number; party?: number } = {}): Story {
       const from = opts.from ?? 0;
       const feats = db.query(`SELECT kind, name, value, gain, user AS "by", at FROM feats
-        WHERE guild = ? AND at >= ? AND kind <> 'request' ORDER BY at DESC, id DESC LIMIT ?`).all(guild, from, opts.feats ?? 300) as FeatRow[];
+        WHERE guild = ? AND at >= ? AND kind <> 'request' ORDER BY at DESC, id DESC LIMIT ?`).all(guild, from, opts.feats ?? 5_000) as FeatRow[];
       // MAX(id) makes SQLite take `user` from the newest row, so a renamed player shows the new name.
       const party = (db.query(`SELECT user AS name, MAX(id) AS newest,
           SUM(CASE kind WHEN 'level' THEN gain ELSE 0 END) AS levels, SUM(kind = 'quest') AS quests, SUM(kind = 'request') AS requests
@@ -723,9 +750,9 @@ export function openDb(path: string, now: () => number = Date.now) {
     startInstruction(id: number): boolean {
       return db.query('UPDATE instructions SET status = \'running\', started_at = ? WHERE id = ? AND status = \'waiting\'').run(now(), id).changes === 1;
     },
-    finishInstruction(id: number, status: 'done' | 'stopped', summary: string, usd: number): void {
-      // Only a running row: a row that already ended keeps its result.
-      db.query('UPDATE instructions SET status = ?, ended_at = ?, summary = ?, usd = ? WHERE id = ? AND status = \'running\'').run(status, now(), summary, usd, id);
+    /** Returns false when the row does not run: a row that already ended keeps its result. */
+    finishInstruction(id: number, status: 'done' | 'stopped', summary: string, usd: number): boolean {
+      return db.query('UPDATE instructions SET status = ?, ended_at = ?, summary = ?, usd = ? WHERE id = ? AND status = \'running\'').run(status, now(), summary, usd, id).changes === 1;
     },
     /** Stops one waiting instruction. Returns false when it is not waiting. */
     cancelWaiting(id: number, summary = 'Removed from the queue.'): boolean {
@@ -741,15 +768,41 @@ export function openDb(path: string, now: () => number = Date.now) {
     },
     /**
      * After a restart no instruction runs. Each running row goes back to waiting, and returns the
-     * count of these. A row that was running at MAX_RESTARTS restarts is stopped.
+     * count of these. A row that was running at MAX_RESTARTS restarts is stopped. unshownResults() has
+     * the player requests among those.
      */
     recoverAfterRestart(): number {
       return db.transaction(() => {
         db.query('UPDATE instructions SET restarts = restarts + 1 WHERE status = \'running\'').run();
-        db.query('UPDATE instructions SET status = \'stopped\', ended_at = ?, summary = ? WHERE status = \'running\' AND restarts >= ?')
-          .run(now(), `Stopped: the bot restarted ${MAX_RESTARTS} times while this ran.`, MAX_RESTARTS);
+        const ended = db.query('UPDATE instructions SET status = \'stopped\', ended_at = ?, summary = ? WHERE status = \'running\' AND restarts >= ? RETURNING id, wake, text')
+          .all(now(), GAVE_UP_SUMMARY, MAX_RESTARTS) as { id: number; wake: string; text: string }[];
+        for (const row of ended) {
+          // The outcome is on this row, so a player goes on from here and not from the step before.
+          const root = row.wake === 'instruction' ? row.id : row.wake === 'continue' ? parseContinuation(row.text)?.rootId : undefined;
+          if (root !== undefined) saveOutcome(row.id, root, 'stopped');
+          reopenResult(row.id);
+        }
         return db.query('UPDATE instructions SET status = \'waiting\' WHERE status = \'running\'').run().changes;
       })();
+    },
+    /**
+     * The player requests of the last day that ended with a result that no message shows. The message of the row
+     * `other` can still change to its result, so that row is not here, unless the third restart ended it: that is
+     * news, and it gets a new message.
+     */
+    unshownResults(guild: string, other: number | null): InstructionRow[] {
+      return (db.query(`SELECT i.* FROM instructions i JOIN request_results r ON r.instruction_id = i.id
+        WHERE i.guild = ? AND i.ended_at >= ? AND r.receipt_id IS NULL AND (i.id IS NOT ? OR i.restarts >= ?) ORDER BY i.id`)
+        .all(guild, now() - DAY_MS, other, MAX_RESTARTS) as Raw[]).map(toInstruction);
+    },
+    /**
+     * The newest results of the last day that promised a next step which somebody cancelled: their row is done, and
+     * their outcome is stopped. The bot can stop before their message says so.
+     */
+    brokenPromises(guild: string): number[] {
+      return (db.query(`SELECT i.id FROM instructions i JOIN request_results r ON r.instruction_id = i.id
+        WHERE i.guild = ? AND i.ended_at >= ? AND i.status = 'done' AND r.outcome = 'stopped' AND r.resumed_by IS NULL ORDER BY i.id DESC LIMIT 5`)
+        .all(guild, now() - DAY_MS) as { id: number }[]).map(r => r.id);
     },
 
     // Spend.
@@ -1041,6 +1094,30 @@ export function openDb(path: string, now: () => number = Date.now) {
 }
 
 export type OrchestratorDb = ReturnType<typeof openDb>;
+
+/** Opens the file and brings it to the schema of this program. A file that cannot be used is closed again. */
+function openFile(path: string): Database {
+  const db = new Database(path, { create: true, strict: true });
+  try {
+    db.exec('PRAGMA busy_timeout = 5000;');
+    if (userVersion(db) === 0) {
+      try { db.exec('PRAGMA auto_vacuum = INCREMENTAL;'); } catch { /* ignore if unsupported */ }
+    }
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA cache_size = -1024; PRAGMA temp_store = FILE;');
+    // A DELETE overwrites the freed bytes, so the Discord text, display names and summaries that
+    // pruning removes are not left in the file (or in its backups). ON, not FAST: FAST leaves the
+    // overflow pages of a long row on the freelist unchanged, and a bot.sqlite created before
+    // auto_vacuum keeps its freelist. The setting is per connection, so every open sets it.
+    db.exec('PRAGMA secure_delete = ON;');
+    migrate(db);
+    ensurePerformanceIndexes(db);
+    chmodDbFiles(path);
+    return db;
+  } catch (err) {
+    db.close();
+    throw err;
+  }
+}
 
 function userVersion(db: Database): number {
   return (db.query('PRAGMA user_version').get() as { user_version: number }).user_version;

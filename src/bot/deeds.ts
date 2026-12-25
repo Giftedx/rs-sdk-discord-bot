@@ -5,8 +5,8 @@ import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import { createPageReader, NPC_PAGES, orderOf } from '../events/speech';
 
 export interface Deeds {
-  /** The tiles where the account stood, oldest first, at least TRAIL_GAP tiles apart. */
-  trail: { x: number; z: number; plane: number }[];
+  /** The tiles where the account stood, oldest first, at least TRAIL_GAP tiles apart. `worked`: XP came in there. `banked`: it used the bank there. `got`: a new item came in there. */
+  trail: { x: number; z: number; plane: number; worked?: true; banked?: true; got?: true }[];
   /** The NPCs that spoke, by the name on the page. */
   talked: string[];
   /** Hits of the account by NPC name. */
@@ -16,7 +16,8 @@ export interface Deeds {
 }
 
 const TRAIL_GAP = 4;
-const TRAIL_MAX = 600;
+/** The trail keeps the last places. A longer one loses its start. */
+export const TRAIL_MAX = 600;
 const NAMES_MAX = 100;
 /** An NPC that disappears farther away can be out of view and still alive. */
 const VIEW_TILES = 10;
@@ -40,25 +41,35 @@ export function addDeeds(a: Deeds | undefined, b: Deeds | undefined): Deeds {
   };
 }
 
-type State = Pick<BotWorldState, 'tick' | 'revision' | 'player' | 'nearbyNpcs' | 'recentDialogs' | 'dialog' | 'combatEvents'>;
+type State = Pick<BotWorldState, 'tick' | 'revision' | 'player' | 'skills' | 'bank' | 'nearbyNpcs' | 'recentDialogs' | 'dialog' | 'combatEvents'>;
 
 /**
  * Give it every state, also between requests: the client keeps old pages and hits, and only what is newer
- * than the last state belongs to the running request.
+ * than the last state belongs to the running request. `got`: the poller found a new item in this state.
  */
 export function createDeedsWatcher() {
   let life: unknown;
   let pages = createPageReader();
   let mark: number | null = null;
   let plane: number | null = null;
+  let xp = 0;
+  let stock: string | null = null;
   let targets = new Map<number, { name: string; x: number; z: number; hit: boolean; dead: boolean }>();
   return {
-    observe(s: State | null, into: { deeds?: Deeds } | null): void {
+    observe(s: State | null, into: { deeds?: Deeds } | null, got = false): void {
       const p = s?.player;
       if (!s || !p) return;
       // A new login starts its own ticks and NPC indexes.
       if (life !== p.lifeId) { life = p.lifeId; mark = null; targets.clear(); pages = createPageReader(); }
       const deeds = into ? into.deeds ??= noDeeds() : null;
+      const newXp = (s.skills ?? []).reduce((n, k) => n + k.experience, 0);
+      const worked = xp > 0 && newXp > xp;
+      // A login can show a part of the skills first. That is no loss, and the rest is no gain.
+      if (newXp > xp) xp = newXp;
+      const items = (s.bank?.items ?? []).map(i => i.id + ' ' + i.count).join();
+      // The bot can miss a short visit. New counts at a closed bank show it. The list is empty until the first visit after a login.
+      const banked = s.bank?.isOpen === true || stock !== null && items !== '' && items !== stock;
+      if (items || stock === null) stock = items;
 
       if (deeds) {
         const last = deeds.trail.at(-1);
@@ -66,6 +77,9 @@ export function createDeedsWatcher() {
           deeds.trail.push({ x: p.worldX, z: p.worldZ, plane: p.level });
           if (deeds.trail.length > TRAIL_MAX) deeds.trail.shift();
         }
+        if (worked) deeds.trail.at(-1)!.worked = true;
+        if (banked) deeds.trail.at(-1)!.banked = true;
+        if (got) deeds.trail.at(-1)!.got = true;
       }
 
       const now: typeof targets = new Map();

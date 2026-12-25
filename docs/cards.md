@@ -3,19 +3,19 @@
 [Play in Discord](playing-in-discord.md) · [Our Story](#remember-who-helped) · [Skills](#check-progress) · [Daily recap](#catch-up-on-the-day) · [Render the cards](#render-the-cards) · [Card types](#all-card-types) · [Docs](README.md)
 
 These PNGs come from the [card tab](../src/gamelink/card-tab.ts) and [sample data](../src/cards/samples.ts).
-The examples use invented requests, times, costs and XP. They omit game frames and sprites. Skill badges show letters and item slots can look empty.
+The examples use invented requests, times and XP. They omit game frames and sprites. Skill badges show letters and item slots can look empty.
 
 ## Follow a request
 
-**While the bot plays**, check the public status card. Here the account is training Woodcutting. Two requests are waiting. Cooking trout leads with two votes.
+**While the bot plays**, look at the public status card. It names the place and shows the live view of the game. Under the view come the request that runs now, with the player who asked, and the requests that follow. Here Robin's request chops willows. Alex's trout comes next with two votes, and then Sam's quest.
 
-<a href="assets/card-live-status.png"><img src="assets/card-live-status.png" width="548" alt="Sample status. Autopilot is training Woodcutting from level 31 toward 40. Cooking trout comes before a quest check."></a>
+<a href="assets/card-live-status.png"><img src="assets/card-live-status.png" width="548" alt="Sample status card in Draynor Village. Robin's request chops willows until 40 Woodcutting. Next: Alex's trout with two votes, then Sam's quest. The goal bar shows 31 of 40, about 18 minutes left."></a>
 
-**When a step ends**, read the receipt on **Working on**. In this separate example, Robin set a price limit and a stopping point. The account spent one coin and stopped with 20 logs. **The game shows** lists the facts that the bot found in the game. The red seal means that the game proves every part.
+**When a request ends**, read the receipt. It takes the place of **Working on**, or it comes as a reply to you after two minutes or more. In this separate example, Robin set a price limit and a stopping point. The account spent one coin and stopped with 20 logs. **The game shows** lists the facts that the bot found in the game. The red seal means that the game proves every part.
 
 <a href="assets/card-receipt.png"><img src="assets/card-receipt.png" width="548" alt="Sample receipt. A tinderbox cost 1 of the 5 coins allowed. Robin gained 20 oak logs and 750 Woodcutting XP. Two facts have check marks, and a red seal says Proven."></a>
 
-Check [what each result means](playing-in-discord.md#read-the-result) before you repeat an instruction. Short replies can include the current portrait even if Discord shows an older avatar.
+Check [what each result means](playing-in-discord.md#read-the-result) before you repeat a request. Short replies can include the current portrait even if Discord shows an older avatar.
 
 ## Pick the next move
 
@@ -29,9 +29,8 @@ In Discord, each note also shows a game picture.
 ## Inspect the account
 
 Use the [status card buttons](playing-in-discord.md#read-the-status-card) for private replies.
-The game icons identify the meters, active prayers, bag, quests, total level and combat level.
-The card hides prayer and run energy when the account logs out.
-When the game shows an NPC opponent's health bar, the card can also show their portrait and health percentage.
+**Status** gives you the picture of the public status card, with the queue, the timers and your **Cancel** buttons.
+**More…** opens **Equipment**, **Nearby**, **Prayer**, **Dialogue** and **Market (GE)**, and the links to the threads.
 
 **Inventory** shows free slots, food and teleport spells. The heart shows how much HP the food can restore across all remaining bites.
 For example, a whole cake has three bites of 4 HP each. The bar shows current HP. Eating at full health gives no extra HP.
@@ -74,6 +73,7 @@ One account, many players. **Our Story** keeps the levels, quests and deaths of 
 
 Choose **Our Story** on the status card, use `/story` or ask `show our story`.
 Each shield gets its colour and pattern from the player's name. Several levels of one skill in a day make one line. Levels from a player's request and levels without a player get separate lines.
+The card shows the newest eight lines and counts the older ones.
 A feat of autopilot, a timer or a trigger has no name. A death has no name either.
 After an upgrade, the story starts with the events and requests that the database still holds. An old request without a user ID names a player only if one known player used that display name.
 A player can remove their name with `/story forget_me:true`.
@@ -110,12 +110,13 @@ Missing game files leave the usual skill numbers and XP bars in place.
 
 ## Catch up on the day
 
-The daily recap counts events and names the players whose requests did the most. The chart shows when the account earned XP.
+The daily recap covers the last 24 hours: the XP, the best feats and the players whose requests did the most.
+The chart shows when the account earned the XP. Each column is one hour. The three best skills have their own colour, and grey is every other skill.
 The [operator settings](running-the-bot.md#settings-reference) control the recap time in UTC.
 
-<img src="assets/card-daily-recap.png" width="600" alt="Sample recap. Three level-ups, one death and 55,200 XP. Robin and Alex are the heroes of the day.">
+<img src="assets/card-daily-recap.png" width="600" alt="Sample recap of Friday, 27 November 2026. 55,200 XP, three level-ups, six requests and one death. The best feat is Firemaking 34 to 36, thanks to Robin. Robin and Alex are the heroes of the day.">
 
-<img src="assets/card-xp-chart.png" width="600" alt="Hourly XP over 24 hours. Woodcutting contributed 44,640 XP and Firemaking contributed 10,560 XP to the total of 55,200.">
+<img src="assets/card-xp-chart.png" width="600" alt="A column for each of 24 hours. Woodcutting gave 44,640 XP and Firemaking gave 10,560 XP of the total of 55,200. The best hour has 3,557 XP.">
 
 ## Render the cards
 
@@ -134,7 +135,7 @@ Use Bun 1.5.0 and a non-root account. A [source ZIP](../README.md#try-it) is eno
    bun run cards
    ```
 
-3. Open `measurements/cards/story.png`. The [script](../scripts/draw-cards.ts) writes one PNG for each of the 20 card types. A repeat run replaces files with the same names.
+3. Open `measurements/cards/story.png`. The [script](../scripts/draw-cards.ts) writes one PNG for each of the 19 card types. A repeat run replaces files with the same names.
 
 If you see a browser error, check the [Chromium test guidance](development.md#tests-that-launch-chromium). Keep the sandbox on.
 If the game files are present, the renderer can use skill sprites. Keep the generated files local.
@@ -143,11 +144,11 @@ If the game files are present, the renderer can use skill sprites. Keep the gene
 
 | Where to look | Card types |
 | --- | --- |
-| Public status and instruction results | `live_status`, `instruction_receipt` |
+| Public status, private `/status`, and results | `live_status`, `instruction_receipt` |
 | Milestones and deaths | `level_up`, `death` |
 | Daily recap | `daily_recap`, `xp_chart` |
-| Private `/status` or **Status** | `status` |
-| Status card buttons | `board`, `story`, `skills`, `inventory`, `equipment`, `bank`, `quests`, `ge`, `nearby`, `prayer`, `dialogue` |
+| Status card buttons | `board`, `story`, `skills`, `inventory`, `bank`, `quests` |
+| **More…** on the status card | `equipment`, `nearby`, `prayer`, `dialogue`, `ge` |
 | Questions about shops, prayers or trades | `shop`, `prayer`, `trade` |
 
 Bank, market, shop and trade data can be stale. A trade card only shows information.

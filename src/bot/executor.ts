@@ -1,8 +1,8 @@
 // Per-guild instruction queue runner: claims the next waiting row, drives runInstruction(),
 // updates the Discord progress message, renders the receipt/show cards, and handles shutdown requeue.
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, type AttachmentBuilder, type TextChannel } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, type AttachmentBuilder, type Message, type TextChannel } from 'discord.js';
 import { withTurnTimeout } from '../agent/api-errors';
-import { runInstruction, type AgentDeps, type AgentJobResult, type InstructionResult } from '../agent/loop';
+import { runInstruction, TIME_LIMIT_SUMMARY, type AgentDeps, type AgentJobResult, type InstructionResult } from '../agent/loop';
 import { inferCategory } from '../agent/script-similarity';
 import type { ListedScript, ScriptListFilter, Store } from '../agent/store';
 import { classifyJob, summarizeJobFailure } from '../agent/tools';
@@ -10,13 +10,12 @@ import { renderRouteMap } from '../cards/route-map';
 import { isCardFrame } from '../cards/schema';
 import { pictureFile } from '../discord/adapters';
 import type { CardSubject } from '../discord/posts';
-import { cardIsGone } from '../discord/status-card';
 import { compactState as eventState } from '../events/diff';
 import type { SlayerTask } from '../events/slayer';
 import { NPC_PAGES, openPage } from '../events/speech';
 import { FRAME_FRESH_MS } from '../gamelink/link';
 import type { BudgetStatus } from '../orchestrator/budget';
-import { modelsFor } from '../orchestrator/budget';
+import { modelsFor, periodBounds } from '../orchestrator/budget';
 import type { InstructionRow, OrchestratorDb } from '../orchestrator/db';
 import { continuationDecision, continuationText, parseContinuation, type ContinuationChain, type ContinueDecision } from '../shared/continuation';
 import { formatPlace, nearestBank, type NearestBankResult } from '../shared/regions';
@@ -24,7 +23,7 @@ import {
   AUTOPILOT_MAX_FAILURES, goalSummary, goalTarget, shortDuration, type GoalProgress, type GoalSpec,
 } from '../shared/goal';
 import { bounded, errText, WAKE_KINDS, type WakeKind } from '../shared/runtime';
-import { capCodePoints, DISCORD_MAX, hasVisible, wrapXmlData } from '../shared/sanitize';
+import { capCodePoints, DISCORD_MAX, hasVisible, oneLine, wrapXmlData } from '../shared/sanitize';
 import { formatWorldStateSummary } from '../../vendor/rs-sdk/sdk/formatter';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import { boxLockKey } from './config';
@@ -34,23 +33,23 @@ import { questsData } from './quests';
 import { dialogueData } from './dialogue';
 import { drawInspection, equippedHead, inspectionFilename } from './inspection-art';
 import { progressText } from './progress-text';
-import { playerOf } from './story';
-import { nextIdeas, resultRow } from './next-moves';
-import { addStepProgress, judgeRequest, xpBetween, type Finding, type StepProgress } from './request-outcome';
+import { playerName, playerOf } from './story';
+import { nextIdeas, resultRow, STOP_BTN_PREFIX } from './next-moves';
+import { cancelWaiting, promiseLine, refreshLate, refreshResult, requestOf, resultText } from './next-steps';
+import { addStepProgress, judgeRequest, NOT_CHECKED, xpBetween, type Finding, type StepProgress } from './request-outcome';
 import {
-  buildReceipt, endedOf, observeBank, receiptChanges, receiptEvent, RECEIPT_LABELS, RECEIPT_LINES_MAX, RECEIPT_SUMMARY_MAX, receiptLines, tabLine, WAKE_LABELS, wakeLabel,
+  buildReceipt, dayName, endedOf, observeBank, receiptChanges, receiptEvent, proofText, RECEIPT_LABELS, RECEIPT_LINES_MAX, RECEIPT_SUMMARY_MAX, receiptLines, tabLine, WAKE_LABELS, type Ended,
 } from './receipt';
+import { callLate, callPlayer, deliverResult, keepWorkMessage, keptWorkMessage, keptWorkMessages, requestHead, resultShown, rowDisplayText, savedResult, settleWorkMessage } from './work-message';
 
 export type { RunningInstruction };
 
 const TURN_TIMEOUT_MS = 5 * 60_000;
 const TIME_CAP_GRACE_MS = 5 * 60_000;
 const STOP_WAIT_MS = 8_000;
-const PROOF_MARK = { yes: '✅', no: '❌', unknown: '❔' } as const;
-const HEADER_TEXT_MAX = 250;
+const REPAIR_WAIT_MS = 10_000;
 const FRIENDLY_ERROR_SUMMARY = 'I ran into a hiccup trying that — feel free to try again.';
 
-export const STOP_BTN_PREFIX = 'stop_current:';
 /** The most AI timers a guild may hold pending at once. */
 export const MAX_PENDING_TIMERS = 10;
 
@@ -62,18 +61,11 @@ export const MAX_PENDING_TIMERS = 10;
 const interruptedOnlyByShutdown = (cur: RunningInstruction): boolean =>
   !cur.abort.signal.aborted || cur.abort.signal.reason === 'shutdown';
 
-/** The summary of an instruction that a user or the time cap stopped before its loop returned. */
-const stoppedSummary = (cur: RunningInstruction): string =>
-  cur.abort.signal.reason === 'time_cap' ? 'This instruction used its time limit. I stopped.' : 'Stopped by a user.';
-
 /** A request that waited this long gets its progress message as a Discord reply. */
 const REPLY_LINK_AFTER_MS = 60_000;
 
 /** The most requests whose step progress one guild keeps in memory. */
 const MAX_CHAIN_PROGRESS = 50;
-
-const capHeaderText = (s: string, max = HEADER_TEXT_MAX): string =>
-  capCodePoints(s.replace(/\s+/g, ' ').trim(), max);
 
 const totalSkillXp = (s: BotWorldState | null): number | null => {
   if (!s?.skills || s.skills.length === 0) return null;
@@ -132,37 +124,6 @@ export function jobSignal(instruction: AbortSignal): JobSignal {
   };
 }
 
-async function deliverDoneMessage(
-  msg: Awaited<ReturnType<TextChannel['send']>> | null,
-  ch: TextChannel,
-  done: { content: string; components: ReturnType<typeof resultRow>; files: AttachmentBuilder[]; allowedMentions: { parse: [] } },
-  log: (line: string) => void,
-): Promise<string | undefined> {
-  const sendFallback = () =>
-    ch.send(done).catch(() => (done.files.length > 0 ? ch.send({ ...done, files: [] }).catch(() => {}) : Promise.resolve()));
-  if (!msg) return (await sendFallback())?.id;
-  return msg.edit({ ...done, attachments: [] }).then(() => msg.id, async err => {
-    if (cardIsGone(err)) return (await sendFallback())?.id;
-    log(`edit failed: ${errText(err)}`);
-    if (done.files.length > 0) {
-      const editedWithoutFiles = await msg.edit({ ...done, files: [], attachments: [] }).then(() => true, () => false);
-      if (editedWithoutFiles) return msg.id;
-    }
-    return (await sendFallback())?.id;
-  });
-}
-
-const oneLine = (s: string, max: number): string => capCodePoints(s.replace(/\s+/g, ' ').trim(), max);
-
-/**
- * The text of a row that players read: for a continuation, its request and step. The chain text also
- * holds the last summary of the AI, which is for the next step only.
- */
-export function rowDisplayText(row: { wake?: string; text: string }): string {
-  const c = row.wake === 'continue' ? parseContinuation(row.text) : null;
-  return c ? `${c.request} (step ${c.step} of ${c.maxSteps})` : row.text;
-}
-
 /** The "Last instruction" part of the wake context: what a player asked last, and how it ended. */
 export function lastInstructionText(row: { wake?: string; text: string; summary: string | null; status: string; outcome?: string } | null): string | null {
   if (!row) return null;
@@ -170,6 +131,8 @@ export function lastInstructionText(row: { wake?: string; text: string; summary:
   return `Last instruction: "${oneLine(rowDisplayText(row), 150).replace(/"/g, "'")}" → ${row.outcome ? row.outcome + ': ' : row.status === 'stopped' ? 'stopped: ' : ''}${outcome}`;
 }
 
+/** Between two tries to bring a result to the channel. */
+const RESULT_RETRY_MS = 60_000;
 /** The longest wait for the quest list at the start and the end of a request. A normal read takes a few milliseconds. */
 const QUEST_LIST_MS = 3_000;
 
@@ -190,8 +153,12 @@ export function finishedQuestsLine(names: readonly string[] | undefined): string
   return `Finished quests (${names.length}): ${shown.join(', ')}${more > 0 ? `, +${more} more` : ''}.`;
 }
 
+const RESTARTED_LINE = 'The bot restarted while this request ran, so the request may be partly done. First read the backpack, the coins, the bank and the place, and then do only the rest.';
+
 /** The short context that goes before each wake of the AI. */
 export function wakeContextText(v: {
+  /** This request ran before and a restart cut it. The line goes first, because a long context loses its end. */
+  restarted?: boolean;
   goal: string | null;
   /** The measured goal line (src/shared/goal.ts goalSummary); it replaces the goal text. */
   goalLine?: string | null;
@@ -217,6 +184,7 @@ export function wakeContextText(v: {
 }): string {
   const quests = finishedQuestsLine(v.finishedQuests);
   return [
+    ...(v.restarted ? [RESTARTED_LINE] : []),
     `Goal: ${v.goalLine ?? v.goal ?? 'none set'}.`,
     ...(v.lastInstruction && v.includeQueue !== false ? [`${v.lastInstruction.replace(/\.$/, '')}.`] : []),
     ...(v.includeQueue !== false
@@ -316,6 +284,108 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
   let lastCelebratedGoalStartedAt: number | null = null;
   const settledByShutdown = new WeakSet<RunningInstruction>();
 
+  const shutdown = new AbortController();
+  /** A stop does not wait for a picture: this ends at once when the bot stops, without a value. */
+  async function untilStop<T>(work: Promise<T>): Promise<T | undefined> {
+    let onStop = () => {};
+    try {
+      return await Promise.race([work, new Promise<undefined>(resolve => {
+        onStop = () => resolve(undefined);
+        if (shutdown.signal.aborted) onStop(); else shutdown.signal.addEventListener('abort', onStop);
+      })]);
+    } finally {
+      shutdown.signal.removeEventListener('abort', onStop);
+    }
+  }
+
+  // One after the other, so that two ends never write the same result twice.
+  let settling: Promise<void> = Promise.resolve();
+  const inTurn = (step: () => Promise<void>): Promise<void> => {
+    settling = settling.then(step).catch(err => log(`an older message was not brought up to date: ${errText(err)}`));
+    return settling;
+  };
+  /** When the results that Discord did not take get the next try. The next request can be hours away. */
+  let retryAt = Infinity;
+  const retryLater = (): void => { retryAt = Math.min(retryAt, Date.now() + RESULT_RETRY_MS); };
+  /** Brings the kept messages in line with their rows. A message that the next row keeps after this call is right. */
+  const settle = (): Promise<void> => {
+    // The oldest goes first: it points to the newer message of the same request.
+    const kept = keptWorkMessages(ctx).reverse();
+    return kept.length ? inTurn(async () => {
+      for (const { message } of kept) if (!await settleWorkMessage(ctx, message)) retryLater();
+    }) : settling;
+  };
+
+  /** Posts each result that no message shows: Discord took no message of the request, or the third restart ended it. */
+  const showMissing = (): Promise<void> => inTurn(async () => {
+    const ch = ctx.channel;
+    if (!ch) return;
+    // The request that runs now, or ran last, has a message that can still show its result.
+    for (const row of db.unshownResults(guildCfg.name, ctx.current?.row.id ?? keptWorkMessage(ctx)?.row ?? null)) {
+      const done = savedResult(ctx, row);
+      showed(row, await deliverResult(null, ch, done, log, callLate(ctx, row, done)));
+    }
+  });
+
+  /**
+   * Ends a waiting row of a player before its work is over. The end is a result like any other: it has a button, and
+   * it also arrives when Discord takes no message now. Only what a player takes back themselves ends without one.
+   */
+  function endEarly(row: InstructionRow, why: string): boolean {
+    const request = requestOf(row);
+    if (request === null) return false;
+    const before = row.id === request ? db.resumedFrom(row.id)?.id : db.lastResultOf(request);
+    const ended = db.raw.transaction(() => {
+      if (!db.cancelWaiting(row.id, why)) return false;
+      // The button moves on to this result.
+      if (before) db.markResumed(before, row.id);
+      // "Try again" fits a request that never started, and "Continue" one that did a part of its work.
+      db.saveRequestOutcome(row.id, request, row.id === request && row.startedAt === null ? 'failed' : 'stopped');
+      return true;
+    })();
+    if (!ended) return false;
+    void refreshResult(ctx, before);
+    void settle();
+    void showMissing();
+    return true;
+  }
+
+  /** `message` shows the result of this row now, or no message does. */
+  function showed(row: InstructionRow, message: string | undefined): void {
+    if (message) resultShown(ctx, row.id, message);
+    else {
+      log(`the result of instruction ${row.id} is not in the channel`);
+      retryLater();
+    }
+  }
+
+  /** This message says that the row runs. Discord takes messages now, so the results that it did not take get one more try. */
+  function keepMessage(row: InstructionRow, message: string | undefined): void {
+    if (!message) return;
+    void settle();
+    void showMissing();
+    keepWorkMessage(ctx, row.id, message);
+  }
+
+  /** Only the stop of the bot cut this run: its row goes back to the queue. */
+  function requeue(cur: RunningInstruction): void {
+    settledByShutdown.add(cur);
+    cur.requeuedByShutdown = true;
+    try { db.requeueAfterShutdown(cur.row.id); } catch { /* recovery requeues it */ }
+  }
+
+  /** The name of the member who stopped this work, or null when nobody knows it. */
+  function stopper(cur: RunningInstruction): string | null {
+    const name = playerName(cur.stoppedBy ?? '', clean);
+    if (!hasVisible(name)) return null;
+    // Two members can have one name. The player must not read that they stopped it themselves.
+    const { user, userId } = cur.row;
+    return userId && cur.stoppedById !== userId && name === playerName(user, clean) ? `another ${name}` : name;
+  }
+  /** The summary of work that a member or the time limit stopped. */
+  const stoppedSummary = (cur: RunningInstruction): string =>
+    cur.abort.signal.reason === 'time_cap' ? TIME_LIMIT_SUMMARY : `Stopped by ${stopper(cur) ?? 'a user'}.`;
+
   const telemetryStore: Store = {
     ...ctx.store,
     ...(typeof ctx.store.editScript === 'function' ? { editScript: (...a) => ctx.store.editScript(...a) } : {}),
@@ -342,6 +412,13 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     },
   };
 
+  /** The result that this row goes on with. A request that the game did not let start left nothing to go on with. */
+  function workBefore(id: number): ReturnType<typeof db.resumedFrom> {
+    let before = db.resumedFrom(id);
+    while (before && before.startedAt === null) before = db.resumedFrom(before.id);
+    return before;
+  }
+
   function wakeContext(ctxOpts?: { includeQueue?: boolean }): string {
     const s = ctx.freshState();
     const p = s?.player;
@@ -362,11 +439,14 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     }
     const gp = ctx.goalProgress();
     const includeQueue = ctxOpts?.includeQueue ?? true;
+    const row = ctx.current?.row;
     return wakeContextText({
+      // The queue gave this row before its start, so a start time in it is from an earlier run.
+      restarted: (row?.wake === 'instruction' || row?.wake === 'continue') && row.startedAt !== null,
       goal: ctx.getGoal(),
       goalLine: gp ? goalSummary(ctx.getGoal(), gp.spec, gp.progress) : null,
       // A review wake gets no player text: the same rule as the queue.
-      lastInstruction: includeQueue ? lastInstructionText((ctx.current && db.resumedFrom(ctx.current.row.id)) ?? db.lastFinishedInstruction(guildCfg.name)) : null,
+      lastInstruction: includeQueue ? lastInstructionText((row && workBefore(row.id)) ?? db.lastFinishedInstruction(guildCfg.name)) : null,
       queue: db.listQueue(guildCfg.name).filter(r => r.status === 'waiting').map(r => r.text),
       includeQueue,
       timers: db.listTimers(guildCfg.name),
@@ -598,7 +678,6 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
   // Items gained and banked in the earlier steps of a request, by root ID. A restart clears it. The
   // count is then marked as partial, and a low count gives an unverified result.
   const chainProgress = new Map<number, StepProgress>();
-  let lastResult: { row: number; message: string; own: ReturnType<typeof resultRow> } | null = null;
 
   // One message carries a chain of autopilot runs: each run edits it, so the channel gets one
   // message per chain and not one per run. Any other wake starts a new chain message.
@@ -610,7 +689,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     if (!ap) return 'no autopilot is set';
     if (p?.met) return 'goal reached';
     if (now - ap.startedAt >= ap.maxHours * 3_600_000) return `it ran for its ${ap.maxHours} hour limit`;
-    if (budget.overCap()) return 'the monthly spend cap is reached';
+    if (budget.overCap()) return 'my budget is used up';
     return null;
   }
 
@@ -620,25 +699,44 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
 
   async function celebrate(spec: GoalSpec, p: GoalProgress | null, runs: number): Promise<void> {
     const name = ctx.getGoal() ?? goalTarget(spec);
-    const text = `🎉 Goal reached: ${name} (${goalProgressText(p)})${runs > 0 ? ` after ${runs} autopilot run${runs === 1 ? '' : 's'}` : ''}.`;
+    const count = p ? `, ${p.current.toLocaleString('en-US')} of ${p.target.toLocaleString('en-US')}` : '';
+    const text = `🎉 Goal reached: ${name}${count}${runs > 0 ? ` after ${runs} autopilot run${runs === 1 ? '' : 's'}` : ''}.`;
     ctx.advLog?.add(text);
     await ctx.posts?.announce(text);
   }
 
-  /** Hands a failing autopilot back to the AI: one trigger wake with the output of the last run. */
-  function handBack(spec: GoalSpec, script: string, output: string, safetyStop?: string): void {
+  /** The message of the last run says that the autopilot goes on, so its end between two runs gets a message too. */
+  function sayAutopilotOff(ch: TextChannel, spec: GoalSpec, why: string): void {
+    const content = cleanUntrusted(`**Autopilot** toward ${oneLine(ctx.getGoal() ?? goalTarget(spec), 200)} is off: ${why}`);
+    void ch.send({ content, allowedMentions: { parse: [] } }).catch(err => log(`send failed: ${errText(err)}`));
+  }
+
+  /**
+   * Hands a failing autopilot back to the AI: one trigger wake with the output of the last run. Players read its first
+   * line. The wake costs money and nobody asked for it, so it meets the limits of the other wakes: else a script that
+   * never works pays for a new run of the AI every few minutes, up to the monthly cap. Returns what players read when
+   * no wake is left.
+   */
+  function handBack(spec: GoalSpec, script: string, output: string, safetyStop?: string): string {
+    if (!budget.status().canWake || !ctx.wakes.takeWake(guildCfg.name, Date.now(), !!safetyStop)) {
+      db.addEvent(guildCfg.name, 'wake_skipped', 'No wake for the autopilot: the wakes of this hour or the allowance of this day are used up.');
+      return ' I look into it when somebody asks me.';
+    }
     const trimmed = capCodePoints(output.replace(/\n── State ──[\s\S]*$/, '').trim(), 1_200);
-    const goal = ctx.getGoal() ?? goalTarget(spec);
+    const goal = oneLine(ctx.getGoal() ?? goalTarget(spec), 200);
     const text = (safetyStop ? [
+      `I stopped the autopilot on ${goal} for our safety. I look after us first.`,
       `A safety stop ended the autopilot of the saved script "${script}" toward the goal "${goal}": ${safetyStop}`,
       `Output of the last run:\n${trimmed || '(no output)'}`,
       'Make the account safe first: check HP, food, gear and place. Then call set_goal again with the autopilot, or say what blocks you.',
     ] : [
+      `Autopilot got stuck on ${goal}. I look into it.`,
       `The autopilot stopped after ${AUTOPILOT_MAX_FAILURES} failed runs in a row of the saved script "${script}" toward the goal "${goal}".`,
       `Output of the last run:\n${trimmed || '(no output)'}`,
       'Read the script, fix it, and test it once with run_script. Then call set_goal again with the autopilot, or say what blocks you.',
     ]).join('\n');
     db.enqueueInstruction(guildCfg.name, 'autopilot', text, 'trigger');
+    return '';
   }
 
   /**
@@ -656,6 +754,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       if (spec0 && ap0) {
         ctx.stopAutopilot(endWhy ?? 'stopped');
         if (before?.progress?.met) await celebrate(spec0, before.progress, ap0.runs);
+        else sayAutopilotOff(ch, spec0, `${endWhy}.`);
       }
       finish('stopped', `Autopilot not run: ${endWhy ?? 'no autopilot is set'}.`);
       return;
@@ -665,8 +764,9 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       body = ctx.store.readScript(ap0.script);
     } catch (err) {
       ctx.stopAutopilot(`the script ${ap0.script} cannot be read`);
-      handBack(spec0, ap0.script, `The script cannot be read: ${errText(err)}`);
-      finish('stopped', `Autopilot stopped: the script cannot be read (${errText(err)}).`);
+      const later = handBack(spec0, ap0.script, `The script cannot be read: ${errText(err)}`);
+      sayAutopilotOff(ch, spec0, `I cannot read its script.${later}`);
+      finish('stopped', `Autopilot stopped: the script cannot be read (${errText(err)}).${later}`);
       return;
     }
 
@@ -683,6 +783,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     if (msg && !(await msg.edit(working).then(() => true, () => false))) msg = null;
     if (!msg) msg = await ch.send(working).catch(err => { log(`send failed: ${errText(err)}`); return null; });
     autopilotMsg = msg;
+    keepMessage(row, msg?.id);
 
     ctx.step = `Autopilot run ${runNo} of ${ap0.script}`;
     log(`instruction ${row.id} started (autopilot run ${runNo}, ${ap0.script})`);
@@ -708,12 +809,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     ctx.script = null;
 
     if (settledByShutdown.has(cur) || cur.requeuedByShutdown) return;
-    if (cur.abort.signal.aborted && interruptedOnlyByShutdown(cur)) {
-      settledByShutdown.add(cur);
-      cur.requeuedByShutdown = true;
-      try { db.requeueAfterShutdown(row.id); } catch { /* recovery requeues it */ }
-      return;
-    }
+    if (cur.abort.signal.aborted && interruptedOnlyByShutdown(cur)) return requeue(cur);
     // A productive time-out is a good run: a gather script usually runs until its time limit.
     const outcome = classifyJob(r);
     const ok = outcome === 'ok' || outcome === 'timeout';
@@ -728,7 +824,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     else if (ok && !userStopped) ctx.store.markScriptRun(ap0.script, outcome);
     const elapsed = r.durationMs < 1_000 ? 'under 1 s'
       : r.durationMs < 60_000 ? `${Math.round(r.durationMs / 1_000)} s` : `${Math.round(r.durationMs / 60_000)} min`;
-    const how = userStopped ? 'stopped by a user' : timeCapped ? 'hit its time limit' : noProgress ? `made no progress in ${elapsed}` : ok ? `${outcome === 'timeout' ? 'ran to its time limit' : 'ok'} in ${elapsed}` : r.stopReason ? `stopped: ${r.stopReason}` : r.timedOut ? 'hit its time limit' : `failed (exit code ${r.exitCode})`;
+    const how = userStopped ? `stopped by ${stopper(cur) ?? 'a user'}` : timeCapped ? 'hit its time limit' : noProgress ? `made no progress in ${elapsed}` : ok ? `${outcome === 'timeout' ? 'ran to its time limit' : 'ok'} in ${elapsed}` : r.timedOut ? 'hit its time limit' : safetyStop ? 'stopped for our safety' : r.stopReason ? 'got nowhere, so I stopped it' : 'did not work';
 
     const spec1 = ctx.getGoalSpec();
     const ap1 = spec1?.autopilot ?? null;
@@ -742,34 +838,33 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     } else {
       const next = { ...ap1, runs: ap1.runs + 1, failures: failed ? ap1.failures + 1 : ok ? 0 : ap1.failures };
       const why = userStopped
-        ? 'stopped by a user'
+        ? how
         : safetyStop && !p?.met ? 'a safety stop ended the run'
         : next.failures >= AUTOPILOT_MAX_FAILURES ? `${AUTOPILOT_MAX_FAILURES} failed runs in a row` : autopilotEnd({ ...spec1, autopilot: next }, p, Date.now());
       if (why) {
-        ctx.stopAutopilot(why);
+        ctx.stopAutopilot(userStopped ? 'stopped by a user' : why);
         tail = `The autopilot is off: ${why}.`;
         if (userStopped) status = 'stopped';
         if (p?.met) await celebrate(spec1, p, next.runs);
-        else if (safetyStop) handBack(spec1, ap1.script, r.output, safetyStop);
-        else if (next.failures >= AUTOPILOT_MAX_FAILURES) handBack(spec1, ap1.script, r.output);
+        else if (safetyStop) tail += handBack(spec1, ap1.script, r.output, safetyStop);
+        // The output of a script that works says nothing about a goal that does not move, for example "Oak log" for "Oak logs".
+        else if (next.failures >= AUTOPILOT_MAX_FAILURES) tail += handBack(spec1, ap1.script, (noProgress ? `The script ran, but the goal did not move: ${goalProgressText(p)}. Check the key of the goal.\n` : '') + r.output);
       } else {
         ctx.saveGoalSpec({ ...spec1, autopilot: next });
-        tail = failed ? `Failed runs in a row: ${next.failures} of ${AUTOPILOT_MAX_FAILURES}.` : 'The next run follows when the queue is empty.';
+        tail = failed ? `Failed runs in a row: ${next.failures} of ${AUTOPILOT_MAX_FAILURES}.` : 'While the autopilot is on, the next run follows when the queue is empty.';
       }
     }
     const summary = `Autopilot run ${runNo} of ${ap0.script}: ${how}. Goal ${goalProgressText(p)}. ${tail}`;
     finish(status, summary);
-    log(`instruction ${row.id} ended: autopilot ${how}`);
-    if (ctx.stopping) return;
+    // The journal keeps no name for a stop.
+    const cause = userStopped ? null : r.stopReason ?? (outcome === 'fail' ? `exit code ${r.exitCode}` : null);
+    log(`instruction ${row.id} ended: autopilot ${userStopped ? 'stopped by a user' : how}${cause ? ` (${cause})` : ''}`);
     const fresh = ctx.freshState();
     if (fresh) ctx.rememberSeen(fresh);
     const done = { content: cleanUntrusted(`**Autopilot** run ${runNo} (\`${ap0.script}\`): ${how}.\n-# Goal ${goalProgressText(p)}. ${tail}`), components: [], allowedMentions: { parse: [] as [] } };
-    if (msg) {
-      const edited = await msg.edit(done).then(() => true, () => false);
-      if (!edited) autopilotMsg = await ch.send(done).catch(() => null);
-    } else {
-      autopilotMsg = await ch.send(done).catch(() => null);
-    }
+    const edited = msg !== null && await msg.edit(done).then(() => true, () => false);
+    if (!edited) autopilotMsg = await ch.send(done).catch(() => null);
+    if (autopilotMsg?.id) resultShown(ctx, row.id, autopilotMsg.id);
   }
 
   /**
@@ -801,22 +896,30 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     return d;
   }
 
-  /** The line under a receipt that says if the request goes on. */
+  /** True when the story already counts this request: it ended Unverified before, and a player takes it further. */
+  function inStory(root: number): boolean {
+    for (let from = db.resumedFrom(root); from; from = db.resumedFrom(from.rootId)) if (from.outcome === 'unverified') return true;
+    return false;
+  }
+
+  /** The line under a receipt that says if the request goes on. At the monthly cap I would refuse a "continue". */
   const continuationNote = (d: ContinueDecision): string | null => (d.next
-    ? `-# More to do: I go on with step ${d.next.step} of ${d.next.maxSteps}. Say stop to end it.`
-    : d.why ? `-# More is left, but I stop here: ${d.why}. Say "continue" to go on.` : null);
+    ? promiseLine(d.next)
+    : d.why ? `-# More is left, but I stop here: ${d.why}.${budget.overCap() ? '' : ' Say "continue" to go on.'}` : null);
 
   function runNext(budgetSnap?: BudgetStatus, paused?: boolean): void {
     const ch = ctx.channel;
-    const overCap = budgetSnap ? budgetSnap.blocked === 'month_cap' : budget.overCap();
-    const isPaused = paused ?? db.isPaused(guildCfg.name);
-    if (overCap) {
-      // A continuation must not wait out the cap: a waiting row keeps the account in the game, stops the
-      // timers and the review, and would run weeks later with an old last step.
-      const n = db.cancelWaitingWakes(guildCfg.name, 'continue', 'Stopped: the monthly spend cap is reached.');
-      if (n > 0) log(`monthly spend cap: ${n} waiting continuation(s) cancelled`);
+    if (ctx.stopping || ctx.current || !ch) return;
+    endLostRuns();
+    if (Date.now() >= retryAt) {
+      retryAt = Infinity;
+      void settle();
+      void showMissing();
+      refreshLate(ctx);
     }
-    if (ctx.stopping || ctx.current || !ch || isPaused || overCap) return;
+    const overCap = budgetSnap ? budgetSnap.blocked === 'month_cap' : budget.overCap();
+    if (overCap) return endQueue(ch);
+    if (paused ?? db.isPaused(guildCfg.name)) return;
     const row = db.nextWaiting(guildCfg.name);
     // A row that needs the game waits in the queue while the tab logs in after an idle logout.
     if (!row || ctx.idle?.hold(row) || !db.startInstruction(row.id)) return;
@@ -824,13 +927,123 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       .catch(err => {
         log(`instruction ${row.id} failed: ${errText(err)}`);
         if (!ctx.stopping) {
-          try { db.finishInstruction(row.id, 'stopped', FRIENDLY_ERROR_SUMMARY, 0); } catch { /* db is gone */ }
+          try { endRun(row, FRIENDLY_ERROR_SUMMARY, 'failed'); } catch { /* db is gone */ }
         }
       })
+      // Whatever ended the run, its message must not say that the work goes on.
+      .then(() => settle())
       .finally(() => { if (inFlight === p) inFlight = null; });
     inFlight = p;
   }
 
+  /**
+   * Ends a run that has no result of its own. A player request keeps the outcome, so a button can take it further.
+   * Returns false when the row does not run.
+   */
+  function endRun(row: InstructionRow, summary: string, outcome: Ended): boolean {
+    return db.raw.transaction(() => {
+      if (!db.finishInstruction(row.id, 'stopped', summary, 0)) return false;
+      const request = requestOf(row);
+      if (request !== null) db.saveRequestOutcome(row.id, request, outcome);
+      return true;
+    })();
+  }
+
+  /**
+   * Ends the whole queue at the monthly cap: no row can start before the reset. A row that waits for it keeps the
+   * account in the game, stops the timers and the review, and runs weeks after anybody wanted it.
+   */
+  function endQueue(ch: TextChannel): void {
+    const reached = 'my budget is used up';
+    const spec = ctx.getGoalSpec();
+    if (spec?.autopilot && ctx.stopAutopilot(reached)) sayAutopilotOff(ch, spec, `${reached}.`);
+    const waiting = db.listQueue(guildCfg.name).filter(r => r.status === 'waiting');
+    if (!waiting.length) return;
+    log(`waiting instructions ${waiting.map(r => r.id).join(', ')} ended: ${reached}`);
+    const reset = dayName(periodBounds(new Date(), cfg.spendResetDay).end);
+    for (const row of waiting) {
+      const end = row.startedAt === null ? 'this did not start' : 'I could not go on with this';
+      if (!endEarly(row, `My budget is used up, so ${end}. I play again from ${reset}. Please ask me again then.`)) cancelWaiting(ctx, row.id, `Stopped: ${reached}.`);
+    }
+    void ctx.card?.update();
+  }
+
+  /** Ends the rows that say that they run while nothing runs: their end was not saved, because the disk was full. */
+  function endLostRuns(): void {
+    try {
+      let row = db.runningInstruction(guildCfg.name);
+      while (row && endRun(row, FRIENDLY_ERROR_SUMMARY, 'failed')) {
+        log(`instruction ${row.id} had no saved end: stopped`);
+        void settle();
+        void showMissing();
+        row = db.runningInstruction(guildCfg.name);
+      }
+    } catch { /* The next tick tries again. */ }
+  }
+
+  /** A run of a row, from its start to its result. */
+  interface Run {
+    row: InstructionRow;
+    ch: TextChannel;
+    cur: RunningInstruction;
+    wake: WakeKind;
+    /** The request and the step, when the row goes on with a request. */
+    chainIn: ContinuationChain | null;
+    /** The request of a player, or a step of one. Only these keep an outcome and get buttons. */
+    played: boolean;
+    /** The "Working on" message, and the changes to it that are on their way. */
+    msg: Message | null;
+    edits(): Promise<unknown>;
+    /** The account, the dialogue and the goal before the first action. */
+    startState: ReturnType<typeof eventState>;
+    dialogueStart: Pick<BotWorldState, 'tick' | 'revision'> | null;
+    startGoal: ReturnType<typeof ctx.goalProgress>;
+    startGoalMet: boolean;
+  }
+  type End = ReturnType<typeof saveResult>;
+
+  /** Keeps a map of the walk on the "Working on" message until stop(). `edit` is its last change. */
+  function showRoute(msg: Message, cur: RunningInstruction): { edit: Promise<unknown>; stop: () => void } {
+    const map = { edit: Promise.resolve() as Promise<unknown>, stop: () => {} };
+    if (!cfg.cards || !cfg.gameBanner || !ctx.art) return map;
+    const { row, abort } = cur;
+    const listeners = ctx.art.routeListeners;
+    const clock = ctx.now ?? Date.now;
+    let next = clock() + 10_000;
+    let busy = false;
+    let shown = '';
+    const active = () => ctx.current === cur && cur.agent && !ctx.stopping && !abort.signal.aborted;
+    listeners.set(guildCfg.name, async route => {
+      if (!active() || busy || route.instruction !== row.id || clock() < next) return;
+      const end = route.points.at(-1);
+      const key = JSON.stringify(route.points);
+      if (!end || key === shown || (route.points.length < 2 && !shown)) return;
+      busy = true;
+      next = clock() + 10_000;
+      try {
+        const png = route.points.length > 1
+          ? await ctx.cardSemaphore.acquire(() => renderRouteMap(route.points.slice()))
+          : null;
+        const latest = ctx.art?.routes.get(guildCfg.name);
+        const player = ctx.freshState()?.player;
+        if (!active() || !player || latest?.points !== route.points || player.level !== end.level ||
+          Math.max(Math.abs(player.worldX - end.x), Math.abs(player.worldZ - end.z)) > 4) return;
+        // Only change the attachment. The progress text and Stop button stay in place.
+        const files = png ? [pictureFile(png, 'route.png', 'Map of the way that the account walked for this request.')] : [];
+        map.edit = msg.edit({ attachments: [], files, allowedMentions: { parse: [] } });
+        await map.edit;
+        shown = png ? key : '';
+      } catch {
+        log('Cannot update the map on the progress message.');
+      } finally {
+        busy = false;
+      }
+    });
+    map.stop = () => { listeners.delete(guildCfg.name); };
+    return map;
+  }
+
+  /** One row: its "Working on" message, the work of the AI, then the saved result and its message. */
   async function runOne(row: InstructionRow, ch: TextChannel): Promise<void> {
     const abort = new AbortController();
     const startedAt = Date.now();
@@ -849,7 +1062,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     ctx.pendingAlerts.length = 0;
     let backstop: ReturnType<typeof setTimeout> | null = null;
     let editTimer: ReturnType<typeof setTimeout> | null = null;
-    let stopMap: (() => void) | undefined;
+    let map: ReturnType<typeof showRoute> | undefined;
     let isReview = false;
     try {
       const wake = (WAKE_KINDS as readonly string[]).includes(row.wake) ? (row.wake as WakeKind) : 'instruction';
@@ -858,6 +1071,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       const original = chainIn ? db.getInstruction(chainIn.rootId) : null;
       const validRoot = original && original.guild === row.guild && original.wake === 'instruction'
         && original.userId === row.userId && original.status === 'done';
+      const played = wake === 'instruction' || !!validRoot;
       if (chainIn && validRoot) {
         chainIn.request = original.text;
         row.text = continuationText(chainIn);
@@ -871,9 +1085,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       autopilotMsg = null;
 
       const lines: string[] = [];
-      const from = wakeLabel(wake, row.user);
-      const safeRowText = capHeaderText(clean(rowDisplayText(row)));
-      const header = `**Working on** (${from}): ${safeRowText}`;
+      const header = requestHead(ctx, 'Working on', { ...row, wake });
       const body = () => cleanUntrusted(`${header}\n${lines.slice(-8).map(l => `- ${ctx.art?.progress(l) ?? l}`).join('\n')}`);
       const stopComponents = [
         new ActionRowBuilder<ButtonBuilder>().addComponents(
@@ -890,64 +1102,22 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         ? null
         : await ch.send({ content: body(), components: stopComponents, allowedMentions: { parse: [], repliedUser: false }, ...replyTo })
             .catch(err => { log(`send failed: ${errText(err)}`); return null; });
+      keepMessage(row, msg?.id);
+      // The result that promised this step says that the step runs, and Stop is under this message now.
+      if (chainIn && validRoot) void refreshResult(ctx, db.lastResultOf(chainIn.rootId));
       if (ctx.stopping || abort.signal.aborted) {
         if (settledByShutdown.has(cur)) return;
-        if (interruptedOnlyByShutdown(cur)) {
-          if (!cur.requeuedByShutdown) {
-            settledByShutdown.add(cur);
-            cur.requeuedByShutdown = true;
-            try { db.requeueAfterShutdown(row.id); } catch { /* recovery requeues it */ }
-          }
-        } else {
-          db.finishInstruction(row.id, 'stopped', 'Stopped before start.', 0);
-          if (msg) {
-            await msg.edit({
-              content: cleanUntrusted(`**Stopped** (${from}): ${safeRowText}\nStopped before start.`),
-              components: [],
-              allowedMentions: { parse: [] },
-            }).catch(() => {});
-          }
+        if (interruptedOnlyByShutdown(cur)) requeue(cur);
+        else {
+          const by = stopper(cur);
+          endRun(row, by ? `Stopped by ${by} before I started.` : 'Stopped before start.', 'stopped');
+          showed(row, await deliverResult(msg, ch, savedResult(ctx, db.getInstruction(row.id)!), log));
         }
         return;
       }
 
       let pendingEdit: Promise<unknown> = Promise.resolve();
-      let pendingMap: Promise<unknown> = Promise.resolve();
-      if (msg && cfg.cards && cfg.gameBanner && ctx.art) {
-        const listeners = ctx.art.routeListeners;
-        const clock = ctx.now ?? Date.now;
-        let next = clock() + 10_000;
-        let busy = false;
-        let shown = '';
-        const active = () => ctx.current === cur && cur.agent && !ctx.stopping && !abort.signal.aborted;
-        listeners.set(guildCfg.name, async route => {
-          if (!active() || busy || route.instruction !== row.id || clock() < next) return;
-          const end = route.points.at(-1);
-          const key = JSON.stringify(route.points);
-          if (!end || key === shown || (route.points.length < 2 && !shown)) return;
-          busy = true;
-          next = clock() + 10_000;
-          try {
-            const png = route.points.length > 1
-              ? await ctx.cardSemaphore.acquire(() => renderRouteMap(route.points.slice()))
-              : null;
-            const latest = ctx.art?.routes.get(guildCfg.name);
-            const player = ctx.freshState()?.player;
-            if (!active() || !player || latest?.points !== route.points || player.level !== end.level ||
-              Math.max(Math.abs(player.worldX - end.x), Math.abs(player.worldZ - end.z)) > 4) return;
-            // Only change the attachment. The progress text and Stop button stay in place.
-            const files = png ? [pictureFile(png, 'route.png', 'Map of the way that the account walked for this request.')] : [];
-            pendingMap = msg.edit({ attachments: [], files, allowedMentions: { parse: [] } });
-            await pendingMap;
-            shown = png ? key : '';
-          } catch {
-            log('Cannot update the map on the progress message.');
-          } finally {
-            busy = false;
-          }
-        });
-        stopMap = () => listeners.delete(guildCfg.name);
-      }
+      if (msg) map = showRoute(msg, cur);
       const scheduleEdit = () => {
         if (editTimer || !msg || ctx.stopping) return;
         editTimer = setTimeout(() => {
@@ -992,220 +1162,47 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       ctx.instructionHistory?.delete(row.id);
       const result: InstructionResult = wake === 'continue' && !validRoot
         ? { summary: 'I cannot recover the original limits. Please send the full request again.', turns: 0, usd: 0, model: models.model, escalated: false, stopReason: 'finished', finishStatus: 'blocked', lastFrame: null }
-        : await runInstruction(makeDeps(onProgress, models, usdCap), chainIn ? continuationText(chainIn) : row.text, row.user, abort.signal, wake, { escalateFromStart: wake === 'trigger_urgent', ...(recentChat?.length ? { recentChat } : {}) })
+        : await runInstruction(makeDeps(onProgress, models, usdCap), chainIn ? continuationText(chainIn) : row.text, row.user, abort.signal, wake, { escalateFromStart: wake === 'trigger_urgent', restarted: row.startedAt !== null, ...(recentChat?.length ? { recentChat } : {}) })
         .catch(err => {
           log(`instruction ${row.id} errored: ${errText(err)}`);
           return { summary: FRIENDLY_ERROR_SUMMARY, turns: 0, usd: 0, model: models.model, escalated: false, stopReason: 'error' as const, lastFrame: null };
         });
 
-      cur.agent = false;
       clearTimeout(backstop);
       ctx.script = null;
       if (editTimer) clearTimeout(editTimer);
       log(`instruction ${row.id} ended: ${result.stopReason}, ${result.turns} turns, $${result.usd.toFixed(3)}${result.escalated ? `, escalated to ${result.model}` : ''}`);
 
+      // Only the stop of the bot ended this run.
+      const cut = (result.stopReason === 'aborted' || result.stopReason === 'error') && abort.signal.aborted && interruptedOnlyByShutdown(cur);
+      // The quest list goes first: it records a quest that the last action finished. A stop still counts until then.
+      const questList = isReview || cut ? null : await bounded(ctx.quests.sync(), QUEST_LIST_MS);
+      cur.agent = false;
       if (settledByShutdown.has(cur) || cur.requeuedByShutdown) return;
-      if ((result.stopReason === 'aborted' || result.stopReason === 'error') && cur.abort.signal.aborted && interruptedOnlyByShutdown(cur)) {
-        settledByShutdown.add(cur);
-        cur.requeuedByShutdown = true;
-        try { db.requeueAfterShutdown(row.id); } catch { /* recovery requeues it */ }
+      if (cut) {
+        requeue(cur);
         log(`instruction ${row.id} runs again after the restart`);
         return;
       }
-      // The quest list goes first: it records a quest that the last action finished.
-      const questList = isReview ? null : await bounded(ctx.quests.sync(), QUEST_LIST_MS);
-      // One observation for the persisted outcome, channel reply, receipt and event.
-      const fresh = !isReview ? ctx.freshState() : null;
-      const endState = fresh ? eventState(fresh) : null;
-      observeBank(cur.bank, fresh);
-      ctx.deeds.observe(fresh, cur);
-      cur.xp = xpBetween(startState, endState);
-      const rootId = chainIn?.rootId ?? row.id;
-      // A player can take an ended request further, and a restart can cut a request. The work from before counts,
-      // and when its counts are lost a low count proves nothing.
-      const resumed = chainIn ? null : db.resumedFrom(row.id);
-      const earlier = chainProgress.get(rootId) ?? (resumed && chainProgress.get(resumed.rootId))
-        ?? (chainIn || resumed || row.startedAt !== null ? { gained: {}, banked: {}, partial: true } : undefined);
-      let proof: Finding[] = [];
-      if ((wake === 'instruction' || validRoot) && result.stopReason === 'finished' && (result.finishStatus === 'done' || result.finishStatus === 'unverified')) {
-        const verdict = judgeRequest(chainIn?.request ?? row.text, cur, startState, endState,
-          {
-            count: () => Math.max(db.requestQuests(guildCfg.name, rootId, row.id), cur.questCompletions?.length ?? 0),
-            state: name => ctx.quests.state(name, !!questList),
-          },
-          result, earlier);
-        proof = verdict.proof;
-        if (verdict.correction) Object.assign(result, verdict.correction);
+      if (result.stopReason === 'aborted') result.summary = stoppedSummary(cur);
+      else if (result.finishStatus === 'more' && abort.signal.reason === 'user') {
+        // The AI had its last word before the stop. Its report stays, and the request ends here.
+        result.stopReason = 'aborted';
+        result.summary += `\n${stoppedSummary(cur)}`;
       }
-      if (wake === 'instruction' || validRoot) {
-        chainProgress.delete(rootId);
-        chainProgress.set(rootId, addStepProgress(earlier, cur));
-        if (chainProgress.size > MAX_CHAIN_PROGRESS) chainProgress.delete(chainProgress.keys().next().value!);
-      }
-      // A crash must not leave a finished step without its promised next step.
-      const { cont, outcome, ended } = db.raw.transaction(() => {
-        db.finishInstruction(row.id, result.stopReason === 'aborted' ? 'stopped' : 'done', result.summary.slice(0, 2_000), result.usd);
-        const cont = queueContinuation(row, wake, result, chainIn);
-        const outcome = result.stopReason !== 'finished' ? result.stopReason
-          : result.finishStatus === 'more' ? (cont.next ? 'continuing' : 'incomplete')
-          : result.finishStatus === 'done' ? 'finished' : result.finishStatus ?? 'unverified';
-        const ended = endedOf(outcome);
-        if (wake === 'instruction' || validRoot) db.saveRequestOutcome(row.id, rootId, ended);
-        if (wake === 'instruction' && !['reply', 'failed', 'stopped'].includes(ended)) db.addFeat(guildCfg.name, { kind: 'request' }, playerOf(row));
-        return { cont, outcome, ended };
-      })();
-      if (ctx.stopping) return;
+      const run: Run = {
+        row, ch, cur, wake, chainIn, played, msg, edits: () => Promise.allSettled([pendingEdit, map?.edit]),
+        startState, dialogueStart, startGoal, startGoalMet,
+      };
+      const end = saveResult(run, result, !!questList);
       if (isReview) {
-        const snippet = capCodePoints(cleanUntrusted(result.summary).replace(/\s+/g, ' ').trim(), 240);
-        ctx.advLog?.add(`📝 ${WAKE_LABELS.review} (${ended}): ${snippet || 'Done.'}`);
+        const snippet = oneLine(cleanUntrusted(result.summary), 240);
+        ctx.advLog?.add(`📝 ${WAKE_LABELS.review}: ${snippet || 'Done.'}`);
         return;
       }
-
-      if (fresh) ctx.rememberSeen(fresh);
-      ctx.lastReceipt = buildReceipt({
-        by: wake === 'instruction' || wake === 'continue' ? row.user : WAKE_LABELS[wake],
-        ended,
-        instruction: rowDisplayText(row),
-        summary: result.summary,
-        turns: result.turns,
-        costUsd: result.usd,
-        durationMs: Date.now() - startedAt,
-        changes: receiptChanges(startState, endState, cur.bank),
-      }, clean);
-
-      const facts = proof.map(p => ({ state: p.state, text: capCodePoints(clean(p.text), 160) })).filter(p => hasVisible(p.text));
-      // The receipt has five lines. The last one shows a doubt, so a cut list never looks like full proof.
-      if (facts.length > 5) facts.splice(4, Infinity, facts.slice(4).find(p => p.state !== 'yes') ?? facts[4]!);
-      if (facts.length) {
-        ctx.lastReceipt.proof = facts;
-        // The strip under the report shows these lines, so the report does not repeat them.
-        const report = ctx.lastReceipt.summary.split('\n').filter(l => !facts.some(p => p.text === l.trim())).join('\n');
-        if (hasVisible(report)) ctx.lastReceipt.summary = report;
-      }
-
-      if (cur.questCompletions?.length) {
-        // Only publish catalog names. The ledger may also hold an unrecognised model suggestion.
-        const entries = questsData({ finished: cur.questCompletions.map(name => ({ name, at: 0 })) }, 0).completed;
-        const known = entries.filter(q => q.qp !== undefined).slice(0, 3);
-        if (known.length) ctx.lastReceipt.questCompletions = known;
-      }
-
-      if (cfg.cards && fresh?.equipment && link.tabStatus() === 'in_game') {
-        const hat = fresh.equipment.find(item => item.slot === 0);
-        const head = await bounded(equippedHead(ctx, hat?.id), 750);
-        if (head) ctx.lastReceipt.chathead = head;
-      }
-      if (ctx.stopping) return;
-
-      // O5 + O6: Stop frame polling before rendering cards; in split mode use frame: 'latest' when fresh
-      // so PNG bytes do not round-trip through the bot process.
-      const files: AttachmentBuilder[] = [];
-      const latest = link.latestFrame();
-      const latestValid = latest && Date.now() - latest.at < FRAME_FRESH_MS && isCardFrame(latest.png) ? latest.png : null;
-      let shot: Uint8Array | null = null;
-      let receiptPng: Uint8Array | null = null;
-      let viewEmbedded = false;
-
-      const receiptSubject: CardSubject = { kind: 'instruction_done', instruction: rowDisplayText(row), outcome: result.summary };
-      if (cfg.cards && ctx.splitMode && latestValid) {
-        cur.framesStopped = true;
-        link.stopFrames();
-        receiptPng = await ctx.draw(receiptSubject, 'latest').catch(err => { log(`receipt card not drawn: ${errText(err)}`); return null; });
-        if (receiptPng) {
-          viewEmbedded = true;
-        } else {
-          shot = latestValid ?? (await link.frame()) ?? result.lastFrame;
-        }
-      } else {
-        shot = (await link.frame()) ?? result.lastFrame;
-        cur.framesStopped = true;
-        link.stopFrames();
-        const view = shot && isCardFrame(shot) ? shot : null;
-        if (cfg.cards) {
-          receiptPng = await ctx.draw(receiptSubject, view).catch(err => { log(`receipt card not drawn: ${errText(err)}`); return null; });
-          if (receiptPng && view) viewEmbedded = true;
-        }
-      }
-
-      if (ctx.stopping) return;
-
-      if (receiptPng) files.push(pictureFile(receiptPng, 'receipt.png', cleanUntrusted(`Receipt card. ${RECEIPT_LABELS[ended]}: ${rowDisplayText(row)}. ${result.summary}`)));
-      if (!viewEmbedded && shot) files.push(pictureFile(shot, 'frame.png', 'The game view at the end of this request.'));
-
-      const showKind = cfg.cards && wake === 'instruction' && (ended === 'done' || ended === 'reply') ? showCardKind(row.text) : null;
-      const shown = showKind && showKind !== 'frame' ? ctx.infoCard(showKind) : null;
-      if (showKind && showKind !== 'frame' && !shown) log(`${showKind} card: no data to draw`);
-      if (shown && !ctx.stopping) {
-        const infoPng = await drawInspection(ctx, shown);
-        if (infoPng) files.push(pictureFile(infoPng, inspectionFilename(shown.req.kind, infoPng), cleanUntrusted(shown.facts)));
-      }
-
-      if (ctx.stopping) return;
-
-      if (cfg.cards && fresh && dialogueStart && (wake === 'instruction' || wake === 'continue') && showKind !== 'dialogue') {
-        const data = dialogueData(fresh, clean, dialogueStart);
-        if (data && !ctx.stopping) {
-          if (ctx.lastReceipt?.chathead) data.chathead = ctx.lastReceipt.chathead;
-          const page = await drawInspection(ctx, { req: { kind: 'dialogue', data }, facts: '' });
-          if (page) files.push(pictureFile(page, inspectionFilename('dialogue', page), 'The words of the NPC in this request.'));
-        }
-      }
-      if (ctx.stopping) return;
-      const b = budget.status();
-      const period = `$${b.periodSpentUsd.toFixed(2)} of $${b.monthlyCapUsd.toFixed(2)} spent this period`;
-      const cleanedSummary = cleanUntrusted(result.summary);
-      // A blocked end asks the players something: its summary is in the text, not only on the card.
-      const fullOnCard = receiptPng !== null && (ended === 'done' || ended === 'reply' || ended === 'continuing') && cleanedSummary.length <= RECEIPT_SUMMARY_MAX && receiptLines(cleanedSummary) <= RECEIPT_LINES_MAX;
-      const head = `**${RECEIPT_LABELS[ended]}** (${from}): ${safeRowText}`;
-      const contLine = continuationNote(cont);
-      const text = (fullOnCard
-        ? `${head}\n-# ${period}`
-        : `${head}\n${result.summary}\n-# ${result.turns} turns, $${result.usd.toFixed(2)} · ${period}`) + (contLine ? `\n${contLine}` : '');
-      // Without a card the facts go in the text.
-      const factLine = !receiptPng && facts.length ? '\n-# ' + facts.map(p => `${PROOF_MARK[p.state]} ${p.text}`).join(' · ') : '';
-      const highlights = ctx.art?.highlights(ctx.lastReceipt);
-      const content = cleanUntrusted(text + factLine);
-      const extra = highlights ? cleanUntrusted(highlights) : '';
-      const played = wake === 'instruction' || validRoot;
-      const canGoOn = result.stopReason !== 'refusal';
-      // An idea must never cost the player the result.
-      const buttons = (ideas: boolean): ReturnType<typeof resultRow> => {
-        if (!played) return [];
-        try {
-          return resultRow(row.id, canGoOn ? ended : 'reply', ideas && nextIdeas(ctx.ideaFacts(), 2, chainIn?.request ?? row.text));
-        } catch (err) {
-          log(`no next moves for #${row.id}: ${errText(err)}`);
-          return [];
-        }
-      };
-      const done = {
-        content: extra && content.length + extra.length < DISCORD_MAX ? content + '\n' + extra : content,
-        components: buttons(true), files, allowedMentions: { parse: [] as [] },
-      };
-      await Promise.allSettled([pendingEdit, pendingMap]);
-      if (ctx.stopping) return;
-      const receiptId = await deliverDoneMessage(msg, ch, done, log);
-      if (receiptId && played) {
-        db.linkReceipt(row.id, receiptId);
-        // Only the newest result offers ideas. An older one keeps the button for its own request.
-        const older = lastResult;
-        lastResult = done.components.length ? { row: row.id, message: receiptId, own: buttons(false) } : null;
-        if (older) void ch.messages?.edit(older.message, { components: db.resumeTarget(guildCfg.name, older.row) ? older.own : [] }).catch(() => {});
-      }
-      ctx.emit(receiptEvent(rowDisplayText(row), `${outcome}: ${result.summary}`, clean), true, wake === 'instruction' || wake === 'continue' ? row.user : undefined);
-      const endGoal = ctx.goalProgress();
-      if (
-        endGoal
-        && endGoal.spec.autopilot === null
-        && endGoal.progress?.met
-        && endGoal.spec.startedAt !== lastCelebratedGoalStartedAt
-        && !(startGoal && startGoal.spec.startedAt === endGoal.spec.startedAt && startGoalMet)
-      ) {
-        lastCelebratedGoalStartedAt = endGoal.spec.startedAt;
-        await celebrate(endGoal.spec, endGoal.progress, 0).catch(err => log(`goal celebration failed: ${errText(err)}`));
-      }
+      await showResult(run, result, end);
     } finally {
-      stopMap?.();
+      map?.stop();
       if (backstop) clearTimeout(backstop);
       if (editTimer) clearTimeout(editTimer);
       if (link.framesActive()) link.stopFrames();
@@ -1225,7 +1222,214 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     }
   }
 
+  /** Judges a result by what the game shows, and saves it together with its next step. `questsRead`: the quest list is fresh. */
+  function saveResult({ row, cur, wake, chainIn, played, startState }: Run, result: InstructionResult, questsRead: boolean) {
+    const isReview = wake === 'review';
+    // One observation for the persisted outcome, channel reply, receipt and event.
+    const fresh = !isReview ? ctx.freshState() : null;
+    const endState = fresh ? eventState(fresh) : null;
+    observeBank(cur.bank, fresh);
+    ctx.deeds.observe(fresh, cur);
+    cur.xp = xpBetween(startState, endState);
+    const rootId = chainIn?.rootId ?? row.id;
+    // A player can take an ended request further, and a restart can cut a request. The work from before counts,
+    // and when its counts are lost a low count proves nothing.
+    const resumed = chainIn ? null : workBefore(row.id);
+    const earlier = chainProgress.get(rootId) ?? (resumed && chainProgress.get(resumed.rootId))
+      ?? (chainIn || resumed || row.startedAt !== null ? { gained: {}, banked: {}, partial: true } : undefined);
+    let proof: Finding[] = [];
+    if (played && result.stopReason === 'finished' && (result.finishStatus === 'done' || result.finishStatus === 'unverified')) {
+      const verdict = judgeRequest(chainIn?.request ?? row.text, cur, startState, endState,
+        {
+          count: () => Math.max(db.requestQuests(guildCfg.name, rootId, row.id), cur.questCompletions?.length ?? 0),
+          state: name => ctx.quests.state(name, questsRead),
+        },
+        result, earlier);
+      proof = verdict.proof;
+      if (verdict.correction) Object.assign(result, verdict.correction);
+    }
+    if (played) {
+      chainProgress.delete(rootId);
+      chainProgress.set(rootId, addStepProgress(earlier, cur));
+      if (chainProgress.size > MAX_CHAIN_PROGRESS) chainProgress.delete(chainProgress.keys().next().value!);
+    }
+    // A crash must not leave a finished step without its promised next step.
+    const { cont, outcome, ended } = db.raw.transaction(() => {
+      db.finishInstruction(row.id, result.stopReason === 'aborted' ? 'stopped' : 'done', result.summary.slice(0, 2_000), result.usd);
+      const cont = queueContinuation(row, wake, result, chainIn);
+      const outcome = result.stopReason !== 'finished' ? result.stopReason
+        : result.finishStatus === 'more' ? (cont.next ? 'continuing' : 'incomplete')
+        : result.finishStatus === 'done' ? 'finished' : result.finishStatus ?? 'unverified';
+      const ended = endedOf(outcome);
+      if (played) db.saveRequestOutcome(row.id, rootId, ended);
+      if (played && (ended === 'done' || ended === 'unverified') && !inStory(rootId)) {
+        db.addFeat(guildCfg.name, { kind: 'request' }, playerOf(row));
+      }
+      return { cont, outcome, ended };
+    })();
+    return { fresh, endState, proof, cont, outcome, ended };
+  }
+
+  /** Draws the receipt card with the view of the game, and the cards that belong to the request. */
+  async function drawPictures(
+    { row, cur, wake, dialogueStart }: Run, result: InstructionResult, { fresh, ended }: End, receiptData: NonNullable<typeof ctx.lastReceipt>,
+  ): Promise<{ files: AttachmentBuilder[]; onCard: boolean }> {
+    if (cfg.cards && fresh?.equipment && link.tabStatus() === 'in_game') {
+      const hat = fresh.equipment.find(item => item.slot === 0);
+      const head = await bounded(equippedHead(ctx, hat?.id), 750);
+      if (head) receiptData.chathead = head;
+    }
+
+    // O5 + O6: Stop frame polling before rendering cards; in split mode use frame: 'latest' when fresh
+    // so PNG bytes do not round-trip through the bot process.
+    const files: AttachmentBuilder[] = [];
+    const latest = link.latestFrame();
+    const latestValid = latest && Date.now() - latest.at < FRAME_FRESH_MS && isCardFrame(latest.png) ? latest.png : null;
+    let shot: Uint8Array | null = null;
+    let receiptPng: Uint8Array | null = null;
+    let viewEmbedded = false;
+
+    const receiptSubject: CardSubject = { kind: 'instruction_done', instruction: rowDisplayText(row), outcome: result.summary };
+    if (cfg.cards && ctx.splitMode && latestValid) {
+      cur.framesStopped = true;
+      link.stopFrames();
+      receiptPng = await ctx.draw(receiptSubject, 'latest').catch(err => { log(`receipt card not drawn: ${errText(err)}`); return null; });
+      if (receiptPng) {
+        viewEmbedded = true;
+      } else {
+        shot = latestValid ?? (await link.frame()) ?? result.lastFrame;
+      }
+    } else {
+      shot = (await link.frame()) ?? result.lastFrame;
+      cur.framesStopped = true;
+      link.stopFrames();
+      const view = shot && isCardFrame(shot) ? shot : null;
+      if (cfg.cards) {
+        receiptPng = await ctx.draw(receiptSubject, view).catch(err => { log(`receipt card not drawn: ${errText(err)}`); return null; });
+        if (receiptPng && view) viewEmbedded = true;
+      }
+    }
+
+    if (receiptPng) {
+      const request = capCodePoints(rowDisplayText(row), 250).replace(/[\s.]+$/, '');
+      const alt = [`Receipt card. ${RECEIPT_LABELS[ended]}: ${request}.`, proofText(receiptData), receiptData.summary];
+      files.push(pictureFile(receiptPng, 'receipt.png', cleanUntrusted(alt.filter(Boolean).join(' '))));
+    }
+    if (!viewEmbedded && shot) files.push(pictureFile(shot, 'frame.png', 'The game view at the end of this request.'));
+
+    const showKind = cfg.cards && wake === 'instruction' && (ended === 'done' || ended === 'reply') ? showCardKind(row.text) : null;
+    const shown = showKind && showKind !== 'frame' ? ctx.infoCard(showKind) : null;
+    if (showKind && showKind !== 'frame' && !shown) log(`${showKind} card: no data to draw`);
+    if (shown) {
+      const infoPng = await drawInspection(ctx, shown);
+      if (infoPng) files.push(pictureFile(infoPng, inspectionFilename(shown.req.kind, infoPng), cleanUntrusted(shown.facts)));
+    }
+
+    if (cfg.cards && fresh && dialogueStart && (wake === 'instruction' || wake === 'continue') && showKind !== 'dialogue') {
+      const data = dialogueData(fresh, clean, dialogueStart);
+      if (data) {
+        if (receiptData.chathead) data.chathead = receiptData.chathead;
+        const page = await drawInspection(ctx, { req: { kind: 'dialogue', data }, facts: '' });
+        if (page) files.push(pictureFile(page, inspectionFilename('dialogue', page), 'The words of the NPC in this request.'));
+      }
+    }
+    return { files, onCard: receiptPng !== null };
+  }
+
+  /** Shows a saved result: the receipt, the text and the buttons in the message of the run, and the line in the log. */
+  async function showResult(run: Run, result: InstructionResult, end: End): Promise<void> {
+    const { row, ch, cur, wake, chainIn, played, msg, startState, startGoal, startGoalMet } = run;
+    const { fresh, endState, proof, cont, outcome, ended } = end;
+    if (fresh) ctx.rememberSeen(fresh);
+    ctx.lastReceipt = buildReceipt({
+      by: wake === 'instruction' || wake === 'continue' ? row.user : WAKE_LABELS[wake],
+      ended,
+      instruction: rowDisplayText(row),
+      summary: result.summary,
+      turns: result.turns,
+      costUsd: result.usd,
+      durationMs: Date.now() - cur.startedAt,
+      changes: receiptChanges(startState, endState, cur.bank),
+    }, clean);
+
+    const facts = proof.map(p => ({ state: p.state, text: capCodePoints(clean(p.text), 160) })).filter(p => hasVisible(p.text));
+    // The receipt has five lines. The last one shows a doubt, so a cut list never looks like full proof.
+    if (facts.length > 5) facts.splice(4, Infinity, facts.slice(4).find(p => p.state !== 'yes') ?? facts[4]!);
+    if (facts.length) {
+      ctx.lastReceipt.proof = facts;
+      // The strip under the report shows these lines, so the report does not repeat them.
+      const report = ctx.lastReceipt.summary.split('\n').filter(l => !facts.some(p => p.text === l.trim())).join('\n');
+      if (hasVisible(report)) ctx.lastReceipt.summary = report;
+    }
+
+    if (cur.questCompletions?.length) {
+      // Only publish catalog names. The ledger may also hold an unrecognised model suggestion.
+      const entries = questsData({ finished: cur.questCompletions.map(name => ({ name, at: 0 })) }, 0).completed;
+      const known = entries.filter(q => q.qp !== undefined).slice(0, 3);
+      if (known.length) ctx.lastReceipt.questCompletions = known;
+    }
+
+    // The result is saved. When the bot stops, or a picture fails, the channel gets it as plain text.
+    const drawn = ctx.stopping ? undefined : await untilStop(drawPictures(run, result, end, ctx.lastReceipt)
+      .catch(err => { log(`pictures not drawn: ${errText(err)}`); return undefined; }));
+    const { files, onCard } = drawn ?? { files: [], onCard: false };
+    const cleanedSummary = cleanUntrusted(result.summary);
+    // A blocked end asks the players something: its summary is in the text, not only on the card.
+    const fullOnCard = onCard && (ended === 'done' || ended === 'reply' || ended === 'continuing') && cleanedSummary.length <= RECEIPT_SUMMARY_MAX && receiptLines(cleanedSummary) <= RECEIPT_LINES_MAX;
+    const head = requestHead(ctx, RECEIPT_LABELS[ended], { ...row, wake });
+    const b = budget.status();
+    const cost = fullOnCard ? '' : `${result.turns} turn${result.turns === 1 ? '' : 's'}, $${result.usd.toFixed(2)} · `;
+    const spendLine = cfg.showSpend && `-# ${cost}$${b.periodSpentUsd.toFixed(2)} of $${b.monthlyCapUsd.toFixed(2)} spent this period`;
+    // Without a card the facts go in the text.
+    const shows = !onCard && proofText(ctx.lastReceipt);
+    const factLine = shows && `-# ${shows}`;
+    const highlights = ctx.art?.highlights(ctx.lastReceipt);
+    const content = resultText(ctx, [head, !fullOnCard && result.summary].filter(Boolean).join('\n'),
+      [spendLine, continuationNote(cont), factLine].filter(Boolean).join('\n'));
+    const extra = highlights ? cleanUntrusted(highlights) : '';
+    // A refused request has no button, and an idea must never cost the player the result.
+    let components: ReturnType<typeof resultRow> = [];
+    try {
+      if (played) components = resultRow(row.id, result.stopReason === 'refusal' ? 'reply' : ended, nextIdeas(ctx.ideaFacts(), 2, chainIn?.request ?? row.text));
+    } catch (err) {
+      log(`no next moves for #${row.id}: ${errText(err)}`);
+    }
+    const done = {
+      content: extra && content.length + extra.length < DISCORD_MAX ? content + '\n' + extra : content,
+      components, files, allowedMentions: { parse: [] as [] },
+    };
+    await untilStop(run.edits());
+    // The player knows of a stop of their own, and a request that goes on is not over.
+    const over = played && ended !== 'continuing' && !(row.userId && cur.stoppedById === row.userId);
+    showed(row, await deliverResult(msg, ch, done, log, over ? callPlayer(ctx, chainIn?.rootId ?? row.id, done) : null));
+    // A stop or a pause that cancelled the next step while the pictures were drawn found no message to change.
+    if (played && db.requestOutcome(row.id) !== ended) await refreshResult(ctx, row.id);
+    // The log line of an unverified request says this itself.
+    ctx.emit(receiptEvent(rowDisplayText(row), `${outcome}: ${result.summary.replace(`\n${NOT_CHECKED}`, '')}`, clean), true, wake === 'instruction' || wake === 'continue' ? row.user : undefined);
+    const endGoal = ctx.goalProgress();
+    if (
+      !ctx.stopping
+      && endGoal
+      && endGoal.spec.autopilot === null
+      && endGoal.progress?.met
+      && endGoal.spec.startedAt !== lastCelebratedGoalStartedAt
+      && !(startGoal && startGoal.spec.startedAt === endGoal.spec.startedAt && startGoalMet)
+    ) {
+      lastCelebratedGoalStartedAt = endGoal.spec.startedAt;
+      await celebrate(endGoal.spec, endGoal.progress, 0).catch(err => log(`goal celebration failed: ${errText(err)}`));
+    }
+  }
+
+  /** The first thing after a start: what the last process left open in the channel gets its end. */
+  function repair(): Promise<void> {
+    void showMissing();
+    void inTurn(async () => { for (const id of db.brokenPromises(guildCfg.name)) void refreshResult(ctx, id); });
+    refreshLate(ctx);
+    return settle();
+  }
+
   async function stopRunning(): Promise<void> {
+    shutdown.abort();
     ctx.current?.abort.abort('shutdown');
     const running = inFlight;
     if (!running) return;
@@ -1237,23 +1441,28 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       if (cur?.agent && !interruptedOnlyByShutdown(cur)) {
         log('the stopped instruction did not end in time; it stays stopped');
         settledByShutdown.add(cur);
-        try { db.finishInstruction(cur.row.id, 'stopped', stoppedSummary(cur), 0); } catch { /* db is gone */ }
+        try { endRun(cur.row, stoppedSummary(cur), 'stopped'); } catch { /* db is gone */ }
+        void settle();
       } else if (cur?.agent) {
         log('the instruction did not end in time; it runs again after the restart');
         if (!settledByShutdown.has(cur) && !cur.requeuedByShutdown) {
-          settledByShutdown.add(cur);
-          cur.requeuedByShutdown = true;
-          try { db.requeueAfterShutdown(cur.row.id); } catch { /* recovery requeues it */ }
+          requeue(cur);
+          void settle();
         }
       } else {
-        log('the instruction wrap-up did not end in time; its result was already saved');
+        log('the instruction wrap-up did not end in time; the next start brings its message up to date');
       }
     }
   }
 
   return {
     runNext,
+    /** Bounded: a slow Discord must not hold back the start of the bot. */
+    repair: () => bounded(repair(), REPAIR_WAIT_MS),
     stopRunning,
+    settle,
+    retryLater,
+    endEarly,
     /** The wake context block; exposed for tests of what each wake kind sees. */
     wakeContext,
   };

@@ -9,8 +9,9 @@ import { createStore } from '../agent/store';
 import { LOGGED_OUT_REASON } from '../gamelink/link';
 import { createBudget } from '../orchestrator/budget';
 import { openDb } from '../orchestrator/db';
-import type { WakeInput } from '../orchestrator/wakes';
+import { createWakeCoordinator, type WakeInput } from '../orchestrator/wakes';
 import { createKeyedLock, createSemaphore } from '../shared/concurrency';
+import type { GoalSpec } from '../shared/goal';
 import { createDeedsWatcher } from './deeds';
 import { loadBotConfig } from './config';
 import { createQuestBook } from './quests';
@@ -22,6 +23,7 @@ import type { CompactState } from '../events/compact';
 import { skillSamplesOf } from './guild';
 import { createGuildPoller, SNAPSHOT_HEARTBEAT_MS, SNAPSHOT_MIN_GAP_MS } from './poller';
 import { createItemIdBook } from './receipt';
+import { rowDisplayText } from './work-message';
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -161,6 +163,7 @@ function makePollerFixture() {
     ideaFacts: () => ({ state: null, quests: { active: [], notStarted: [] }, slayer: null, goal: null }),
     infoCard: () => null,
     runTick: () => {},
+    endEarly: () => false,
     runNext: () => {},
   } as unknown as GuildContext;
   ctx.quests = createQuestBook(ctx);
@@ -260,6 +263,14 @@ describe('createGuildPoller', () => {
     fx.poller.tick();
     expect(fx.wakeTicks.at(-1)?.hasFood).toBe(false);
 
+    // Nightshade, a rock cake and a poorly cooked karambwan have the option "Eat" too, but they hurt.
+    fx.setState(makeWorldState({
+      inventory: [[2398, 'Nightshade'], [2379, 'Rock cake'], [3146, 'Cooked karambwan']].map(([id, name], slot) =>
+        ({ slot, id: id as number, name: name as string, count: 1, optionsWithIndex: [{ text: 'Eat', opIndex: 1 }] })),
+    }));
+    fx.poller.tick();
+    expect(fx.wakeTicks.at(-1)?.hasFood).toBe(false);
+
     // Inventory lacking optionsWithIndex metadata -> hasFood omitted (undefined).
     fx.setState(makeWorldState({
       inventory: [{ slot: 0, id: 995, name: 'Coins', count: 50 }],
@@ -310,6 +321,25 @@ describe('item gains and quest completions for the item ledger and the finished 
     fx.db.close();
   });
 
+  test('a request keeps the tile where an item came in', () => {
+    const fx = makePollerFixture();
+    fx.ctx.emit = () => {};
+    fx.setTab('in_game');
+    fx.ctx.current = { agent: true, row: { id: 4 } } as unknown as GuildContext['current'];
+    const look = (worldX: number, ...names: string[]) => {
+      fx.setState(makeWorldState({
+        player: { ...makeWorldState().player!, worldX, worldZ: 3431, level: 0 },
+        inventory: names.map((name, slot) => ({ slot, id: slot + 1, name, count: 1 })),
+      } as unknown as Partial<BotWorldState>));
+      fx.poller.tick();
+    };
+    look(2800, 'Coins');
+    look(2820, 'Coins', 'Pot');
+    look(2840, 'Coins', 'Pot');
+    expect(fx.ctx.current!.deeds!.trail).toEqual([{ x: 2800, z: 3431, plane: 0 }, { x: 2820, z: 3431, plane: 0, got: true }, { x: 2840, z: 3431, plane: 0 }]);
+    fx.db.close();
+  });
+
   test('a Slayer task is saved, noted on the instruction and told to the AI when it ends', () => {
     const fx = makePollerFixture();
     const alerts: string[] = [];
@@ -334,6 +364,32 @@ describe('item gains and quest completions for the item ledger and the finished 
     expect(fx.ctx.current?.slayer).toEqual(['assigned', 'done']);
     expect(alerts).toHaveLength(1);
     expect(lines).toEqual(['🗡️ New Slayer task: Bats, 20 to kill.', '🗡️ Slayer task complete: Bats.']);
+    fx.db.close();
+  });
+
+  test('the adventure log tells players that a job was stopped and that our health is low, without the words for the AI', () => {
+    const fx = makePollerFixture();
+    const lines: string[] = [];
+    fx.ctx.advLog = { add: (l: string) => { lines.push(l); } } as unknown as GuildContext['advLog'];
+    fx.ctx.wakes.tick = createWakeCoordinator().tick;
+    (fx.ctx.runner as { isRunning: () => boolean }).isRunning = () => true;
+    fx.setTab('in_game');
+    const at = (x: number, hp: number) => makeWorldState({ player: { ...makeWorldState().player!, worldX: x, hp, maxHp: 10 } } as unknown as Partial<BotWorldState>);
+    // A job walks between two places for three minutes.
+    for (let i = 0; i < 45; i++) {
+      fx.setState(at(3200 + (i % 2) * 6, 10));
+      fx.advance(4_000);
+      fx.poller.tick();
+    }
+    expect(lines.length).toBeGreaterThan(0);
+    expect(new Set(lines)).toEqual(new Set(['🔁 I got nowhere with that, so I stopped it.']));
+    lines.length = 0;
+    (fx.ctx.runner as { isRunning: () => boolean }).isRunning = () => false;
+    fx.db.setPaused(fx.ctx.guildCfg.name, true);
+    fx.setState(at(3200, 1));
+    fx.advance(2_000);
+    fx.poller.tick();
+    expect(lines).toEqual(['❤️ Our health is low.']);
     fx.db.close();
   });
 
@@ -469,6 +525,27 @@ describe('an idle logout in the poller', () => {
     fx.setState(null);
     expect(next('out_of_game', 'reloading')).toBe(false);
     expect(next('out_of_game', LOGGED_OUT_REASON)).toBe(true);
+    fx.db.close();
+  });
+
+  test('an autopilot row names our goal on the line for the players, and the script after it', () => {
+    const fx = makePollerFixture();
+    const spec: GoalSpec = {
+      metric: 'item_count', key: 'Shark', target: 500, baseline: 0, startedAt: 0,
+      autopilot: { script: 'shark-combo', timeoutS: 60, maxHours: 1, startedAt: 0, runs: 0, failures: 0 },
+    };
+    fx.ctx.getGoalSpec = () => spec;
+    fx.ctx.goalProgress = () => ({ spec, progress: null });
+    fx.setTab('in_game');
+    fx.setState(makeWorldState());
+    const line = () => {
+      fx.poller.tick();
+      return rowDisplayText({ wake: 'autopilot', text: fx.wakeTicks.at(-1)!.autopilot! });
+    };
+    expect(line()).toBe('Our goal: 500 Shark');
+    fx.ctx.getGoal = () => 'fish 500 sharks\nfor the party';
+    expect(line()).toBe('Our goal: fish 500 sharks for the party');
+    expect(fx.wakeTicks.at(-1)!.autopilot).toContain('Autopilot run of shark-combo');
     fx.db.close();
   });
 

@@ -305,6 +305,15 @@ describe('retryUntil', () => {
     await expect(retryUntil(async () => { calls++; throw new Error('down'); }, { deadlineMs: 10_000, delayMs: 2_000, shouldRetry: () => true, ...clock })).rejects.toThrow('down');
     expect(calls).toBe(6);
 
+    // With no deadline and a delay that grows, it goes on until it works.
+    const waits: number[] = [];
+    calls = 0;
+    expect(await retryUntil(async () => { if (++calls < 100) throw new Error('down'); return 'up'; }, {
+      deadlineMs: Infinity, delayMs: n => Math.min(n * 1_000, 3_000), shouldRetry: () => true, now: clock.now, sleep: async ms => { waits.push(ms); t += ms; },
+    })).toBe('up');
+    expect(waits.slice(0, 5)).toEqual([1_000, 2_000, 3_000, 3_000, 3_000]);
+    expect(waits).toHaveLength(99);
+
     const ac = new AbortController();
     let abortCalls = 0;
     const p = retryUntil(async () => {

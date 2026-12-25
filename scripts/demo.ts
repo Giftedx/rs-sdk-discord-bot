@@ -14,7 +14,7 @@ const cases = [
 /** The quest list of the invented game: started, not finished. */
 const quests = { count: () => 0, state: (): QuestState => 'started' };
 const MARK = { yes: '✓', no: '✗', unknown: '–' };
-const RESULT: Record<string, string> = { done: 'Done', unverified: 'Unverified', unsuccessful: 'Unsuccessful' };
+const RESULT: Partial<Record<string, string>> = { unverified: 'Unverified', unsuccessful: 'Unsuccessful' };
 
 for (const c of cases) {
   const said = { finishStatus: 'done', summary: c.says } as InstructionResult;
@@ -24,7 +24,7 @@ for (const c of cases) {
     `Player  ${c.request}`,
     `AI      ${c.says}`,
     ...proof.map((p, i) => `${i ? '    ' : 'Game'}    ${MARK[p.state]} ${p.text}`),
-    `Result  ${RESULT[correction?.finishStatus ?? 'done']}`,
+    `Result  ${correction ? RESULT[correction.finishStatus ?? ''] : proof.every(p => p.state === 'yes') ? 'Proven' : 'Done'}`,
     '',
   ].join('\n'));
 }

@@ -114,11 +114,6 @@ function scoreFeatures(a: ScriptFeatures, b: ScriptFeatures): SimilarScript {
   return { name: b.name, score: Math.round(score * 100) / 100, reasons };
 }
 
-/** Scores how much `a` looks like `b`, from 0 to 1, with readable reasons. */
-export function scriptSimilarity(a: ScriptProfile, b: ScriptProfile): SimilarScript {
-  return scoreFeatures(extractFeatures(a), extractFeatures(b));
-}
-
 export const SIMILARITY_THRESHOLD = 0.3;
 
 /** The existing scripts that look like `candidate`, most similar first (at most `limit`). */
@@ -131,8 +126,6 @@ export function findSimilarScripts(candidate: ScriptProfile, existing: readonly 
     .sort((x, y) => y.score - x.score || x.name.localeCompare(y.name))
     .slice(0, limit);
 }
-
-export const SCRIPT_CATEGORIES = ['fishing', 'cooking', 'woodcutting', 'mining', 'smithing', 'thieving', 'combat', 'travel', 'banking', 'quest', 'other'] as const;
 
 const CATEGORY_WORDS: [string, RegExp][] = [
   ['quest', /\bquests?\b|tutorial/],

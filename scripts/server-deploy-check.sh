@@ -2,17 +2,18 @@
 # Read-only deployment drift check: compares the root-owned scripts, systemd units, Bun binary,
 # AppArmor profile, and (when rs-boxd.service is installed) the root-owned rs-boxd copy installed
 # on the server against the repository checkout, checks required units for split vs single mode,
-# and runs systemd-analyze verify.
+# checks that each installed rs-*.timer is active, and runs systemd-analyze verify.
 #
 # Usage (from your own machine, piped over SSH):
 #   ssh <user>@<server> 'sudo bash -s --' < scripts/server-deploy-check.sh
 #
 # Exit 0 when every installed artifact matches the repository and systemd-analyze verify passes.
 # Exit 1 when any installed file differs from the repository, is missing, has unsafe permissions,
-# or fails verify, or when a file of the checkout that it compares is not a regular file. It reads
-# each such file through one open that neither follows a symbolic link nor waits on a FIFO, so a
-# file that is swapped in during the check is reported as drift, and is never followed or waited
-# on (a FIFO reads as empty). A symbolic link in a directory above that file is still followed.
+# or fails verify, when an installed rs-*.timer is not active, or when a file of the checkout that it
+# compares is not a regular file. It reads each such file through one open that neither follows a
+# symbolic link nor waits on a FIFO, so a file that is swapped in during the check is reported as
+# drift, and is never followed or waited on (a FIFO reads as empty).
+# A symbolic link in a directory above that file is still followed.
 set -euo pipefail
 # The C locale throughout: under tr_TR, [a-z] leaves out i, so a name with an i fails a check.
 export LC_ALL=C
@@ -22,6 +23,7 @@ SBIN_DIR="${SBIN_DIR:-/usr/local/sbin}"
 SYSTEMD_DIR="${SYSTEMD_DIR:-/etc/systemd/system}"
 APPARMOR_FILE="${APPARMOR_FILE:-/etc/apparmor.d/rsbot-chrome-for-testing}"
 SYSTEMD_ANALYZE="${SYSTEMD_ANALYZE:-systemd-analyze}"
+SYSTEMCTL="${SYSTEMCTL:-systemctl}"
 BUN_BIN="${BUN_BIN:-/usr/local/bin/bun}"
 STAT="${STAT:-stat}"
 FIND="${FIND:-find}"
@@ -324,6 +326,23 @@ for installed in "$SYSTEMD_DIR"/{rs-,rsbox-,rsgame-}*.{service,timer,socket}; do
     *.service|*.socket|*.timer) verify_units+=("$installed") ;;
   esac
 done
+
+# A stopped timer makes no unit fail, so no alert tells the operator that the backups, the restore
+# test or the revision check ended. The restore steps stop these timers and start them again last.
+if command -v "$SYSTEMCTL" >/dev/null 2>&1; then
+  for installed in "$SYSTEMD_DIR"/rs-*.timer; do
+    [ -e "$installed" ] || continue
+    name="${installed##*/}"
+    state="$("$SYSTEMCTL" is-active "$name" 2>/dev/null || true)"
+    if [ "$state" = active ]; then
+      say "ok     timer:$name (active)"
+    else
+      fail_msg "timer:$name: the timer is not active (${state:-unknown}). Start it with: systemctl enable --now $name"
+    fi
+  done
+else
+  say "skip   timers: $SYSTEMCTL not found on PATH"
+fi
 
 check_optional_dropin "dropin:rs-discord-bot.service.d/boxd.conf" "$SYSTEMD_DIR/rs-discord-bot.service.d/boxd.conf" "$APP_DIR/deploy/systemd/rs-discord-bot-boxd.conf"
 check_optional_dropin "dropin:ufw.service.d/rs-egress.conf" "$SYSTEMD_DIR/ufw.service.d/rs-egress.conf" "$APP_DIR/deploy/systemd/ufw-rs-egress.conf"

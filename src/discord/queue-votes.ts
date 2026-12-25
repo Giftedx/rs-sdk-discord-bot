@@ -71,7 +71,10 @@ export class QueueVotes {
       : createRateLimit(rateMax, rateWindowMs, o.now ?? Date.now, rateMaxKeys);
   }
 
-  /** Returns true when the request moved up. */
+  /**
+   * Returns true when the request moved up. A reaction that goes away changes nothing: to move the request down
+   * would reorder the votes of others, and to give the vote back would let one member vote again and again.
+   */
   async onReaction(r: ReactionInput): Promise<boolean> {
     if (r.userIsBot || !isThumbsUp(r.emoji)) return false;
     try {
@@ -114,14 +117,6 @@ export class QueueVotes {
       this.o.log(`queue vote failed: ${errText(err)}`);
       return false;
     }
-  }
-
-  /**
-   * Reaction removals are intentionally ignored: demoting on un-react would reorder other voters'
-   * requests, and refunding a used vote would let one user toggle a reaction to boost an item repeatedly.
-   */
-  onReactionRemove(_r: ReactionInput): boolean {
-    return false;
   }
 
   private forgetGone(order: number[]): void {

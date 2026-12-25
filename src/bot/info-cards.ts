@@ -1,6 +1,6 @@
 // Cards that answer a question about the account: what it wears and carries, its skills, and the
 // last bank and exchange that the bot saw. Plain functions from the game state to card data.
-import type { BankCard, CardItem, EquipmentCard, EquipSlot, GeCard, GeOffer, InventoryCard, LiveStatusCard, NearbyCard, PrayerCard, QuestEntry, QuestsCard, ShopCard, ShopItemCard, SkillsCard, StatusCard, TradeCard } from '../cards/schema';
+import type { BankCard, CardItem, EquipmentCard, EquipSlot, GeCard, GeOffer, InventoryCard, LiveStatusCard, NearbyCard, PrayerCard, ShopCard, ShopItemCard, SkillsCard, TradeCard } from '../cards/schema';
 import type { NearbyMarker } from '../cards/route-map';
 import type { SlayerTask } from '../events/slayer';
 import { PRAYER_LEVELS, PRAYER_NAMES, type PlayerCombatState } from '../../vendor/rs-sdk/sdk/types';
@@ -179,7 +179,7 @@ export function slayerLine(seen: { time: number; value: SlayerTask | null } | nu
   if (!seen || !task) return null;
   const when = ago(now - seen.time);
   return task.left > 0
-    ? `Slayer task: ${task.name}, ${task.left} to kill when the game last said it, ${when}. The enchanted gem gives the count now.`
+    ? `Slayer task: ${task.name}, ${task.left} to kill when the game last said it, ${when}. The enchanted gem tells how many are left now.`
     : `Slayer task: none. The last one${task.name ? ` (${task.name})` : ''} was finished ${when}.`;
 }
 
@@ -194,7 +194,7 @@ export function ago(ms: number): string {
   return `${d} days ago`;
 }
 
-export const BANK_CARD_ITEMS = 80;
+export const BANK_CARD_ITEMS = 88;
 
 export function bankData(seen: BankSeen, ageMs: number): BankCard {
   return { seen: ago(ageMs), items: seen.items.slice(0, BANK_CARD_ITEMS), total: seen.items.length };
@@ -319,25 +319,68 @@ export function nearbyData(s: InfoState): { data: NearbyCard; markers: NearbyMar
   return { data, markers };
 }
 
-/** Builds a StatusCard payload from live game state, or null when player/skills are not ready. */
-export function statusCardData(s: InfoState, goal: string): StatusCard | null {
-  const p = s.player;
-  if (!p || typeof p.maxHp !== 'number' || !Number.isFinite(p.maxHp) || p.maxHp < 1) return null;
-  const skills = namedSkills(s.skills)
-    .map(k => ({
-      name: k.name,
-      level: clampInt(k.baseLevel, 1, 126, 1),
-      xp: clampInt(k.experience, 0, 200_000_000, 0),
-    }));
-  const items = s.inventory
-    .filter(it => hasVisible(it.name) && it.count >= 1)
-    .slice(0, 28)
-    .map(item);
-  return {
-    hp: clampInt(p.hp, 0, 255, 0),
-    maxHp: clampInt(p.maxHp, 1, 10_000, 1),
-    goal: hasVisible(goal) ? goal.slice(0, 200) : 'Waiting for an instruction.',
-    skills,
-    ...(items.length > 0 ? { items } : {}),
-  };
+// Each card in words: for a reply without a picture, for the description that a screen reader reads,
+// and for the model that answers a question. So the words keep every number of the card.
+const num = (n: number) => n.toLocaleString('en-US');
+const many = (n: number) => (n === 1 ? '' : ` x${num(n)}`);
+const listed = (parts: string[], none: string) => parts.join(', ') || none;
+
+/** "Willow logs x12, Bronze axe": the same item in several slots counts once. */
+function itemList(items: readonly { name: string; count: number }[]): string {
+  const counts = new Map<string, number>();
+  for (const it of items) counts.set(it.name, (counts.get(it.name) ?? 0) + it.count);
+  return listed([...counts].map(([name, n]) => name + many(n)), 'nothing');
+}
+
+const SLOT_WORDS: Record<EquipSlot, string> = {
+  head: 'head', cape: 'cape', neck: 'neck', ammo: 'ammunition', weapon: 'weapon', body: 'body',
+  shield: 'shield', legs: 'legs', hands: 'hands', feet: 'feet', ring: 'ring',
+};
+
+export function equipmentText(d: EquipmentCard): string {
+  return [
+    `Worn: ${listed(d.worn.map(it => `${it.name}${many(it.count)} (${SLOT_WORDS[it.slot]})`), 'nothing')}.`,
+    ...(d.style ? [`Combat style: ${d.style}.`] : []),
+    ...(d.combatLevel ? [`Combat level ${d.combatLevel}.`] : []),
+  ].join(' ');
+}
+
+export function inventoryText(d: InventoryCard): string {
+  return `Inventory, ${d.items.length} of 28 slots: ${itemList(d.items)}.${d.health ? ` Health ${d.health.hp} of ${d.health.maxHp}.` : ''}`;
+}
+
+export function skillsText(d: SkillsCard): string {
+  const skills = d.skills.map(k => `${k.name} ${k.base}${k.level === k.base ? '' : `, now ${k.level}`}${k.xp === undefined ? '' : ` (${num(k.xp)} XP)`}`);
+  return `Skills: ${skills.join('; ') || 'not known yet'}. Total level ${num(d.skills.reduce((n, k) => n + k.base, 0))}.${d.combatLevel ? ` Combat level ${d.combatLevel}.` : ''}`;
+}
+
+export function prayerText(d: PrayerCard): string {
+  const open = d.prayers.filter(p => p.level <= d.level);
+  const next = d.prayers.find(p => p.level > d.level);
+  return [
+    `Prayer points: ${d.points} of ${d.level}.`,
+    `Active: ${listed(d.prayers.filter(p => p.active).map(p => p.name), 'none')}.`,
+    `Our level allows: ${listed(open.map(p => p.name), 'none')}.`,
+    ...(next ? [`Next: ${next.name} at level ${next.level}.`] : []),
+  ].join(' ');
+}
+
+const COMPASS = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'];
+const away = (r: { distance: number; bearing?: number }) =>
+  r.distance === 0 ? 'right here' : `${r.distance} tile${r.distance === 1 ? '' : 's'}${r.bearing === undefined ? ' away' : ` ${COMPASS[Math.round(r.bearing / 45) % 8]}`}`;
+
+export function nearbyText(d: NearbyCard): string {
+  const npcs = d.npcs.map(n => `${n.name} (${[...(n.level ? [`level ${n.level}`] : []), away(n), ...(n.service ? [n.service] : []), ...(n.hpPct === undefined ? [] : [`${n.hpPct}% HP`])].join(', ')})`);
+  const players = d.players.map(p => `${p.name} (level ${p.level}, ${away(p)})`);
+  const items = d.items.map(it => `${it.name}${many(it.count)} (${away(it)})`);
+  return `Characters near us: ${listed(npcs, 'none')}. Other players: ${listed(players, 'none')}. On the ground: ${listed(items, 'nothing')}.`;
+}
+
+export function shopText(d: ShopCard): string {
+  return `${d.title}, seen ${d.seen}. For sale: ${listed(d.items.map(it => `${it.name} (${it.count > 0 ? `${num(it.count)} in stock` : 'sold out'}, ${num(it.price)} gp)`), 'nothing')}.`;
+}
+
+export function tradeText(d: TradeCard): string {
+  const said = d.myAccepted && d.theirAccepted ? 'Both sides accepted.' : d.myAccepted ? 'We accepted.' : d.theirAccepted ? `${d.partner} accepted.` : 'Nobody accepted yet.';
+  return `Trade with ${d.partner}, ${d.screen === 'confirm' ? 'second' : 'first'} screen, seen ${d.seen}. We give: ${itemList(d.mine)}. ${d.partner} gives: ${itemList(d.theirs)}. ${said}`;
 }

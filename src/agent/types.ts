@@ -118,6 +118,8 @@ export interface RunOptions {
   escalateFromStart?: boolean;
   /** Ephemeral recent Discord channel lines before an `instruction` wake (never persisted). */
   recentChat?: readonly ChatHistoryLine[];
+  /** The bot restarted while this request ran, so a part of it may be done. */
+  restarted?: boolean;
 }
 
 /** What a job changed in the game, as the orchestrator measured it from the state before and after. */

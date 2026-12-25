@@ -169,12 +169,6 @@ const NORMALIZED_DESTINATIONS = new Map<string, HelperPoint>(
   Object.entries(SAFE_DESTINATIONS).map(([k, v]) => [normalizeDestKey(k), v]),
 );
 
-let worldOverride: WorldKnowledge | null = null;
-/** Replaces the knowledge/world reader (tests only). Pass null to restore the committed data. */
-export function setWorldKnowledgeForTests(wk: WorldKnowledge | null): void {
-  worldOverride = wk;
-}
-const world = (): WorldKnowledge => worldOverride ?? worldKnowledge();
 
 export interface ResolvedDestination extends HelperPoint {
   plane: number;
@@ -205,7 +199,7 @@ export function resolvePlace(name: string, sdk?: Pick<HelperSdk, 'getState'> & P
   const safeKey = SAFE_DESTINATIONS[name.trim().toLowerCase()] ? name.trim().toLowerCase() : key;
   const safe = SAFE_DESTINATIONS[name.trim().toLowerCase()] ?? NORMALIZED_DESTINATIONS.get(key);
   if (safe) return { x: safe.x, z: safe.z, plane: 0, label: safeKey, from: `safe:${safeKey}` };
-  const place = resolvePlaceName(world(), name);
+  const place = resolvePlaceName(worldKnowledge(), name);
   return place ? { x: place.x, z: place.z, plane: place.p, label: place.label, from: place.from } : null;
 }
 
@@ -238,7 +232,7 @@ function islandAt(
 
 /** The island id ('karamja', 'entrana', ...) of a surface tile, or 'mainland'. */
 export function islandOf(x: number, z: number): string {
-  const areas = world().areas();
+  const areas = worldKnowledge().areas();
   return islandAt(areas, areaByIdMap(areas), x, z);
 }
 
@@ -349,7 +343,7 @@ export function nearestSites(
   const from = opts.from ?? (p ? { x: p.worldX, z: p.worldZ, plane: p.level ?? 0 } : null);
   if (!from) return [];
   const fromPlane = from.plane ?? 0;
-  const wk = world();
+  const wk = worldKnowledge();
   const areas = wk.areas();
   const areasById = areaByIdMap(areas);
   const q = parseSiteQuery(kind);
@@ -440,7 +434,7 @@ export function nearestBank(
     const b = nearestBankCoord(from.x, from.z, plane);
     return { ...b, cost: b.distance, toll: false, id: `regions:${b.name}` };
   }
-  const wk = world();
+  const wk = worldKnowledge();
   const areas = wk.areas();
   const areasById = areaByIdMap(areas);
   const ctx = { skill: skillOf(sdk), coins: coinCount(sdk) };
@@ -474,7 +468,7 @@ export function nearestBank(
 export function findBank(name: string): WorldBankResult | null {
   const key = normalizeDestKey(name).replace(/ bank$/, '');
   if (!key) return null;
-  const b = world().banks().find(bank => normalizeDestKey(bank.name).replace(/ bank$/, '') === key);
+  const b = worldKnowledge().banks().find(bank => normalizeDestKey(bank.name).replace(/ bank$/, '') === key);
   return b ? { name: b.name.replace(/ bank$/i, ''), x: b.x, z: b.z, plane: b.p, distance: 0, cost: 0, toll: false, id: b.id } : null;
 }
 
@@ -488,7 +482,7 @@ export async function crossTollGate(
   sdk: Pick<HelperSdk, 'getState'> & Partial<HelperSdk>,
   opts: { deadline?: number; signal?: AbortSignal; log?: (line: string) => void } = {},
 ): Promise<{ ok: boolean; paid: boolean; message: string }> {
-  const data = world().crossings().find(c => /al kharid toll/i.test(c.label));
+  const data = worldKnowledge().crossings().find(c => /al kharid toll/i.test(c.label));
   const fee = data?.coins ?? 10;
   const answers = (data?.choices.length ? data.choices : ['Yes, ok.']).map(c => normalizeDestKey(c));
   const toll = AL_KHARID_TOLL;
@@ -1488,7 +1482,7 @@ export async function ensureBank(
 ): Promise<{ ok: boolean; bank: NearestBankResult | null; message: string }> {
   const named = opts.bank?.trim() ? findBank(opts.bank) : null;
   if (opts.bank?.trim() && !named) {
-    return { ok: false, bank: null, message: `unknown bank "${opts.bank}": known banks are ${world().banks().map(b => b.name).join(', ')}` };
+    return { ok: false, bank: null, message: `unknown bank "${opts.bank}": known banks are ${worldKnowledge().banks().map(b => b.name).join(', ')}` };
   }
   const bank = named ?? nearestBank(sdk);
   if (sdk.isBankOpen?.() || sdk.getState()?.bank?.isOpen) {
@@ -1851,8 +1845,11 @@ const NORTH_EAST: HelperPoint = { x: 3150, z: NORTH_Z };
 const NORTH_MID: HelperPoint = { x: 3110, z: NORTH_Z };
 const SHORE_WEST: HelperPoint = { x: 3114, z: 3210 };
 const SHORE_EAST: HelperPoint = { x: 3139, z: 3232 };
-const southOfJail = (p: HelperPoint): boolean => p.z <= 3232 && p.z >= 3140 && p.x > 3100 && p.x <= 3150;
+// The shore between Draynor and Lumbridge, and the whole island of the Wizards' Tower.
+const southOfJail = (p: HelperPoint): boolean => p.z <= 3232 && p.z >= 3140 && p.x > (p.z < 3200 ? 3085 : 3100) && p.x <= 3150;
 const onDraynorShore = (p: HelperPoint): boolean => p.z < 3238 && p.z >= 3200 && p.x >= 3075 && p.x <= 3100;
+/** Draynor and all that lies west of it, also far south of the jail: Karamja, Yanille. */
+const westOfJail = (p: HelperPoint): boolean => p.x <= 3150 && (p.z >= 3200 || p.x < 3075);
 
 function dedupeWaypoints(points: HelperPoint[]): HelperPoint[] {
   return points.filter((pt, idx) => idx === 0 || pt.x !== points[idx - 1]!.x || pt.z !== points[idx - 1]!.z);
@@ -1869,6 +1866,7 @@ export function safeWaypoints(from: HelperPoint, to: HelperPoint): HelperPoint[]
     return byWizards ? [{ x: 3098, z: 3236 }, to] : [to];
   }
 
+  if (southOfJail(from) && southOfJail(to)) return [to];
   // The Draynor fishing shore has cliffs to its west and the Dark Wizards on the path from the north.
   // The safe way in and out is along the shore, well south of the jail.
   if (onDraynorShore(to) && !onDraynorShore(from)) {
@@ -1878,48 +1876,42 @@ export function safeWaypoints(from: HelperPoint, to: HelperPoint): HelperPoint[]
     return southOfJail(to) ? [SHORE_WEST, to] : dedupeWaypoints([SHORE_WEST, ...safeWaypoints(SHORE_EAST, to)]);
   }
   // Wizards' Tower and the shore <-> Draynor and the west: east of the jail, not past it.
-  if (southOfJail(from) && !southOfJail(to) && to.x <= 3150 && to.z >= 3200) return dedupeWaypoints([SHORE_EAST, NORTH_EAST, ...safeWaypoints(NORTH_EAST, to)]);
-  if (southOfJail(to) && !southOfJail(from) && from.x <= 3150 && from.z >= 3200) return dedupeWaypoints([...safeWaypoints(from, NORTH_EAST), SHORE_EAST, to]);
+  if (southOfJail(from) && !southOfJail(to) && westOfJail(to)) return dedupeWaypoints([SHORE_EAST, NORTH_EAST, ...safeWaypoints(NORTH_EAST, to)]);
+  if (southOfJail(to) && !southOfJail(from) && westOfJail(from)) {
+    return dedupeWaypoints([...safeWaypoints(from, NORTH_EAST), SHORE_EAST, ...(to.x < SHORE_WEST.x ? [SHORE_WEST] : []), to]);
+  }
 
   // Lumbridge / East -> Draynor / Port Sarim (stay north of the Dark Wizards and Jail guards)
-  if (from.x > 3150 && from.z < 3320 && to.x <= 3150 && to.z < 3280) {
+  if (from.x > 3150 && from.z < 3350 && to.x <= 3150 && to.z < 3280) {
     return dedupeWaypoints([
-      { x: 3230, z: 3270 },
+      ...(from.z < 3320 ? [{ x: 3230, z: 3270 }] : []),
       NORTH_EAST,
       ...safeWaypoints(NORTH_EAST, to),
     ]);
   }
-  // Draynor / Port Sarim -> Lumbridge / East
-  if (from.x <= 3150 && from.z < 3280 && to.x >= 3160 && to.z < 3320) {
+  // Draynor / Port Sarim -> Lumbridge / East. The swamp next to the shore has its own way, south of the jail.
+  const swamp = southOfJail(from) && to.x < 3160 && to.z < 3240;
+  if (from.x <= 3150 && from.z < 3280 && to.x > 3150 && to.z < 3350 && !swamp) {
     return dedupeWaypoints([
       ...safeWaypoints(from, NORTH_EAST),
-      { x: 3230, z: 3270 },
+      ...(to.x >= 3160 && to.z < 3320 ? [{ x: 3230, z: 3270 }] : []),
       to,
     ]);
   }
 
   // Within west-of-Lumbridge (Draynor / Port Sarim / Falador): route north / west of 3075 around the Dark Wizards and Jail guards
-  if (from.x <= 3150 && to.x <= 3150 && (from.z < NORTH_Z || to.z < NORTH_Z) && passesNearDraynorHazard(from, to)) {
-    const waypoints: HelperPoint[] = [];
-    if (from.x >= 3130 && to.x < NORTH_MID.x) waypoints.push(NORTH_MID);
-    const clampNorthX = (x: number) => Math.min(Math.max(x, 3075), 3128);
-
-    if (from.x >= 3075 && from.z < NORTH_Z) {
-      waypoints.push({ x: clampNorthX(from.x), z: NORTH_Z });
-      if (to.x < 3075) waypoints.push({ x: 3072, z: NORTH_Z });
-    } else if (from.x < 3075 && from.z < NORTH_Z) {
-      waypoints.push({ x: 3072, z: NORTH_Z });
-    }
-
-    if (to.x >= 3075 && to.z < NORTH_Z) {
-      waypoints.push({ x: clampNorthX(to.x), z: NORTH_Z });
-    } else if (to.x < 3075 && to.z < NORTH_Z && from.x >= 3075) {
-      waypoints.push({ x: 3072, z: NORTH_Z });
-    }
-
-    if (to.x >= 3130 && from.x < NORTH_MID.x) waypoints.push(NORTH_MID);
-    waypoints.push(to);
-    return dedupeWaypoints(waypoints);
+  // Between the houses of Draynor and NORTH_EAST the straight line is clear of the jail, but the shortest path is not.
+  const [westEnd, eastEnd] = from.x <= to.x ? [from, to] : [to, from];
+  const byJail = westEnd.x < NORTH_MID.x && eastEnd.x >= 3130;
+  const houses = westEnd.z >= 3240 && westEnd.z < 3280;
+  if (from.x <= 3150 && to.x <= 3150 && ((byJail && houses) || ((from.z < NORTH_Z || to.z < NORTH_Z) && passesNearDraynorHazard(from, to)))) {
+    const north = (p: HelperPoint): HelperPoint => (p.x >= 3130 ? NORTH_EAST : { x: p.x < 3075 ? 3072 : p.x, z: NORTH_Z });
+    return dedupeWaypoints([
+      ...(from.z < NORTH_Z ? [north(from)] : []),
+      ...(byJail ? [NORTH_MID] : []),
+      ...(to.z < NORTH_Z || (to.x < 3075 && from.z < NORTH_Z) ? [north(to)] : []),
+      to,
+    ]);
   }
 
   // The western detour via Lumbridge would put Al Kharid shoppers on the
@@ -1938,8 +1930,9 @@ export function safeWaypoints(from: HelperPoint, to: HelperPoint): HelperPoint[]
 
   // The north-south rules below avoid the Varrock south gate. When the northern end is Falador or further west
   // (x < 3060), walk directly, so a Rimmington-Falador or Falador-Lumbridge trip never detours through Varrock.
-  const northEnd = from.z >= to.z ? from : to;
-  if (northEnd.x < 3060) return [to];
+  // Only the way to the south of Lumbridge needs a point: the shortest one passes the jail.
+  const [northEnd, southEnd] = from.z >= to.z ? [from, to] : [to, from];
+  if (northEnd.x < 3060) return southEnd.x >= 3130 && southEnd.z < 3250 ? [NORTH_EAST, to] : [to];
   // Edgeville and Barbarian Village are west of this tile: only Varrock needs it.
   const varrockWest = northEnd.x >= 3150 ? [{ x: 3175, z: 3415 }] : [];
 

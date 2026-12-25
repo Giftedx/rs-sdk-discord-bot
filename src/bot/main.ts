@@ -4,15 +4,16 @@
 // in the gamelink process (src/gamelink/main.ts) and this process holds no game password.
 // Start: bun src/bot/main.ts (docs/running-the-bot.md).
 import Anthropic from '@anthropic-ai/sdk';
-import { Client, Events, SlashCommandBuilder, type Interaction, type Message } from 'discord.js';
-import { chmodSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { DiscordjsErrorCodes, Events, MessageFlags, SlashCommandBuilder, type Client, type ClientUser, type Interaction, type Message } from 'discord.js';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statfsSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { ACCOUNT_LIMIT_SUMMARY } from '../agent/api-errors';
 import { createKnowledgePack, waitKnowledgeReady } from '../agent/knowledge';
 import { prepareJobCgroup, type JobCgroup } from '../box/cgroup';
-import { createLockoutCoordinator, type LockoutCoordinator } from '../box/job-runner';
+import { createLockoutCoordinator, probeBoxUser, type LockoutCoordinator } from '../box/job-runner';
 import { reactionInput } from '../discord/adapters';
 import { GameArt } from '../discord/game-art';
+import { missingPermissions, type ChannelWithPermissions } from '../discord/permissions';
 import { isThumbsUp } from '../discord/queue-votes';
 import { connectGameLink, GameLinkError, gamelinkWaitReason } from '../gamelink/client';
 import { openLocalGameLink, readTokenFile, type GameLink, type GuildLink } from '../gamelink/link';
@@ -26,31 +27,42 @@ import { errText } from '../shared/runtime';
 import type { GuildConfig } from '../shared/game-config';
 import { DISCORD_MAX, escapeRe, sanitizeDiscordText } from '../shared/sanitize';
 import { sdNotify, startWatchdog, type WatchdogHandle } from '../shared/sd-notify';
-import { shouldFastSkipAmbient, type ChannelLine } from './addressee';
-import { discordClientOptions } from './client-options';
+import { isUnambiguousStop, shouldFastSkipAmbient, type ChannelLine } from './addressee';
+import { createDiscordClient } from './client-options';
 import { startDiscordArt } from './discord-art';
-import { boxLockKey, loadBotConfig, type BotConfig } from './config';
+import { boxLockKey, loadBotConfig, unknownSettings, type BotConfig } from './config';
 import { watchModelCalls } from './model-watch';
 import { isPermanentDiscordError, startGuild, type Guild } from './guild';
 import { isResting } from './idle-logout';
-import { ADMIT_TEXT, isCancelEmoji, isPromoteEmoji, type RoleCheckMember } from './router';
+import { ADMIT_TEXT, isCancelEmoji, isPromoteEmoji, MAX_INSTRUCTION_CHARS, type RoleCheckMember } from './router';
 
 const ROOT = resolve(dirname(import.meta.path), '..', '..');
 const TICK_MS = 5_000;
 const HEALTH_POLL_MS = 60_000;
 const ALERT_COOLDOWN_MS = 30 * 60_000;
 const ACCOUNT_LIMIT_ALERT_KEY = 'api-account-limit';
+const API_KEY_ALERT_KEY = 'api-key';
 // A health alert carries the start time of its poll, and polls start at least HEALTH_POLL_MS apart,
 // so a failed health alert is retried at the very next poll however long the /health calls before
 // it took, in split mode with several sockets too. Alerts raised by the tick are retried about once
 // a minute, so the tick still cannot hammer Discord.
 const ALERT_RETRY_MS = HEALTH_POLL_MS - TICK_MS;
 const DISCONNECT_ALERT_MS = 5 * 60_000;
+const DISK_POLL_MS = 60_000;
+const DISK_LOW_MB = 300;
+// The notice clears this much higher, so that a disk at the limit does not alert again and again.
+const DISK_CLEAR_MB = 400;
 const SHM_ALERT_RATIO = 0.8;
 const PSS_SPIKE_MB = 2_048;
 const SNAPSHOT_KEEP_MS = 7 * 24 * 3_600_000;
 const EVENT_KEEP_MS = 14 * 24 * 3_600_000;
 const SHUTDOWN_CAP_MS = 28_000;
+const LOGIN_DELAY_MS = 5_000;
+const LOGIN_DELAY_MAX_MS = 60_000;
+// Longer than the 4 REST requests of 15 s that discord.js makes before it reports no answer.
+const LOGIN_TRY_MS = 90_000;
+// Twice as long as one login try with the delay after it.
+const LOGIN_EXTEND_MS = 2 * (LOGIN_TRY_MS + LOGIN_DELAY_MAX_MS);
 const HISTORY_LINES = 8;
 const HISTORY_SEED_RETRY_MS = 30_000;
 
@@ -168,11 +180,11 @@ export function createChannelHistoryBuffer<TMember = unknown>(limit = 8, maxReta
 }
 
 export const SLASH_COMMANDS = [
-  new SlashCommandBuilder().setName('status').setDescription('Show a private visual stat sheet, game state, and queue controls'),
+  new SlashCommandBuilder().setName('status').setDescription('See what the character does now, the last request and what waits'),
   new SlashCommandBuilder()
     .setName('queue')
     .setDescription('Show the waiting queue or add a request for the character')
-    .addStringOption(o => o.setName('instruction').setDescription('What you want the character to do in-game').setRequired(false)),
+    .addStringOption(o => o.setName('request').setDescription('What you want the character to do').setRequired(false).setMaxLength(MAX_INSTRUCTION_CHARS)),
   new SlashCommandBuilder().setName('stop').setDescription('Stop what the character is currently doing'),
   new SlashCommandBuilder()
     .setName('story')
@@ -190,7 +202,7 @@ export const SLASH_COMMANDS = [
     .setName('cancel')
     .setDescription('Cancel a waiting request (defaults to your latest if id is omitted)')
     .addIntegerOption(o => o.setName('id').setDescription('Waiting request ID (optional)').setRequired(false)),
-  new SlashCommandBuilder().setName('help').setDescription('Show a beginner guide: how to play, buttons, and starter ideas'),
+  new SlashCommandBuilder().setName('help').setDescription('How to play: what to say, what a result means and eight examples'),
 ].map(c => c.toJSON());
 
 export interface BotMainDeps {
@@ -209,6 +221,7 @@ export interface BotMainDeps {
   readApiReference?: (rootDir: string) => string;
   createClient?: (content: boolean) => Client;
   startGuild?: typeof startGuild;
+  probeBoxUser?: typeof probeBoxUser;
   notify?: (state: string) => boolean;
   startWatchdog?: (onTick: () => boolean) => WatchdogHandle | null;
   exit?: (code: number) => void;
@@ -223,17 +236,57 @@ export interface BotMainDeps {
   healthPollMs?: number;
   shutdownCapMs?: number;
   gamelinkRetry?: { deadlineMs?: number; delayMs?: number };
-  discordLoginRetry?: { deadlineMs?: number; delayMs?: number };
+  /** The wait between two tries of the Discord login. */
+  loginSleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  loginTryMs?: number;
   revisionFs?: { read(p: string): string; remove(p: string): void };
+  statfs?: (path: string) => { bavail: number; bsize: number };
   now?: () => number;
 }
 
-const TRANSIENT_NET_RE = /EAI_AGAIN|ENOTFOUND|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|UND_ERR_CONNECT_TIMEOUT|socket hang up|fetch failed/i;
+const TRANSIENT_NET_RE = /EAI_AGAIN|ENOTFOUND|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|UND_ERR_CONNECT_TIMEOUT|socket hang up|fetch failed|WebSocket connection to|no connection to the gateway/i;
 
-/** True for a DNS or socket error that can go away by itself (not a bad token or a refused intent). */
+const isTimeoutError = (err: unknown) => ['AbortError', 'TimeoutError'].includes((err as Error | null)?.name ?? '');
+
+/** True for a DNS or socket error, no answer in time, an HTTP 5xx or no connection to the gateway: it can go away by itself (not a bad token or a refused intent). */
 export function isTransientNetworkError(err: unknown): boolean {
-  const code = (err as { code?: unknown } | null)?.code;
-  return (typeof code === 'string' && TRANSIENT_NET_RE.test(code)) || TRANSIENT_NET_RE.test(errText(err));
+  const { code, status } = (err ?? {}) as { code?: unknown; status?: unknown };
+  return (typeof status === 'number' && status >= 500) || isTimeoutError(err)
+    || (typeof code === 'string' && TRANSIENT_NET_RE.test(code)) || TRANSIENT_NET_RE.test(errText(err));
+}
+
+function loginFailure(err: unknown): string {
+  const status = (err as { status?: unknown } | null)?.status;
+  if (typeof status === 'number') return `HTTP ${status} ${errText(err)}`;
+  return isTimeoutError(err) ? 'no answer in time' : errText(err);
+}
+
+/**
+ * One login try that ends. When the gateway drops the connection or stays silent, discord.js itself
+ * connects again for ever and reports nothing.
+ */
+function loginOnce(client: Client, token: string, limitMs: number, stop: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const end = AbortSignal.any([stop, AbortSignal.timeout(limitMs)]);
+    end.addEventListener('abort', () => reject(end.reason), { once: true });
+    client.once(Events.ShardError, reject);
+    client.once(Events.ShardReconnecting, () => reject(new Error('no connection to the gateway')));
+    client.login(token).then(() => resolve(), reject);
+  });
+}
+
+/** A start problem that only the operator can solve: one log line with the next step, and exit code 2. */
+class StartRefused extends Error {}
+
+/** The next step for a database that does not open. Null for an error that nobody expects: its stack says more. */
+function databaseAdvice(err: unknown): string | null {
+  const backup = '(docs/deploy-server.md#restore-a-backup)';
+  const code = String((err as { code?: unknown } | null)?.code);
+  if (/is newer than this program/.test(errText(err))) return `Install the newer build again, or restore a backup from before the update ${backup}.`;
+  if (/^SQLITE_(NOTADB|CORRUPT)/.test(code)) return `The file is damaged. Restore a backup ${backup}.`;
+  if (/^SQLITE_(CANTOPEN|READONLY|PERM|IOERR|FULL)/.test(code)) return 'Check the owner of the file and the free space on its disk.';
+  if (/^SQLITE_BUSY/.test(code)) return 'Another program uses the file, for example sqlite3. Close it, then start the bot again.';
+  return null;
 }
 
 function collectStraySplitPasswords(
@@ -359,20 +412,18 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
   const exit = deps.exit ?? (code => process.exit(code));
   const writeErr = deps.writeErr ?? (line => console.error(line));
   const nowFn = deps.now ?? Date.now;
+  const notifySystemd = deps.notify ?? ((state: string) => sdNotify(state, { env }));
+  const refuseStart = (): BotMainHandle => {
+    exit(2);
+    return { shutdown: async () => {}, tick: () => {}, guilds: [], client: () => null as unknown as Client, isShuttingDown: () => true };
+  };
 
   let cfg: BotConfig;
   try {
     cfg = (deps.loadConfig ?? loadBotConfig)(env, root);
   } catch (err) {
     writeErr(`configuration error: ${errText(err)}`);
-    exit(2);
-    return {
-      shutdown: async () => {},
-      tick: () => {},
-      guilds: [],
-      client: () => null as unknown as Client,
-      isShuttingDown: () => true,
-    };
+    return refuseStart();
   }
 
   let gamelinkToken = '';
@@ -381,14 +432,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       gamelinkToken = (deps.readTokenFile ?? readTokenFile)(cfg.gamelink.tokenFile);
     } catch (err) {
       writeErr(`configuration error: ${errText(err)}`);
-      exit(2);
-      return {
-        shutdown: async () => {},
-        tick: () => {},
-        guilds: [],
-        client: () => null as unknown as Client,
-        isShuttingDown: () => true,
-      };
+      return refuseStart();
     }
   }
 
@@ -409,34 +453,31 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
     writeErr(sanitizeDiscordText(`[bot ${new Date(nowFn()).toISOString()}] ${line}`, allSecrets, accounts, '<account>', undefined, true));
   };
 
-  mkdirSync(cfg.dataDir, { recursive: true });
   // One bot per DATA_DIR: a second one would requeue the running instruction of the first in
   // recoverAfterRestart() and drive the same account. Take the lock before opening the database.
   let releaseLock: () => void;
   try {
+    mkdirSync(cfg.dataDir, { recursive: true });
     releaseLock = (deps.acquireLock ?? (p => acquireLock(p, defaultLockDeps({}, 'bot'), 'bot')))(join(cfg.dataDir, 'bot.lock'));
   } catch (err) {
     log(`start refused: ${errText(err)}`);
-    exit(2);
-    return {
-      shutdown: async () => {},
-      tick: () => {},
-      guilds: [],
-      client: () => null as unknown as Client,
-      isShuttingDown: () => true,
-    };
+    return refuseStart();
   }
   const dbPath = join(cfg.dataDir, 'bot.sqlite');
   const REVISION_FLAG = join(cfg.dataDir, 'revision-changed');
   let db: OrchestratorDb;
+  let recovered: number;
   try {
     db = (deps.openDb ?? openDb)(dbPath);
+    for (const p of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) { try { chmodSync(p, 0o600); } catch { /* not created yet */ } }
+    recovered = db.recoverAfterRestart();
   } catch (err) {
     releaseLock();
-    throw err;
+    const advice = databaseAdvice(err);
+    if (!advice) throw err;
+    log(`start refused: cannot open the database ${dbPath}: ${errText(err).replace(/\.?$/, '.')} ${advice}`);
+    return refuseStart();
   }
-  for (const p of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) { try { chmodSync(p, 0o600); } catch { /* not created yet */ } }
-  const recovered = db.recoverAfterRestart();
   if (recovered > 0) log(`${recovered} instruction(s) that ran at the last stop wait in the queue again`);
 
   const cgroup = initJobCgroup(cfg, deps.prepareCgroup ?? prepareJobCgroup, log);
@@ -469,7 +510,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
   let watchdog: WatchdogHandle | null = null;
   let unregister = () => {};
 
-  const makeClient = deps.createClient ?? ((content: boolean) => new Client(discordClientOptions(content)));
+  const makeClient = deps.createClient ?? createDiscordClient;
   let discord = makeClient(cfg.readAll);
   const art = new GameArt();
   let tickArt: ReturnType<typeof startDiscordArt> | undefined;
@@ -550,7 +591,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       pendingSseTicks.clear();
       for (const name of names) {
         tickArt?.(nowFn(), name);
-        try { guildByName.get(name)?.tick(); } catch (err) { log(`[${name}] SSE tick failed: ${errText(err)}`); }
+        try { guildByName.get(name)?.tick(); } catch (err) { logFailure(`[${name}] SSE tick failed`, err); }
       }
     });
   };
@@ -561,8 +602,8 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
   const healthCounters = new Map<string, { value: number; time: number }>();
   const prevPssBySocket = new Map<string, number>();
   const healthSamples = new Map<string, { loggedAt: number; peakMs: number }>();
-  let alertChannelCache: { send(opts: { content: string; allowedMentions: { parse: [] } }): Promise<unknown> } | undefined;
-  let alertChannelFetch: Promise<typeof alertChannelCache> | null = null;
+  type NoticeChannel = ChannelWithPermissions & { isThread?(): boolean; send(opts: { content: string; allowedMentions: { parse: [] } }): Promise<unknown> };
+  const noticeChannels = new Map<string, Promise<NoticeChannel>>();
   let lastHealthPollAt = 0;
   let healthPollInFlight = false;
   const healthIgnoredGuilds = new Set<string>();
@@ -576,28 +617,29 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
     alertInFlight.delete(key);
     alertFailedAt.delete(key);
   };
-  const postNotice = async (attempt: AlertAttempt, key: string, content: string, targetId: string, at: number): Promise<boolean> => {
+  // A failed fetch is not kept, so the next alert tries again.
+  const noticeChannel = (id: string): Promise<NoticeChannel> => {
+    const known = noticeChannels.get(id);
+    if (known) return known;
+    const found = (async () => {
+      const ch = (discord.channels?.cache?.get(id) ?? await discord.channels?.fetch?.(id)) as unknown as Partial<NoticeChannel> | null | undefined;
+      if (typeof ch?.send !== 'function') throw new Error('no channel for messages has this ID');
+      return ch as NoticeChannel;
+    })();
+    noticeChannels.set(id, found);
+    found.catch(() => noticeChannels.delete(id));
+    return found;
+  };
+  const postNotice = async (attempt: AlertAttempt, key: string, content: string, targetId: string, at: number, guildChannelId?: string): Promise<boolean> => {
+    const send = async (id: string) => { await (await noticeChannel(id)).send({ content, allowedMentions: { parse: [] } }); };
     try {
-      let ch: { send?(opts: { content: string; allowedMentions: { parse: [] } }): Promise<unknown> } | null | undefined;
-      if (cfg.alertChannelId) {
-        if (!alertChannelCache) {
-          alertChannelFetch ??= Promise.resolve(discord.channels?.fetch?.(cfg.alertChannelId))
-            .catch(() => null)
-            .then(fetched => {
-              const typed = (fetched ?? undefined) as typeof alertChannelCache | undefined;
-              if (typed) alertChannelCache = typed;
-              return typed;
-            })
-            .finally(() => { alertChannelFetch = null; });
-          ch = await alertChannelFetch;
-        } else {
-          ch = alertChannelCache;
-        }
-      } else {
-        ch = (discord.channels?.cache?.get(targetId) ?? await discord.channels?.fetch?.(targetId).catch(() => null)) as unknown as typeof ch;
-      }
-      if (!ch || typeof ch.send !== 'function') throw new Error('no alert channel');
-      await ch.send({ content, allowedMentions: { parse: [] } });
+      await send(targetId).catch(async err => {
+        // Only when Discord refuses the channel for good, and only for an alert that goes to the guild
+        // channel without ALERT_CHANNEL_ID too: an outage must not show players the operator's alerts.
+        if (!guildChannelId || guildChannelId === targetId || !isPermanentDiscordError(err)) throw err;
+        log(`alert ${key} goes to the guild channel, because ALERT_CHANNEL_ID cannot be used: ${errText(err)}`);
+        await send(guildChannelId);
+      });
       if (alertInFlight.get(key) === attempt) {
         alertSentAt.set(key, at);
         alertFailedAt.delete(key);
@@ -634,8 +676,64 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
     }
     const attempt = {} as AlertAttempt;
     alertInFlight.set(key, attempt);
-    attempt.result = postNotice(attempt, key, `${noticePrefix}${safe}`, targetId, now);
+    attempt.result = postNotice(attempt, key, `${noticePrefix}${safe}`, targetId, now, guildChannelId);
     return attempt.result;
+  };
+  // Without this line at the start, nobody would know that the alerts get lost.
+  const checkAlertChannel = async (id: string, bot: ClientUser): Promise<void> => {
+    let problem = '';
+    try {
+      const channel = await noticeChannel(id);
+      // A thread has the permissions of its channel, but a post in it needs another one.
+      const needed = ['ViewChannel', channel.isThread?.() ? 'SendMessagesInThreads' : 'SendMessages'];
+      problem = missingPermissions(channel, bot).filter(p => needed.includes(p.flag)).map(p => `no ${p.name}`).join(', ');
+    } catch (err) {
+      problem = errText(err);
+    }
+    if (problem) log(`ALERT the bot cannot post in the channel of ALERT_CHANNEL_ID (${problem}). Check the ID, and let the bot view that channel and send messages there.`);
+  };
+
+  // Problems of the setup that the start finds. The tick posts them, and tries again until the
+  // operator has them.
+  const setupNotices = new Map<string, string>();
+
+  // With a box user that cannot run a job, a request fails only after the model calls are paid.
+  const checkBoxUsers = async (): Promise<void> => {
+    const broken: GuildConfig[] = [];
+    const byBox = Map.groupBy(cfg.guilds.filter(g => g.boxUser), g => boxLockKey(cfg.boxdSocket, g));
+    await Promise.all([...byBox].map(async ([key, sharing]) => {
+      const boxUser = sharing[0]!.boxUser!;
+      const reason = await (deps.probeBoxUser ?? probeBoxUser)({
+        rootDir: root, boxUser, bunPath: cfg.boxBunPath, boxdSocket: cfg.boxdSocket ?? undefined, inCgroup: cgroup !== null,
+      });
+      if (reason === null) return;
+      broken.push(...sharing);
+      const guide = `docs/deploy-server.md#${cfg.boxdSocket ? 'optional-socket-activated-rs-boxd' : 'the-box-user'}`;
+      setupNotices.set(key, `[${sharing.map(g => g.name).join(', ')}] No job can run as BOX_USER ${boxUser} (${reason}). Check the steps of ${guide}, then restart the bot.`);
+    }));
+    if (broken.length === cfg.guilds.length) throw new StartRefused([...setupNotices.values()].join(' '));
+  };
+
+  // On a full disk the database saves nothing: no request ends, and no new one is taken.
+  let diskFull = false;
+  const reportDisk = (full: boolean) => {
+    let freeMb: number | null = null;
+    try {
+      const { bavail, bsize } = (deps.statfs ?? statfsSync)(cfg.dataDir);
+      freeMb = Math.floor((bavail * bsize) / 1_048_576);
+    } catch { /* unknown is not low */ }
+    if (full || (freeMb !== null && freeMb < DISK_LOW_MB)) {
+      const free = `${freeMb ?? '?'} MB free in ${cfg.dataDir}`;
+      void sendNotice('disk', full
+        ? `The disk was full when the bot saved its data. Now ${free}. Requests fail while there is no room.`
+        : `The disk is nearly full: ${free}. Make room, or requests will start to fail.`);
+    } else if (freeMb !== null && freeMb >= DISK_CLEAR_MB) clearNotice('disk');
+  };
+  const logFailure = (what: string, err: unknown) => {
+    log(`${what}: ${errText(err)}`);
+    if ((err as { code?: unknown } | null)?.code !== 'SQLITE_FULL') return;
+    diskFull = true;
+    reportDisk(true);
   };
 
   // Stops a guild whose channel the bot cannot use and removes it from routing, ticks and slash
@@ -687,7 +785,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       const mentioned = mentionsBot(message.mentions.users.keys(), message.mentions.roles.keys(), botId, botRoleId);
       const repliedId = message.mentions.repliedUser?.id ?? null;
       const target = message.reference?.messageId;
-      const direct = mentioned || repliedId === botId || (!!target && (historyBuffer.isBotMessage(message.channelId, target) || db.isReceipt(g.name, target)));
+      let direct = mentioned || repliedId === botId || (!!target && (historyBuffer.isBotMessage(message.channelId, target) || db.isReceipt(g.name, target)));
       if (!readAll && !direct) return;
 
       if (message.content === '' && message.attachments.size === 0) {
@@ -707,6 +805,9 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
         }
         return;
       }
+
+      // "cancel" under the message of an own request is for the bot, although a person wrote that message.
+      if (!direct && target && isUnambiguousStop(stripped)) direct = db.rowByMessage(g.name, target)?.userId === message.author.id;
 
       // O5: Fast-skip non-direct messages replying to/mentioning others (including @everyone), or pure URL/emoji chatter.
       if (!direct) {
@@ -777,7 +878,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       // The name people see and type for the bot in this server: its nickname, else its username.
       const botName = message.guild?.members.me?.displayName || client.user.username;
       await g.onMessage(message, readableMentions(stripped, mentionName(message)), direct, loadHistory, botName)
-        .catch(err => log(`[${g.name}] message failed: ${errText(err)}`));
+        .catch(err => logFailure(`[${g.name}] message failed`, err));
     });
 
     client.on(Events.MessageUpdate, (_oldMsg, newMsg) => {
@@ -787,7 +888,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       const g = byChannel.get(newMsg.channelId)!;
       const botRoleId = newMsg.guild?.members.me?.roles.botRole?.id ?? null;
       void g.onMessageEdit(newMsg as Message, readableMentions(stripMentions(newMsg.content, [client.user.id, botRoleId]), mentionName(newMsg)))
-        .catch(err => log(`[${g.name}] message edit failed: ${errText(err)}`));
+        .catch(err => logFailure(`[${g.name}] message edit failed`, err));
     });
 
     client.on(Events.MessageDelete, msg => {
@@ -816,24 +917,32 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
           || ((isThumbsUp(emoji) || isCancelEmoji(emoji)) && db.waitingByMessage(g.name, messageId) !== null),
         allowUser: reactionLimiterFor(g.name),
       });
-      if (input) await g.onReaction(input).catch(err => log(`[${g.name}] reaction failed: ${errText(err)}`));
+      if (input) await g.onReaction(input).catch(err => logFailure(`[${g.name}] reaction failed`, err));
     });
 
     client.on(Events.InteractionCreate, async (interaction: Interaction) => {
       const g = interaction.channelId ? byChannel.get(interaction.channelId) : undefined;
-      if (!g) return;
+      if (!g) {
+        if (!interaction.isRepliable()) return;
+        // Discord offers the commands in every channel of the server, also in the threads of the bot.
+        const homes = guilds.filter(h => (client.channels.cache.get(h.channelId) as { guild?: { id: string } } | undefined)?.guild?.id === interaction.guildId);
+        const content = homes.length > 0 ? `I play in ${homes.map(h => `<#${h.channelId}>`).join(' and ')}. My commands and buttons work there.` : 'I do not play in this server right now.';
+        await interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
+        return;
+      }
       if (interaction.isButton()) {
-        await g.onButton(interaction).catch(err => log(`[${g.name}] button failed: ${errText(err)}`));
+        await g.onButton(interaction).catch(err => logFailure(`[${g.name}] button failed`, err));
       } else if (interaction.isModalSubmit?.()) {
-        await g.onModal(interaction).catch(err => log(`[${g.name}] answer failed: ${errText(err)}`));
+        await g.onModal(interaction).catch(err => logFailure(`[${g.name}] answer failed`, err));
       } else if (interaction.isChatInputCommand()) {
-        await g.onCommand?.(interaction).catch(err => log(`[${g.name}] command failed: ${errText(err)}`));
+        await g.onCommand?.(interaction).catch(err => logFailure(`[${g.name}] command failed`, err));
       }
     });
 
     client.once(Events.ClientReady, c => {
       sessionEstablished = true;
       log(`Discord ready as ${c.user.tag}${readAll ? ', reading every message of the channel' : ', answering mentions only'}`);
+      if (cfg.alertChannelId) void checkAlertChannel(cfg.alertChannelId, c.user);
       const detaching: Promise<void>[] = [];
       // D-07: an attach failure exits so that systemd restarts the bot, except a permanent one in a
       // bot that still serves other guilds: that guild is stopped and detached, and the others stay.
@@ -849,7 +958,11 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       };
       void Promise.all(
         [...guilds].map(g =>
-          g.attach(client, (why: string, err?: unknown) => onFatal(g, why, err)).catch(err => {
+          g.attach(
+            client,
+            (why: string, err?: unknown) => onFatal(g, why, err),
+            text => { setupNotices.set(`permissions:${g.name}`, `[${g.name}] ${text}`); },
+          ).catch(err => {
             log(`[${g.name}] attach failed: ${errText(err)}`);
             onFatal(g, 'attach failed', err);
           }),
@@ -878,10 +991,13 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       log(`Discord shard ${id} disconnected for good (code ${event.code}): exit so that systemd restarts the bot`);
       void shutdown(1);
     });
-    client.on(Events.ShardError, (err, id) => log(`Discord shard ${id} error: ${errText(err)}`));
+    client.on(Events.ShardError, (err, id) => {
+      if (sessionEstablished) log(`Discord shard ${id} error: ${errText(err)}`);
+    });
     const reconnecting = new Map<number, number>();
     client.on(Events.ShardReady, id => { reconnecting.delete(id); });
     client.on(Events.ShardReconnecting, id => {
+      if (!sessionEstablished) return;
       if (!reconnecting.has(id)) reconnecting.set(id, nowFn());
       log(`Discord shard ${id} reconnecting`);
     });
@@ -896,8 +1012,12 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
   }
 
   try {
-    log(`${cfg.guilds.length} guild(s), model ${cfg.model}, effort ${cfg.effort}, jobs up to ${cfg.maxJobMin} min${cfg.notesReviewHourUtc !== null ? `, notes review ${cfg.notesReviewHourUtc}:00 UTC` : ''}${cfg.escalationModel ? `, escalation ${cfg.escalationModel}` : ''}`);
+    log(`${cfg.guilds.length} guild(s), model ${cfg.model}, escalation ${cfg.escalationModel ?? 'off'}, effort ${cfg.effort}, monthly cap $${cfg.monthlyCapUsd.toFixed(2)}, jobs up to ${cfg.maxJobMin} min${cfg.notesReviewHourUtc !== null ? `, notes review ${cfg.notesReviewHourUtc}:00 UTC` : ''}`);
+    const settingsList = join(root, '.env.example');
+    if (existsSync(settingsList)) unknownSettings(env, readFileSync(settingsList, 'utf8')).forEach(log);
     await lifecycle.trackStartup((async () => {
+      await checkBoxUsers();
+      if (lifecycle.isShuttingDown() || lifecycle.startupSignal.aborted) return;
       if (cfg.gamelink) {
         if (straySplitPasswords.names.length > 0) {
           log(`WARNING: split mode, but ${straySplitPasswords.names.join(', ')} set in the environment of the bot. Do not load game passwords in the bot.`);
@@ -994,9 +1114,17 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
         }
         return coord;
       };
-      if (!deps.createAnthropic && !env.ANTHROPIC_API_KEY?.trim() && !env.ANTHROPIC_AUTH_TOKEN?.trim()) {
+      const apiKey = env.ANTHROPIC_API_KEY?.trim();
+      const authToken = env.ANTHROPIC_AUTH_TOKEN?.trim();
+      let keyProblem = `The Anthropic API refuses the key. Check ${authToken && !apiKey ? 'ANTHROPIC_AUTH_TOKEN' : 'ANTHROPIC_API_KEY'} and restart the bot.`;
+      if (!deps.createAnthropic && !apiKey && !authToken) {
         log('warning: neither ANTHROPIC_API_KEY nor ANTHROPIC_AUTH_TOKEN is set; model calls will fail until configured');
+        keyProblem = 'The bot has no key for the Anthropic API. Set ANTHROPIC_API_KEY and restart the bot.';
+        setupNotices.set(API_KEY_ALERT_KEY, keyProblem);
       }
+      // Each model that the API refuses, with the key of its notice. Only a success of the same model
+      // ends the notice: with a wrong AI_MODEL, the small model still answers.
+      const refusedModels = new Map<string, string>();
       const shared = {
         art,
         cfg,
@@ -1008,9 +1136,21 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
           onAccountLimit: () => {
             void sendNotice(ACCOUNT_LIMIT_ALERT_KEY, `${ACCOUNT_LIMIT_SUMMARY} Until then the bot cannot sort messages or run instructions.`);
           },
-          onSuccess: () => {
-            // An alert still being posted counts too: clearNotice drops that attempt, so it cannot set a stale cooldown.
-            if (alertSentAt.has(ACCOUNT_LIMIT_ALERT_KEY) || alertFailedAt.has(ACCOUNT_LIMIT_ALERT_KEY) || alertInFlight.has(ACCOUNT_LIMIT_ALERT_KEY)) clearNotice(ACCOUNT_LIMIT_ALERT_KEY);
+          onSetupError: (problem, model) => {
+            const key = problem === 'key' ? API_KEY_ALERT_KEY : `api-model:${model}`;
+            refusedModels.set(model, key);
+            const settings = Object.entries({ AI_MODEL: cfg.model, SMALL_MODEL: cfg.smallModel, ESCALATION_MODEL: cfg.escalationModel });
+            const holds = settings.filter(([, id]) => id === model).map(([name]) => name).join(' and ');
+            void sendNotice(key, problem === 'key'
+              ? keyProblem
+              : `The Anthropic API does not know the model \`${model}\`. Check ${holds} and restart the bot.`);
+          },
+          onSuccess: model => {
+            // This drops an alert that is still being posted too, so it cannot set a stale cooldown.
+            clearNotice(ACCOUNT_LIMIT_ALERT_KEY);
+            const key = refusedModels.get(model);
+            refusedModels.delete(model);
+            if (key && ![...refusedModels.values()].includes(key)) clearNotice(key);
           },
         }),
         db,
@@ -1039,49 +1179,45 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       }
       if (lifecycle.isShuttingDown() || lifecycle.startupSignal.aborted) return;
 
-      let markSessionEstablished = attachHandlers(discord);
-      // A failed login can leave the client half-open, so each retry uses a new client.
-      let clientFresh = true;
-      const loginOnce = async () => {
-        if (!clientFresh) {
-          await discord.destroy().catch(() => {});
-          if (lifecycle.isShuttingDown()) throw new Error('aborted');
-          discord = makeClient(readAll);
-          markSessionEstablished = attachHandlers(discord);
+      // A failed login can leave the client half-open, so each try after the first uses a new client.
+      let clientUsed = false;
+      const tryLogin = async () => {
+        if (clientUsed) discord = makeClient(readAll);
+        clientUsed = true;
+        const client = discord;
+        const markSessionEstablished = attachHandlers(client);
+        // TimeoutStartSec=180 would end the wait for Discord, so each try asks systemd for more time.
+        notifySystemd(`EXTEND_TIMEOUT_USEC=${LOGIN_EXTEND_MS * 1000}`);
+        try {
+          await loginOnce(client, cfg.discordToken, deps.loginTryMs ?? LOGIN_TRY_MS, lifecycle.startupSignal);
+        } catch (err) {
+          void client.destroy().catch(() => {});
+          if ((err as { code?: unknown } | null)?.code !== DiscordjsErrorCodes.TokenInvalid) throw err;
+          throw new StartRefused('Discord does not accept DISCORD_TOKEN. In the developer portal, make a new token (Bot > Reset Token), put it in the environment file of the bot and start the bot again.');
         }
-        clientFresh = false;
-        await discord.login(cfg.discordToken);
+        markSessionEstablished();
       };
-      // A short DNS or network outage at start (29 Nov 2026: EAI_AGAIN for 2 min) must not stop
-      // the bot: 3 fast exits use up StartLimitBurst and systemd then stops restarting it.
-      // The deadline stays inside TimeoutStartSec=180 after the 120 s gamelink wait.
-      const loginDelayMs = deps.discordLoginRetry?.delayMs ?? 5_000;
-      const login = () => retryUntil(loginOnce, {
-        deadlineMs: deps.discordLoginRetry?.deadlineMs ?? 45_000,
-        delayMs: loginDelayMs,
+      // An outage at start (29 Nov 2026: EAI_AGAIN for 2 min) must not stop the bot: 3 fast exits
+      // use up StartLimitBurst and systemd then stops restarting it. So it tries until Discord is back.
+      const loginDelay = (n: number) => Math.min(LOGIN_DELAY_MS * 2 ** (n - 1), LOGIN_DELAY_MAX_MS);
+      const login = () => retryUntil(tryLogin, {
+        deadlineMs: Infinity,
+        delayMs: loginDelay,
+        sleep: deps.loginSleep,
         signal: lifecycle.startupSignal,
-        shouldRetry: err => !lifecycle.isShuttingDown() && isTransientNetworkError(err),
-        onRetry: (err, n) => log(`Discord login failed (${errText(err)}); try ${n + 1} in ${Math.round(loginDelayMs / 1000)} s`),
+        shouldRetry: isTransientNetworkError,
+        onRetry: (err, n) => log(`Discord login failed (${loginFailure(err)}); try ${n + 1} in ${loginDelay(n) / 1000} s`),
       });
       try {
         await login();
       } catch (err) {
         if (lifecycle.isShuttingDown()) return;
-        if (readAll && /disallowed intents/i.test(errText(err))) {
-          log('Discord refused the Message Content intent. Turn it on in the developer portal (Bot > Message Content Intent) so that I read every message. Until then I answer mentions only.');
-          readAll = false;
-          cfg.readAll = false;
-          await discord.destroy().catch(() => {});
-          if (lifecycle.isShuttingDown()) return;
-          discord = makeClient(false);
-          markSessionEstablished = attachHandlers(discord);
-          clientFresh = true;
-          await login();
-        } else {
-          throw err;
-        }
+        if (!readAll || !/disallowed intents/i.test(errText(err))) throw err;
+        log('Discord refused the Message Content intent. Turn it on in the developer portal (Bot > Message Content Intent) so that I read every message. Until then I answer mentions only.');
+        readAll = false;
+        cfg.readAll = false;
+        await login();
       }
-      markSessionEstablished();
 
       if (lifecycle.isShuttingDown() || lifecycle.startupSignal.aborted) return;
       await new Promise<void>((resolve, reject) => {
@@ -1095,8 +1231,9 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       });
     })());
   } catch (err) {
-    if (!lifecycle.isShuttingDown()) log(`start failed: ${errText(err)}`);
-    await shutdown(1);
+    const refused = err instanceof StartRefused;
+    if (!lifecycle.isShuttingDown()) log(`start ${refused ? 'refused' : 'failed'}: ${errText(err)}`);
+    await shutdown(refused ? 2 : 1);
     return handleEarlyExit();
   }
 
@@ -1227,6 +1364,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
   };
 
   let lastPrune = 0;
+  let diskReportedAt = 0;
   let lastRevision: string | null = null;
   const revFs = deps.revisionFs ?? { read: p => readFileSync(p, 'utf8'), remove: p => rmSync(p, { force: true }) };
 
@@ -1234,7 +1372,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
     const now = nowFn();
     tickArt?.(now);
     for (const g of guilds) {
-      try { g.tick(); } catch (err) { log(`[${g.name}] tick failed: ${errText(err)}`); }
+      try { g.tick(); } catch (err) { logFailure(`[${g.name}] tick failed`, err); }
       const tab = g.tabStatus?.();
       if (tab === 'login_refused') {
         void sendNotice(`login:${g.name}`, `[${g.name}] Game login refused: ${g.tabReason?.() ?? 'unknown reason'}`, g.channelId);
@@ -1260,6 +1398,14 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       lastHealthPollAt = now;
       void pollHealth(now);
     }
+    for (const [key, text] of setupNotices) {
+      void sendNotice(key, text).then(sent => { if (sent) setupNotices.delete(key); });
+    }
+    if (now - diskReportedAt >= DISK_POLL_MS) {
+      diskReportedAt = now;
+      reportDisk(diskFull);
+      diskFull = false;
+    }
     const revision = takeRevisionFlag(REVISION_FLAG, revFs);
     if (revision !== null && revision !== lastRevision) {
       lastRevision = revision;
@@ -1274,7 +1420,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
 
   // Start ticker and READY=1 only after discord.login AND ClientReady/attach complete.
   ticker = setInterval(tick, deps.tickMs ?? TICK_MS);
-  (deps.notify ?? (s => sdNotify(s, { env })))('READY=1');
+  notifySystemd('READY=1');
   watchdog = deps.startWatchdog
     ? deps.startWatchdog(() => !lifecycle.isShuttingDown())
     : startWatchdog({ env, onTick: () => !lifecycle.isShuttingDown() });

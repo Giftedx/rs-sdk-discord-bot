@@ -38,10 +38,10 @@ export function dayOf(at: number, now: number): string {
 }
 
 // A display name is any text. Without these signs it cannot format or hide the text around it.
-const playerName = (raw: string, clean: (s: string) => string): string => clean(raw).replace(/[*`~|\\]/g, '').replace(/\s+/g, ' ').trim();
+export const playerName = (raw: string, clean: (s: string) => string): string => clean(raw).replace(/[*`~|\\]/g, '').replace(/\s+/g, ' ').trim();
 
 /** The party with names that are safe to show. */
-export function partyData(party: Story['party'], clean: (s: string) => string): PartyMember[] {
+function partyData(party: Story['party'], clean: (s: string) => string): PartyMember[] {
   return party.map(p => {
     const name = playerName(p.name, clean);
     return { ...p, name: hasVisible(name) ? name : UNKNOWN_PLAYER };
@@ -49,18 +49,23 @@ export function partyData(party: Story['party'], clean: (s: string) => string): 
 }
 
 const FEATS_SHOWN = 8;
+const RECAP_FEATS = 5;
+const RECAP_HEROES = 4;
+
+type MergedFeat = Omit<FeatRow, 'by'> & { by: string[] };
 
 /**
  * Joins the levels of a skill in a day: eleven Slayer levels are one feat, "Slayer 38 to 49".
  * Levels with a player and levels without one stay apart, so a line thanks nobody for more than they gave.
  * Of the total levels of a day, the last one stays, with its own player. `feats` is newest first.
+ * `byDay` false takes the whole list as one day.
  */
-export function mergeFeats(feats: FeatRow[]): (Omit<FeatRow, 'by'> & { by: string[] })[] {
-  const out: ReturnType<typeof mergeFeats> = [];
+export function mergeFeats(feats: FeatRow[], byDay = true): MergedFeat[] {
+  const out: MergedFeat[] = [];
   const lines = new Map<string, (typeof out)[number]>();
   for (const f of feats) {
     const by = f.by === null ? [] : [f.by];
-    const key = `${f.kind}:${f.name}:${Math.floor(f.at / DAY)}`;
+    const key = `${f.kind}:${f.name}:${byDay ? Math.floor(f.at / DAY) : ''}`;
     const line = f.kind === 'level' || f.kind === 'total' ? lines.get(key) : undefined;
     if (line && f.kind === 'total') continue;
     if (line && (line.by.length > 0) === (by.length > 0)) {
@@ -75,25 +80,41 @@ export function mergeFeats(feats: FeatRow[]): (Omit<FeatRow, 'by'> & { by: strin
   return out;
 }
 
+function cardFeat(f: MergedFeat, now: number, clean: (s: string) => string): StoryFeat {
+  const names = f.by.map(n => playerName(n, clean)).filter(hasVisible);
+  const from = f.value - f.gain;
+  return {
+    kind: f.kind,
+    ...(f.name ? { name: clean(f.name) } : {}),
+    ...(f.value > 0 ? { value: f.value } : {}),
+    ...(f.kind === 'level' && f.gain > 1 && from > 0 ? { from } : {}),
+    ...(names.length > 0 ? { by: names.length === 1 ? names[0]! : `${names.length} players` } : {}),
+    when: dayOf(f.at, now),
+  };
+}
+
 export function storyData(story: Story, facts: StoryFacts, now: number, clean: (s: string) => string): StoryCard {
+  const feats = mergeFeats(story.feats);
   return {
     day: story.since === null ? 1 : Math.floor(now / DAY) - Math.floor(story.since / DAY) + 1,
     ...(facts.totalLevel ? { totalLevel: facts.totalLevel } : {}),
     ...(facts.quests ? { quests: facts.quests } : {}),
     players: story.players,
     party: partyData(story.party, clean),
-    feats: mergeFeats(story.feats).slice(0, FEATS_SHOWN).map((f): StoryFeat => {
-      const names = f.by.map(n => playerName(n, clean)).filter(hasVisible);
-      const from = f.value - f.gain;
-      return {
-        kind: f.kind,
-        ...(f.name ? { name: clean(f.name) } : {}),
-        ...(f.value > 0 ? { value: f.value } : {}),
-        ...(f.kind === 'level' && f.gain > 1 && from > 0 ? { from } : {}),
-        ...(names.length > 0 ? { by: names.length === 1 ? names[0]! : `${names.length} players` } : {}),
-        when: dayOf(f.at, now),
-      };
-    }),
+    feats: feats.slice(0, FEATS_SHOWN).map(f => cardFeat(f, now, clean)),
+    ...(feats.length > FEATS_SHOWN ? { moreFeats: feats.length - FEATS_SHOWN } : {}),
+  };
+}
+
+/** The part of the story that a daily recap tells: its heroes, its best feats and the count of its requests. */
+export function dayStory(story: Story, now: number, clean: (s: string) => string): { party: PartyMember[]; feats: StoryFeat[]; requests: number } {
+  const order: FeatKind[] = ['quest', 'total', 'level'];
+  return {
+    party: partyData(story.party.slice(0, RECAP_HEROES), clean),
+    feats: mergeFeats(story.feats, false).filter(f => order.includes(f.kind))
+      .sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind) || b.gain - a.gain || b.value - a.value)
+      .slice(0, RECAP_FEATS).map(f => cardFeat(f, now, clean)),
+    requests: story.party.reduce((n, p) => n + p.requests, 0),
   };
 }
 
@@ -127,6 +148,6 @@ export function storyText(d: StoryCard): string {
   return [
     `${head}.`,
     ...(party ? [`The party: ${party}${rest > 0 ? `; and ${rest} more` : ''}.`] : []),
-    ...(feats ? [`Latest feats: ${feats}.`] : []),
+    ...(feats ? [`Latest feats: ${feats}${d.moreFeats ? `; and ${d.moreFeats.toLocaleString('en-US')} more` : ''}.`] : []),
   ].join('\n');
 }

@@ -45,6 +45,15 @@ jobs:
             (.head.ref | startswith("dependabot/")) and
             .state == "open" and .draft == false and .mergeable == true and
             .mergeable_state == "clean"' <<<"$pr" >/dev/null
+          # A person merges a change of the major version. The commit of Dependabot lists each package
+          # with the type of its update. A package without a type, or with another one, also waits.
+          message=$(gh api "$repo/commits/$sha" --jq '.commit.message')
+          packages=$(grep -c '^- dependency-name: ' <<<"$message" || true)
+          small=$(grep -cE '^ +update-type: version-update:semver-(minor|patch)$' <<<"$message" || true)
+          if [ "$packages" -eq 0 ] || [ "$small" -ne "$packages" ]; then
+            echo "::notice::Pull request $id changes a major version, or does not say which part changes. A person reviews and merges it."
+            exit 0
+          fi
           jobs=$(gh api --paginate "$repo/actions/runs/$(jq -r '.id' <<<"$run")/jobs?per_page=100" --jq '.jobs[] | select(.conclusion == "success") | .name')
           grep -Eq '^check$' <<<"$jobs"
           grep -Eq '^windows' <<<"$jobs"

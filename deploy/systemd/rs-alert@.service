@@ -2,11 +2,18 @@
 # is still down 5 minutes later. The bot units start it with OnFailure=rs-alert@%n.service.
 [Unit]
 Description=Discord warning for a unit that stays down: %i
+# No limit on the repeats below: Discord or the network can be down for hours.
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
 # The script waits 300 s before it looks at the unit again.
 TimeoutStartSec=420
+# Exit 75: Discord did not take the message for now, so try again. Each try first looks whether the
+# unit %i runs again. Exit 1 is a wrong file or setting, which a repeat does not cure.
+Restart=on-failure
+RestartSec=300
+RestartPreventExitStatus=1
 User=rsbot
 WorkingDirectory=/opt/rs-discord-bot
 ExecStart=/opt/rs-discord-bot/scripts/server-alert.sh %i

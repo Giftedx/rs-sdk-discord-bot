@@ -5,7 +5,7 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import type { BoardCard, BoardNote } from '../cards/schema';
 import type { SlayerTask } from '../events/slayer';
-import { goalTarget, xpForLevel, type GoalProgress, type GoalSpec } from '../shared/goal';
+import { xpForLevel, type GoalProgress, type GoalSpec } from '../shared/goal';
 import { capCodePoints } from '../shared/sanitize';
 import { questKey, worldKnowledge } from '../shared/world-knowledge';
 import { starterIdeas } from './help-text';
@@ -13,6 +13,7 @@ import type { InfoState } from './info-cards';
 import type { QuestView } from './quests';
 import type { Ended } from './receipt';
 
+export const STOP_BTN_PREFIX = 'stop_current:';
 export const CONTINUE_BTN_PREFIX = 'next:';
 export const ANSWER_BTN_PREFIX = 'answer:';
 export const ANSWER_MODAL_PREFIX = 'answer_form:';
@@ -48,6 +49,12 @@ const slug = (s: string) => questKey(s).replace(/[^a-z0-9]+/g, '-').slice(0, 60)
 /** "the Demon Slayer quest", "The Cooks' quest". */
 const questWords = (name: string) => (/^the /i.test(name) ? '' : 'the ') + name.replace(/ quest$/i, '') + ' quest';
 const num = (n: number) => n.toLocaleString('en-US');
+/** More than one of an item, in words that the outcome check can count: "raw sharks", "balls of wool", "iron ore". */
+const many = (item: string): string => {
+  if (/ of /.test(item)) return item.replace(/s? of /, 's of ');
+  if (/(?:s|ore|coal|essence|clay|wool|flax|leather|silk|meat|fish|trout|salmon|tuna|cod|pike|bass|mackerel|herring|[^a-z])$/.test(item)) return item;
+  return /[^aeiou]y$/.test(item) ? item.slice(0, -1) + 'ies' : item + (/(?:o|x|ch|sh)$/.test(item) ? 'es' : 's');
+};
 
 /** Quests that need no skill level and no other quest, the easy ones first. */
 export const OPEN_QUESTS = [
@@ -69,9 +76,11 @@ export function allIdeas(f: IdeaFacts): Idea[] {
   const p = f.goal?.progress;
   if (f.goal && p && !p.met && f.goal.spec.autopilot === null) {
     const { metric, key, target } = f.goal.spec;
+    const left = Math.max(1, p.target - p.current);
+    const item = key.toLowerCase();
     const text = metric === 'skill_level' ? `Get ${target} ${key}`
-      : metric === 'quests' ? `Complete ${Math.max(1, p.target - p.current)} more quest${p.target - p.current > 1 ? 's' : ''}`
-      : `Keep going on our goal: ${goalTarget(f.goal.spec)}`;
+      : metric === 'quests' ? `Complete ${left} more quest${left > 1 ? 's' : ''}`
+      : `Get ${num(left)} more ${metric === 'skill_xp' ? `${key} XP` : left > 1 ? many(item) : item}`;
     out.push({ key: 'goal', text, why: `Our goal is at ${p.pct}%`, icon: { tab: 'skills' } });
   }
   if (f.slayer && f.slayer.left > 0 && f.slayer.name) {
@@ -126,15 +135,15 @@ const row = (buttons: ButtonBuilder[]): Row[] => (buttons.length ? [new ActionRo
 export const ideaRow = (ideas: readonly Idea[], numbered = false): Row[] =>
   row(ideas.map((i, n) => button(IDEA_BTN_PREFIX + i.key, numbered ? `${n + 1}. ${i.text}` : i.text)));
 
-/** The results that a press can take further. */
+/** The results that a press can take further. An unverified result can be finished work, so its button says what it does. */
 const FURTHER: Partial<Record<Ended, string>> = {
-  incomplete: 'Continue', unverified: 'Continue', stopped: 'Continue', unsuccessful: 'Try again', failed: 'Try again',
+  incomplete: 'Continue', stopped: 'Continue', unverified: 'Do it again', unsuccessful: 'Try again', failed: 'Try again',
 };
-export const RESUMABLE: readonly Ended[] = ['blocked', ...Object.keys(FURTHER) as Ended[]];
 
 /** The buttons under a result. `ideas` false gives only the button for this request. */
 export function resultRow(id: number, ended: Ended, ideas: readonly Idea[] | false): Row[] {
-  if (ended === 'continuing' || ended === 'reply') return [];
+  if (ended === 'reply') return [];
+  if (ended === 'continuing') return row([button(STOP_BTN_PREFIX + id, 'Stop', ButtonStyle.Danger)]);
   const label = FURTHER[ended];
   return row([
     ...(ended === 'blocked' ? [button(ANSWER_BTN_PREFIX + id, 'Answer', ButtonStyle.Primary)] : []),

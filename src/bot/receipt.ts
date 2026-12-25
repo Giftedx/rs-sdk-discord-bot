@@ -3,9 +3,10 @@ import type { CardDataMap, CardKind, InstructionReceiptCard, LiveStatusState, Re
 import type { CardSubject } from '../discord/posts';
 import type { CardButton, CardView } from '../discord/status-card';
 import { held, totalLevel, type CompactState as EventState, type GameEvent } from '../events/diff';
+import type { WakeBlock } from '../orchestrator/budget';
 import { formatPlace } from '../shared/regions';
 import type { WakeKind } from '../shared/runtime';
-import { hasVisible, sanitizeDiscordText, type SecretSource } from '../shared/sanitize';
+import { cutAtWord, hasVisible, sanitizeDiscordText, type SecretSource } from '../shared/sanitize';
 import { isResting } from './idle-logout';
 import { prayerData, type InfoState } from './info-cards';
 
@@ -19,19 +20,19 @@ export const WAKE_LABELS: Record<Exclude<WakeKind, 'instruction'>, string> = {
 };
 
 export function wakeLabel(wake: WakeKind, user?: string): string {
-  if (wake === 'instruction') return user ? `from ${user}` : 'Request';
-  // A continuation row keeps the name of the player who asked for the request.
-  if (wake === 'continue') return user ? `continuing for ${user}` : WAKE_LABELS.continue;
-  return WAKE_LABELS[wake];
+  // A next step still belongs to the player who asked for the request.
+  if (user && (wake === 'instruction' || wake === 'continue')) return `from ${user}`;
+  return wake === 'instruction' ? 'Request' : WAKE_LABELS[wake];
 }
 
 export interface ViewInput {
   goal: string | null;
   /** The measured progress of a structured goal. */
   goalProgress?: CardView['goalProgress'] | null;
+  /** What runs now, in words for players. */
   running: string | null;
-  /** The running request of a player, for a card that also has a goal. */
-  request?: string | null;
+  /** The player whose request runs. */
+  by?: string | null;
   step: string | null;
   hp: { hp: number; maxHp: number } | null;
   runEnergy?: number;
@@ -39,7 +40,8 @@ export interface ViewInput {
   opponent?: CardView['opponent'];
   queueLength: number;
   spend: { usedUsd: number; capUsd: number };
-  budgetNote: string | null;
+  /** What the budget allows now (BudgetStatus), and when its period starts again. */
+  budget?: { blocked: WakeBlock | null; routineOnly: boolean; resetsAt: number };
   tabStatus: string;
   /** Why the tab is out of the game, for example the login message of the server. */
   tabReason?: string | null;
@@ -48,7 +50,6 @@ export interface ViewInput {
   xpSamples?: SkillSample[];
   lastEvent?: string | null;
   script?: string | null;
-  queuePreview?: string[];
   startedAt?: number;
   lastEventAt?: number;
   updatedAt?: number;
@@ -80,11 +81,19 @@ export function restingCardNote(status: string, reason: string | null | undefine
 /** Friendly tab status line for players (hides internal enums and raw diagnostics). */
 export function friendlyTabNote(status: string, reason?: string | null): string | undefined {
   if (status === 'in_game') return undefined;
-  if (isResting(status, reason)) return 'Logged out (idle). The next request logs the account in again.';
-  if (status === 'login_refused') {
-    return reason ? `Game login refused — an operator needs to check the account.` : 'Game login refused — check account settings.';
-  }
-  return 'Reconnecting to the game...';
+  if (isResting(status, reason)) return 'Resting. Send a request and I log back in.';
+  if (status === 'login_refused') return 'The game refused my login. An operator needs to check the account.';
+  return status === 'starting' ? 'Logging in to the game...' : 'Reconnecting to the game...';
+}
+
+/** A day in the words of the players, for example "1 January". */
+export const dayName = (at: number): string => new Date(at).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' });
+
+/** What the budget means for the players, without amounts: the card is public. */
+function budgetNote(b: NonNullable<ViewInput['budget']>): string | undefined {
+  if (b.blocked === 'month_cap') return `My budget is used up. I play again from ${dayName(b.resetsAt)}.`;
+  if (b.blocked === 'day_allowance') return 'I save my budget for the rest of the day and make no checks of my own. Your requests still work.';
+  return b.routineOnly ? 'My budget runs low, so I play with my smaller model.' : undefined;
 }
 
 export function cardView(v: ViewInput): CardView {
@@ -107,16 +116,17 @@ export function cardView(v: ViewInput): CardView {
     noteTone = v.tabStatus === 'login_refused' ? 'error' : 'info';
   } else if (v.paused) {
     stateKind = 'paused';
-    note = 'Paused by operator.';
+    note = 'Paused by an operator. New requests wait in the queue.';
     noteTone = 'warn';
   } else {
-    stateKind = v.running !== null ? 'live' : 'idle';
-    note = v.budgetNote ?? undefined;
-    if (note) noteTone = note.toLowerCase().includes('cap') ? 'error' : 'warn';
+    // Without a budget nothing starts, so the card must not say "Ready".
+    stateKind = v.running !== null ? 'live' : v.budget?.blocked === 'month_cap' ? 'paused' : 'idle';
+    note = v.budget && budgetNote(v.budget);
+    if (note) noteTone = 'warn';
   }
   return {
-    goal: v.goal ?? v.running ?? 'Waiting for an instruction.',
-    ...(v.goal && v.running && v.request && v.request !== v.goal ? { request: v.request } : {}),
+    goal: v.goal ?? '',
+    ...(v.running ? { request: v.running, ...(v.by ? { by: v.by } : {}) } : {}),
     ...(v.goalProgress ? { goalProgress: v.goalProgress } : {}),
     step: v.running ? v.step ?? 'Starting.' : 'Idle.',
     hp,
@@ -138,7 +148,6 @@ export function cardView(v: ViewInput): CardView {
     ...(v.xpSamples && v.xpSamples.length > 1 ? { xpSamples: v.xpSamples } : {}),
     ...(v.lastEvent ? { lastEvent: v.lastEvent } : {}),
     ...(v.running && v.script ? { script: v.script } : {}),
-    ...(v.queuePreview && v.queuePreview.length > 0 ? { queuePreview: v.queuePreview } : {}),
     ...(v.startedAt !== undefined ? { startedAt: v.startedAt } : {}),
     ...(v.lastEventAt !== undefined ? { lastEventAt: v.lastEventAt } : {}),
     ...(v.updatedAt !== undefined ? { updatedAt: v.updatedAt } : {}),
@@ -184,6 +193,15 @@ export function receiptLines(summary: string): number {
   }, 0);
 }
 
+const PROOF_MARK = { yes: '✅', no: '❌', unknown: '❔' } as const;
+/** What the card shows of the check in the game, for the description of the picture and for a result without a card. */
+export function proofText({ ended, proof = [] }: Pick<Receipt, 'ended' | 'proof'>): string {
+  if (!proof.length) return '';
+  // The renderer draws the seal by the same rule.
+  const proven = !ended && proof.every(p => p.state === 'yes');
+  return `${proven ? 'Proven. ' : ''}The game shows: ${proof.map(p => `${PROOF_MARK[p.state]} ${p.text.replace(/\.$/, '')}`).join(' · ')}.`;
+}
+
 export type Ended = NonNullable<InstructionReceiptCard['ended']>;
 
 export const RECEIPT_LABELS: Record<Ended, string> = {
@@ -211,8 +229,8 @@ export function buildReceipt(v: {
   changes: { skills: ReceiptSkill[]; inventory: ReceiptItem[] };
 }, clean: (text: string) => string): Receipt {
   const rawBy = v.by ? clean(v.by).slice(0, 40) : '';
-  const rawInstr = clean(v.instruction).slice(0, 300);
-  const rawSummary = clean(v.summary).slice(0, RECEIPT_SUMMARY_MAX);
+  const rawInstr = cutAtWord(clean(v.instruction), 300);
+  const rawSummary = cutAtWord(clean(v.summary), RECEIPT_SUMMARY_MAX);
   return {
     ...(hasVisible(rawBy) ? { by: rawBy } : {}),
     ...(v.ended && v.ended !== 'done' ? { ended: v.ended } : {}),
@@ -241,21 +259,51 @@ export interface BankObservations {
   before?: boolean;
   first?: Map<string, number>;
   last?: Map<string, number>;
+  /** What stayed in the backpack each time when the bank had got items: the used slots, and the count of each of those items. */
+  deposits?: { slots: number; held: Record<string, number> }[];
+  /**
+   * The coins at the last look, and what the work made of them so far. A move between the backpack and the bank makes
+   * nothing. `most` is the highest sum: a later step can spend what an earlier one made. Absent when the bot missed the start.
+   */
+  coins?: { bag: number; bank: number | null; made: number; most: number };
 }
 
 /** `start`: no work was done before this state. */
 export function observeBank(bank: BankObservations | undefined, state: InfoState | null, start = false): void {
-  if (!bank || !state?.bank) return;
-  const { isOpen, items } = state.bank;
+  if (!bank || !state) return;
+  const isOpen = state.bank?.isOpen === true;
+  const bag = state.inventory ? bankCountMap(state.inventory) : null;
+  // A closed bank has no items until the first visit after a login.
+  const counts = isOpen || state.bank?.items.length ? bankCountMap(state.bank!.items) : null;
+  if (bag) {
+    const now = { bag: bag.get('Coins') ?? 0, bank: counts && (counts.get('Coins') ?? 0) };
+    const was = bank.coins;
+    if (start) bank.coins = { ...now, made: 0, most: 0 };
+    else if (was) {
+      // Coins can come out of a bank that the bot sees for the first time. So that moment makes nothing.
+      const known = (was.bank === null) === (now.bank === null);
+      const made = was.made + (known ? now.bag + (now.bank ?? 0) - was.bag - (was.bank ?? 0) : 0);
+      bank.coins = { ...now, made, most: Math.max(was.most, made) };
+    }
+  }
   if (isOpen) bank.opened = true;
-  else if (!items.length) return;
-  const counts = bankCountMap(items);
+  if (!counts) {
+    // The first counts come from a visit during the work then.
+    if (start) bank.before = false;
+    return;
+  }
   if (!bank.first) {
     bank.first = counts;
-    bank.before = start || !isOpen;
+    bank.before ??= start || !isOpen;
+  }
+  const same = bank.last?.size === counts.size && [...counts].every(([name, n]) => bank.last!.get(name) === n);
+  // The bot looks every few seconds. New counts at a closed bank mean that a visit ended since the last look.
+  const got = isOpen || !same ? [...counts.keys()].filter(name => counts.get(name)! > (bank.first!.get(name) ?? 0)) : [];
+  if (got.length && bag) {
+    (bank.deposits ??= []).push({ slots: state.inventory.length, held: Object.fromEntries(got.map(name => [name, bag.get(name) ?? 0])) });
   }
   // The same counts prove "nothing changed" only for a bank that is open, with counts from before the work.
-  if (!(isOpen && bank.before) && bank.last?.size === counts.size && [...counts].every(([name, n]) => bank.last!.get(name) === n)) return;
+  if (same && !(isOpen && bank.before)) return;
   bank.last = counts;
 }
 
@@ -353,23 +401,22 @@ export function cardFor(subject: CardSubject, state: EventState | null, receipt:
     case 'recap': {
       const r = subject.recap;
       const totalXp = (r.xpBySkill ?? []).reduce((sum, x) => sum + Math.max(0, Math.round(x.xp)), 0);
-      const counts: { label: string; value: number; display?: string }[] = [
-        { label: 'Level-ups', value: r.levelUps },
-        ...(r.quests ? [{ label: 'Quests', value: r.quests }] : []),
-        { label: 'Items', value: r.items },
-        ...(r.coins !== undefined && r.coins > 0 ? [{ label: 'Coins', value: r.coins }] : []),
-        { label: 'Deaths', value: r.deaths },
-        { label: 'Instructions', value: r.instructions },
-        { label: 'Total XP', value: totalXp },
-        ...(r.spendUsd !== null ? [{ label: 'Spend', value: Math.round(Math.max(0, r.spendUsd) * 100), display: `$${Math.max(0, r.spendUsd).toFixed(2)}` }] : []),
-      ];
+      const some = (label: string, value = 0): { label: string; value: number }[] => value > 0 ? [{ label, value }] : [];
       return {
         kind: 'daily_recap',
         data: {
           date: new Date(at.getTime() - 1).toISOString().slice(0, 10),
-          counts: counts.slice(0, 8),
+          // A day without a death is worth a tile. The other zeros say nothing.
+          counts: [
+            { label: 'XP gained', value: totalXp },
+            ...some('Level-ups', r.levelUps), ...some('Quests', r.quests), ...some('Items', r.items),
+            ...some('Coins', r.coins), ...some('Requests', r.requests),
+            { label: 'Deaths', value: r.deaths },
+            ...(r.spendUsd !== null ? [{ label: 'Spend', value: Math.round(Math.max(0, r.spendUsd) * 100), display: `$${Math.max(0, r.spendUsd).toFixed(2)}` }] : []),
+          ],
           ...(r.xpBySkill && r.xpBySkill.length > 0 ? { xp: r.xpBySkill } : {}),
           ...(r.party && r.party.length > 0 ? { party: r.party } : {}),
+          ...(r.feats && r.feats.length > 0 ? { feats: r.feats } : {}),
         },
       };
     }
@@ -397,9 +444,5 @@ export function cardLastEvent(rows: { type: string; text: string; data?: unknown
     const label = ended === 'done' ? 'Finished' : ended === 'failed' || ended === 'stopped' ? 'Ended' : RECEIPT_LABELS[ended];
     raw = `${label}: ${d.instruction}`;
   }
-  const t = sanitizeDiscordText(raw, secrets, names, 'my character', Number.MAX_SAFE_INTEGER, embedNames).replace(/\s+/g, ' ').trim();
-  if (t.length <= max) return t;
-  // The cut can land inside an emoji. Drop the half that is left.
-  const cut = t.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, '');
-  return `${cut.slice(0, Math.max(cut.lastIndexOf(' '), max - 20))}…`;
+  return cutAtWord(sanitizeDiscordText(raw, secrets, names, 'my character', Number.MAX_SAFE_INTEGER, embedNames).replace(/\s+/g, ' ').trim(), max);
 }

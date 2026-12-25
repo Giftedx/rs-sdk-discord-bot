@@ -1,10 +1,10 @@
-# Channel Plays
+<h1><img src="docs/assets/banner.svg" width="100%" alt="Channel Plays. One channel. One adventurer. The game has the last word."></h1>
 
 **A self-hosted Discord bot that lets a whole channel play one shared game account.** People ask in plain words and vote on what comes next. Claude, an AI, writes and runs the TypeScript that plays on a 2004 RuneScape-style [rs-sdk](https://github.com/MaxBittker/rs-sdk) server. Then the bot checks the result in the game, because an AI can be wrong about its own work.
 
 > **Robin** · Buy a tinderbox for up to 5 coins. Chop 20 oak logs near Draynor, then stop.
 
-<a href="docs/assets/card-receipt.png"><img src="docs/assets/card-receipt.png" width="600" alt="Sample receipt. Robin spent 1 coin on a tinderbox, gained 20 oak logs and reached Woodcutting 31. A red seal says Proven. The example shows 14 model turns and $0.37."></a>
+<a href="docs/assets/card-receipt.png"><img src="docs/assets/card-receipt.png" width="600" alt="Sample receipt. Robin spent 1 coin on a tinderbox, gained 20 oak logs and reached Woodcutting 31. A red seal says Proven."></a>
 
 The bot answers with a receipt like this one. **The game shows** lists what the bot found in the game, not what the AI said. The red seal means that the game proves every part. The card code is real. The [data](src/cards/samples.ts) is a sample.
 
@@ -16,13 +16,13 @@ The bot answers with a receipt like this one. **The game shows** lists what the 
 
 | Decide together | Remember who helped |
 | :---: | :---: |
-| <a href="docs/assets/card-live-status.png"><img src="docs/assets/card-live-status.png" width="400" alt="Sample status card. The account trains Woodcutting from level 31 toward 40. Two requests wait. Cooking trout leads with two votes."></a> | <a href="docs/assets/card-story.png"><img src="docs/assets/card-story.png" width="400" alt="Sample story, day 24. Robin, Alex, Sam and three more players, with the levels, quests and requests they gave. Below, most of the latest feats thank a player by name."></a> |
+| <a href="docs/assets/card-live-status.png"><img src="docs/assets/card-live-status.png" width="400" alt="Sample status card in Draynor Village. Robin's request chops willows until 40 Woodcutting. Alex's trout comes next with two votes, and then Sam's quest."></a> | <a href="docs/assets/card-story.png"><img src="docs/assets/card-story.png" width="400" alt="Sample story, day 24. Robin, Alex, Sam and three more players, with the levels, quests and requests they gave. Below, most of the latest feats thank a player by name."></a> |
 | One queue for everyone. A 👍 moves a waiting request up. | [Our Story](docs/cards.md#remember-who-helped) names the player whose request led to a level or quest. |
 
 - **Ask or instruct.** `Where is the nearest anvil?` gets an answer from the game's own data. `Try the door once and stop` gets one attempt. [See more examples](docs/playing-in-discord.md#ask-before-you-act).
 - **Pick the next move.** When a request ends, the result has buttons for the next one. **What next?** opens a [notice board](docs/cards.md#pick-the-next-move) with ideas from the state of the account.
 - **Set a longer goal.** Autopilot can repeat a saved script without a model call on each run. `/goal` shows the progress.
-- **Slash commands and buttons.** `/help` gives examples and `/stop` interrupts active work for everyone. The normally pinned status card has buttons for a map, the bag, quests and more. [See all controls](docs/playing-in-discord.md#commands-and-access).
+- **Slash commands and buttons.** `/help` gives examples and `/stop` interrupts active work for everyone. The normally pinned status card has buttons for ideas, the story, the bag, quests and more. [See all controls](docs/playing-in-discord.md#commands-and-access).
 
 ## Try it
 
@@ -41,7 +41,7 @@ The [demo](scripts/demo.ts) sends invented requests through the [check](src/bot/
 ```text
 Player  Chop 20 oak logs near Draynor, then stop.
 AI      Done. I chopped 20 oak logs.
-Game    – I only observed 12 of the requested 20 items gained.
+Game    – I saw 12 of 20 new oak logs.
 Result  Unverified
 
 Player  Finish the Demon Slayer quest.
@@ -54,7 +54,7 @@ Result  Unsuccessful
 
 | What you want to see | Start here |
 | --- | --- |
-| 20 sample cards as PNG files | Use the same ZIP on Windows or Linux. [Install the packages and Chrome](docs/cards.md#render-the-cards), then run `bun run cards`. |
+| 19 sample cards as PNG files | Use the same ZIP on Windows or Linux. [Install the packages and Chrome](docs/cards.md#render-the-cards), then run `bun run cards`. |
 | The bot handling requests and restarts | [Clone with the SDK](docs/development.md#game-files) and [run a simulation](docs/development.md#choose-a-check) with fake Discord and gateway endpoints. |
 | Jobs in a local game on Linux or WSL2 | [Run the smoke test](docs/running-the-bot.md#smoke-test-without-discord). A scripted model uses the game and draws a receipt. |
 
@@ -80,7 +80,7 @@ All requests came from one player. These parts have tests but no live record yet
 
 ## How it works
 
-1. The [router](src/bot/router.ts) checks who may ask. A question gets an answer. An instruction enters the shared queue.
+1. The [router](src/bot/router.ts) checks who may ask. A question gets an answer. A request enters the shared queue.
 2. The [agent](src/agent/loop.ts) searches [game guides](knowledge/), writes TypeScript or reuses a [saved script](src/agent/store.ts). The box runs its jobs under a separate Unix user.
 3. In split mode, [gamelink](src/gamelink/link.ts) alone holds the game password. Its [proxy](src/gamelink/policy.ts) refuses actions aimed at other players, such as a trade or an attack, and limits chat.
 4. The bot [detects changes](src/events/diff.ts), compares them with the request and posts the [receipt](src/bot/receipt.ts).

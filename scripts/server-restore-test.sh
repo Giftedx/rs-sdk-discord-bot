@@ -7,6 +7,8 @@
 # temporary directory, checks that secrets/ and data/bot.sqlite are in it and that SQLite can
 # open the database ("PRAGMA integrity_check" must give "ok"), prints the sizes and removes the
 # temporary directory. It writes nothing to the live files of the bot.
+# Without ARCHIVE it also fails when the newest backup is older than MAX_AGE_H hours: a stopped
+# rs-backup.timer makes no unit fail, so nothing else tells the operator that the backups ended.
 # SQLite: sqlite3 (SQLITE3) if it is installed, else bun:sqlite through BUN (default
 # /usr/local/bin/bun). The database comes from the live bot.sqlite, which rsbot writes, so either
 # one opens a private copy as nobody (runuser), never as root.
@@ -38,13 +40,24 @@ say() { echo "rs-restore-test: $*"; }
 [[ "$DB_REL" != /* && ! "$DB_REL" =~ (^|/)\.\.(/|$) ]] || die "DB_REL '$DB_REL' must be a relative path without '..'"
 [ "$(id -u)" -eq 0 ] || die "run this script as root"
 
+# Not 48: after a day or two of downtime, the timers of the backup and of this test both fire at
+# boot, each with its own random delay, and this test can be first.
+MAX_AGE_H=72
+fail=0
 archive="${1:-}"
 if [ -z "$archive" ]; then
   [ -d "$BACKUP_DIR" ] || die "$BACKUP_DIR does not exist"
-  # The names sort by time, so the newest is last.
-  name="$(find "$BACKUP_DIR" -maxdepth 1 -type f \( -name 'rs-discord-bot-*.tar.gz' -o -name 'rs-discord-bot-*.tar.gz.age' \) -printf '%f\n' | sort | tail -n 1)"
+  # The names hold the time (UTC) and sort by it, so the newest is last.
+  name="$(find "$BACKUP_DIR" -maxdepth 1 -type f -regextype posix-extended -regex '.*/rs-discord-bot-[0-9]{8}T[0-9]{6}Z\.tar\.gz(\.age)?' -printf '%f\n' | sort | tail -n 1)"
   [ -n "$name" ] || die "no backup in $BACKUP_DIR"
   archive="$BACKUP_DIR/$name"
+  t="${name#rs-discord-bot-}"
+  made="$(date -u -d "${t:0:4}-${t:4:2}-${t:6:2} ${t:9:2}:${t:11:2}:${t:13:2}" +%s)" || die "cannot read the time in the name $name"
+  age_h=$(( ($(date +%s) - made) / 3600 ))
+  if [ "$age_h" -ge "$MAX_AGE_H" ]; then
+    say "FAILED the newest backup is $age_h h old (limit $MAX_AGE_H h). Read: systemctl status rs-backup.timer rs-backup.service. Start a stopped timer with: systemctl enable --now rs-backup.timer"
+    fail=1
+  fi
 fi
 [ -f "$archive" ] || die "$archive is not a file"
 say "archive $archive ($(stat -c %s "$archive") bytes)"
@@ -82,7 +95,6 @@ fi
 
 tar -xzf "$tar_archive" -C "$tmp" --no-same-owner --no-same-permissions
 
-fail=0
 if [ -d "$tmp/secrets" ]; then
   say "secrets/: $(find "$tmp/secrets" -type f | wc -l) files, $(du -sb "$tmp/secrets" | cut -f1) bytes"
 else

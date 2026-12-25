@@ -804,15 +804,6 @@ export function createStore(dataDir: string, now: () => Date = () => new Date())
       return out;
     },
 
-    deleteScript(name: string): void {
-      if (!existsSync(scriptPath(name))) throw new StoreError(`no script named ${name}`);
-      const versions = existsSync(scriptsDir) ? versionFiles(name) : [];
-      rmSync(scriptPath(name), { force: true });
-      rmSync(metaPath(name), { force: true });
-      rmSync(legacyGoodPath(name), { force: true });
-      for (const v of versions) rmSync(versionPath(name, v), { force: true });
-    },
-
     readNotes(): string {
       return readText(notesFile);
     },

@@ -48,7 +48,7 @@ function fakeGuild() {
       if (!a) return { bootToken: 'boot-token-xyz', jobActions: 1 };
     },
     drawCard: async (kind, _data, frame) => {
-      if ((kind as string) === 'status') throw new CardDataError('bad data');
+      if (kind === 'level_up') throw new CardDataError('bad data');
       calls.push(frame ? `card:${kind}:frame:${typeof frame === 'string' ? frame : frame.length}` : `card:${kind}`);
       return PNG;
     },
@@ -81,7 +81,7 @@ describe('gamelink socket: long requests', () => {
       pending.push(done);
     });
     const slowOk: ServedGuildLink = { ...g, frame: async () => { await delay(1_200); return PNG; } };
-    const slowCut: ServedGuildLink = { ...g, frame: async () => { await delay(5_000); return PNG; } };
+    const slowCut: ServedGuildLink = { ...g, frame: async () => { await delay(9_000); return PNG; } };
     const svcOk = serveGameLink({ link: { guilds: new Map([['main', slowOk]]), close: async () => {} }, socketPath: sockOk, token: TOKEN, idleTimeoutS: 5 });
     const svcCut = serveGameLink({ link: { guilds: new Map([['main', slowCut]]), close: async () => {} }, socketPath: sockCut, token: TOKEN, idleTimeoutS: 1 });
     try {
@@ -140,7 +140,7 @@ describe('gamelink socket', () => {
     await c.setJobActive(true);
     expect(await c.setJobActive(false)).toMatchObject({ jobActions: 1 });
     expect([...(await c.drawCard('death', {} as never))!]).toEqual([...PNG]);
-    await expect(c.drawCard('status', {} as never)).rejects.toThrow(/HTTP 400/);
+    await expect(c.drawCard('level_up', {} as never)).rejects.toThrow(/HTTP 400/);
     expect(await c.logout()).toBe(true);
     expect(await c.login()).toBe(true);
     c.startFrames();

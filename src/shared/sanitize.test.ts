@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import {
   capCodePoints,
+  cutAtWord,
   DISCORD_MAX,
   hasVisible,
   redactLabeledSecrets,
@@ -44,6 +45,12 @@ describe('redactSecrets', () => {
 });
 
 describe('sanitizeForDiscord', () => {
+  test('takes out the characters that turn the direction of the text around, also from inside a secret', () => {
+    expect(sanitizeForDiscord('from \u202eRobin\u202c \u2066x\u2069: done', [])).toBe('from Robin x: done');
+    expect(sanitizeForDiscord('key super-\u202esecret-1', ['super-secret-1'])).toBe('key <secret>');
+    // The marks that right-to-left writing needs, and the joiner of an emoji, stay.
+    expect(sanitizeForDiscord('\u200f\u05e9\u200e \u{1F468}\u200d\u{1F33E}', [])).toBe('\u200f\u05e9\u200e \u{1F468}\u200d\u{1F33E}');
+  });
   test('breaks mass and entity mentions and caps length with well-formed UTF-16', () => {
     const out = sanitizeForDiscord('hi @everyone @here <@123> <@!456> <#789> tok-secret', ['tok-secret']);
     expect(out).not.toContain('@everyone');
@@ -277,6 +284,18 @@ describe('wrapXmlData', () => {
 });
 
 describe('code-point and visibility helpers', () => {
+  test('cutAtWord keeps whole words, and never half of an emoji', () => {
+    expect(cutAtWord('Chop twenty oak logs', 20)).toBe('Chop twenty oak logs');
+    expect(cutAtWord('Chop twenty oak logs.', 20)).toBe('Chop twenty oak…');
+    expect(cutAtWord(`Go ${'x'.repeat(40)}`, 30)).toBe(`Go ${'x'.repeat(26)}…`);
+    expect(cutAtWord('First line\nsecond line', 16)).toBe('First line…');
+    for (let max = 20; max < 24; max++) {
+      const cut = cutAtWord('\u{1F41F}'.repeat(30), max);
+      expect(cut.isWellFormed()).toBe(true);
+      expect(cut.length).toBeLessThanOrEqual(max);
+    }
+  });
+
   test('hasVisible rejects format-only and whitespace strings', () => {
     expect(hasVisible('')).toBe(false);
     expect(hasVisible(' \u200b\u200f ')).toBe(false);

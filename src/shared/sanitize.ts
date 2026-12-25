@@ -85,6 +85,9 @@ export function sliceCodePoints(text: string, max: number): string {
   return Array.from(well).slice(0, max).join('');
 }
 
+/** The text on one line, cut at `max` code points. */
+export const oneLine = (text: string, max: number): string => capCodePoints(text.replace(/\s+/g, ' ').trim(), max);
+
 /** Caps `text` to at most `max` Unicode code points, appending `ellipsis` when truncated. */
 export function capCodePoints(text: string, max: number, ellipsis = '…'): string {
   if (max <= 0) return '';
@@ -95,6 +98,15 @@ export function capCodePoints(text: string, max: number, ellipsis = '…'): stri
   const ell = Array.from(ellipsis.toWellFormed());
   if (ell.length >= max) return ell.slice(0, max).join('');
   return `${cps.slice(0, max - ell.length).join('')}${ell.join('')}`;
+}
+
+/** Shortens `text` to `max` UTF-16 units: whole words and an ellipsis. A word that is longer than 20 units is cut. */
+export function cutAtWord(text: string, max: number): string {
+  if (text.length <= max) return text;
+  // The cut can land inside an emoji. Drop the half that is left.
+  const cut = text.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, '');
+  const word = cut.search(/\s\S*$/);
+  return `${(word >= max - 20 ? cut.slice(0, word) : cut).trimEnd()}…`;
 }
 
 // Invisible characters an AI skips: format characters (zero-width space, soft hyphen, direction
@@ -131,7 +143,8 @@ export function wrapXmlData(tag: string, content: string): string {
 // Secrets match in any letter case: the game shows the account name as "Name" or "NAME", and
 // hiding a case variant of a password or token costs nothing.
 export function sanitizeForDiscord(text: string, secrets: SecretSource, max = DISCORD_MAX): string {
-  let out = redactSecrets(text, secrets);
+  // A name with a direction override would turn the words of the bot after it around.
+  let out = redactSecrets(text.replace(/[\u202a-\u202e\u2066-\u2069]/g, ''), secrets);
   // Break mass mentions and user, role and channel mentions with a zero-width space.
   out = out.replace(/@(everyone|here)/gi, '@\u200b$1');
   out = out.replace(/<(@[!&]?|#)(\d+)>/g, '<\u200b$1$2>');

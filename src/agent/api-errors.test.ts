@@ -61,6 +61,11 @@ describe('isAccountLimitError', () => {
     expect(isAccountLimitError(err)).toBe(true);
   });
 
+  test.each([[401, 'The AI service refused my key.'], [404, 'The AI service does not know the model in my settings.']])('a player reads who can end error %i', async (status, why) => {
+    const err = await failingClient(status, 'x').messages.create(params, { maxRetries: 0 }).catch((e: unknown) => e);
+    expect(sanitizeApiErrorSummary(err)).toBe(`${why} The operator has to fix that first.`);
+  });
+
   test('other rejected requests are not', async () => {
     const err = await failingClient(400, 'prompt is too long: 250000 tokens > 200000 maximum').messages.create(params, { maxRetries: 0 }).catch((e: unknown) => e);
     expect(isAccountLimitError(err)).toBe(false);

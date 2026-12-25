@@ -24,7 +24,7 @@ import { createWakeCoordinator } from '../orchestrator/wakes';
 import { startFakeGateway } from '../testing/fake-gateway';
 import { createKeyedLock } from '../shared/concurrency';
 import { loadBotConfig } from './config';
-import { STOP_BTN_PREFIX } from './executor';
+import { STOP_BTN_PREFIX } from './next-moves';
 import { startGuild, type Shared } from './guild';
 import { runBot } from './main';
 import { RESUME_BTN_ID } from './router';
@@ -271,7 +271,7 @@ function makeCanaryHarness(opts: {
 }
 
 describe('E5 local-stack multi-feature canary', () => {
-  test('queue votes, 3-row StatusCard, persisted goal across restart, slash commands, operatorRoleId, and [Stop] button', async () => {
+  test('queue votes, 2-row StatusCard, persisted goal across restart, slash commands, operatorRoleId, and [Stop] button', async () => {
     const root = makeTmpDir();
     const roleAllowed = '223456789012345678';
     const roleOp = '323456789012345678';
@@ -308,14 +308,14 @@ describe('E5 local-stack multi-feature canary', () => {
     const g1 = await startGuild(h1.sh, h1.gCfg);
     await g1.attach(h1.discord, () => {});
 
-    // Verify all three button rows.
+    // Verify both button rows.
     const cardMsg = h1.channelSent.find(m => m.content.includes('Adventurer Status'));
     expect(cardMsg).toBeDefined();
     const rows = (cardMsg!.components ?? []) as { components: { data: { label?: string; custom_id?: string } }[] }[];
-    expect(rows).toHaveLength(3);
-    expect(rows[0]!.components.map(c => c.data.label)).toEqual(['Status', 'What next?', 'Our Story', 'Skills', 'Inventory']);
-    expect(rows[1]!.components.map(c => c.data.label)).toEqual(['Equipment', 'Bank', 'Quests', 'Market (GE)', 'Nearby']);
-    expect(rows[2]!.components.map(c => c.data.label)).toEqual(['Adventure Log ↗', 'Gallery ↗', 'Prayer', 'Dialogue', 'How to Play']);
+    expect(rows.map(r => r.components.map(c => c.data.label))).toEqual([
+      ['What next?', 'Status', 'Our Story', 'How to Play'],
+      ['Skills', 'Inventory', 'Bank', 'Quests', 'More…'],
+    ]);
 
     // The card lookup read the pinned and the newest messages without a failure, found no earlier card and sent this one.
     expect(h1.channelSent.filter(m => m.content.includes('Adventurer Status'))).toHaveLength(1);
@@ -428,15 +428,18 @@ describe('E5 local-stack multi-feature canary', () => {
     const g2 = await startGuild(h2.sh, h2.gCfg);
     await g2.attach(h2.discord, () => {});
     expect(db2.getGoal(h2.gCfg.name)).toBe('Reach 40 Woodcutting');
-    const statusReplies2: { content?: string }[] = [];
+    const statusReplies2: { content?: string; files?: unknown[] }[] = [];
     await g2.onCommand({
       commandName: 'status',
       member: { roles: [roleAllowed] },
       user: { id: 'u1', username: 'u1' },
       options: { getString: () => null, getBoolean: () => null, getInteger: () => null },
-      reply: async (p: { content?: string }) => { statusReplies2.push(p); },
+      reply: async (p: { content?: string; files?: unknown[] }) => { statusReplies2.push(p); },
     } as unknown as ChatInputCommandInteraction);
-    expect(statusReplies2.at(-1)?.content).toContain('(goal: Reach 40 Woodcutting)');
+    // The picture of the reply shows the goal, so the text under it does not repeat it.
+    expect(statusReplies2.at(-1)?.files).toHaveLength(1);
+    expect(statusReplies2.at(-1)?.content).not.toContain('Reach 40 Woodcutting');
+    expect(JSON.stringify(h2.drawnCards.findLast(c => c.kind === 'live_status')?.data)).toContain('Reach 40 Woodcutting');
     await g2.stop();
     db2.close();
   });
@@ -452,7 +455,7 @@ describe('E5 local-stack multi-feature canary', () => {
       skills: { Woodcutting: { level: 11, xp: 1850 }, Fishing: { level: 5, xp: 400 } },
     }, baseTime - 1 * 3_600_000);
 
-    const sent: { content: string; png?: Uint8Array; extra?: Uint8Array[] }[] = [];
+    const sent: { content: string; alt?: string; png?: Uint8Array; extra?: Uint8Array[] }[] = [];
     const chartsDrawn: { title: string; labels: string[]; series: { name: string; values: number[] }[] }[] = [];
     const skillSamples = (since: number) =>
       db.snapshotsSince<{ skills: Record<string, { level: number; xp: number }> }>('canary', since)
@@ -461,7 +464,7 @@ describe('E5 local-stack multi-feature canary', () => {
     const posts = new MainPosts({
       channel: {
         send: async (content, png, opts) => {
-          sent.push({ content, ...(png ? { png } : {}), ...(opts?.extra ? { extra: opts.extra } : {}) });
+          sent.push({ content, ...(opts?.alt ? { alt: opts.alt } : {}), ...(png ? { png } : {}), ...(opts?.extra ? { extra: opts.extra } : {}) });
         },
       },
       secrets: [],
@@ -482,7 +485,8 @@ describe('E5 local-stack multi-feature canary', () => {
     const posted = await posts.postRecap();
     expect(posted).toBe(true);
     expect(sent).toHaveLength(1);
-    expect(sent[0]!.content).toContain('XP: Woodcutting +650');
+    expect(sent[0]!.content).toContain('650 XP');
+    expect(sent[0]!.alt).toContain('XP: Woodcutting +650');
     expect(sent[0]!.png).toEqual(PNG_1);
     expect(sent[0]!.extra).toEqual([PNG_2]);
     expect(chartsDrawn).toHaveLength(1);

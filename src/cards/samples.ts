@@ -37,6 +37,7 @@ export const SAMPLE_CARDS: { [K in CardKind]: CardDataMap[K] } = {
       { kind: 'quest', name: 'Imp Catcher', by: 'Kit', when: '19 Dec' },
       { kind: 'level', name: 'Fishing', value: 40, by: 'Sam', when: '18 Dec' },
     ],
+    moreFeats: 46,
   },
   level_up: { by: 'Robin', skill: 'Woodcutting', level: 31, xp: 8_033, from: 30, totalLevel: 214 },
   death: {
@@ -63,26 +64,19 @@ export const SAMPLE_CARDS: { [K in CardKind]: CardDataMap[K] } = {
   daily_recap: {
     date: '2026-11-27',
     counts: [
+      { label: 'XP gained', value: sum(total) },
       { label: 'Level-ups', value: 3 },
       { label: 'Items', value: 212 },
+      { label: 'Requests', value: 6 },
       { label: 'Deaths', value: 1 },
-      { label: 'Total XP', value: sum(total) },
+    ],
+    feats: [
+      { kind: 'level', name: 'Firemaking', from: 34, value: 36, by: 'Robin', when: 'today' },
+      { kind: 'level', name: 'Woodcutting', value: 31, by: 'Alex', when: 'today' },
+      { kind: 'total', value: 250, by: 'Robin', when: 'today' },
     ],
     xp: [{ skill: 'Woodcutting', xp: sum(woodcutting) }, { skill: 'Firemaking', xp: sum(firemaking) }],
     party: [{ name: 'Robin', levels: 2, quests: 0, requests: 4 }, { name: 'Alex', levels: 1, quests: 0, requests: 2 }],
-  },
-  status: {
-    hp: 7,
-    maxHp: 31,
-    goal: 'Reach level 40 Woodcutting at the willows south of Draynor.',
-    skills: SKILL_NAMES.map((name, i) => ({ name, level: 1 + ((i * 7) % 45), xp: i * 1000 })),
-    items: [
-      { id: 1351, name: 'Bronze axe', count: 1 },
-      { id: 995, name: 'Coins', count: 125_000 },
-      { id: 1519, name: 'Willow logs', count: 1 },
-      { id: 1519, name: 'Willow logs', count: 1 },
-      { id: 590, name: 'Tinderbox', count: 1 },
-    ],
   },
   equipment: {
     combatLevel: 21,
@@ -109,7 +103,7 @@ export const SAMPLE_CARDS: { [K in CardKind]: CardDataMap[K] } = {
   bank: {
     seen: '2 hours ago',
     total: 94,
-    items: Array.from({ length: 80 }, (_, i) => ({ id: 1500 + i, name: `Item ${i + 1}`, count: (i * 37) % 500 + 1 })),
+    items: Array.from({ length: 88 }, (_, i) => ({ id: 1500 + i, name: `Item ${i + 1}`, count: (i * 37) % 500 + 1 })),
   },
   skills: {
     combatLevel: 21,
@@ -203,13 +197,14 @@ export const SAMPLE_CARDS: { [K in CardKind]: CardDataMap[K] } = {
   },
   live_status: {
     state: 'live',
-    place: 'Draynor Village (3085, 3236)',
-    headline: 'Chopping willows south of Draynor for level 40 Woodcutting.',
-    detail: 'Walking to Draynor bank with 9 free slots',
+    place: 'Draynor Village',
+    by: 'Robin',
+    headline: 'chop willows until we reach 40 Woodcutting',
+    detail: 'Chopping a willow by the river',
     detailLabel: 'Step',
-    goal: { title: 'Reach 40 Woodcutting', current: 31, target: 40, pct: 68, eta: '18m', autopilot: true },
+    goal: { title: 'Reach 40 Woodcutting', current: 31, target: 40, pct: 68, eta: '18m', autopilot: false },
     hp: { hp: 28, maxHp: 31 },
-    prayer: { points: 12, level: 24, active: ['Rapid Heal'] },
+    prayer: { points: 12, level: 24, active: [] },
     runEnergy: 62,
     inventory: { used: 19, max: 28 },
     quests: { done: 14, total: 69 },
@@ -219,9 +214,8 @@ export const SAMPLE_CARDS: { [K in CardKind]: CardDataMap[K] } = {
     slayer: { name: 'Cave bugs', left: 17 },
     queueLength: 2,
     queue: [
-      { text: 'cook the raw trout at Lumbridge', user: 'alice', votes: 2 },
-      { text: 'check quest status', user: 'bob' },
+      { text: 'cook the raw trout in Lumbridge', user: 'Alex', votes: 2 },
+      { text: 'start the Imp Catcher quest', user: 'Sam' },
     ],
-    hint: 'Talk in this channel in plain words · /help',
   },
 };

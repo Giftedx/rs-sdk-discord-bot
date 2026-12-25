@@ -5,7 +5,7 @@ import { join, relative, resolve } from 'node:path';
 import { Spells } from '../../vendor/rs-sdk/sdk/spells';
 import { regionName } from '../shared/regions';
 import { parseDbrowFile, parseIniBlocks, readCachedDbrows, readMergedObjFiles } from './content-parser';
-import { addProb, createDropScriptReader, DEATH_DROP } from './drop-scripts';
+import { createDropScriptReader, DEATH_DROP } from './drop-scripts';
 import type { DropItem, DropTableKind, DropTableRef, ScriptDrops, SharedTableKind } from './drop-scripts';
 
 export type LookupKind = 'all' | 'item' | 'npc' | 'loc' | 'shop' | 'spell';
@@ -134,6 +134,12 @@ const SHARED_TABLE_SOURCE_LABELS: Record<SharedTableKind, string> = {
   jewel: 'Gem/Rare table (~randomjewel)',
   ultrarare: 'Rare drop table (~ultrarare_getitem)',
 };
+
+/** Items with an "Eat" option that hurt the player. The box never eats them either (src/box/protections.ts). */
+const HARMFUL_FOOD = new Set(['nightshade', 'rockcake', 'tbwt_poorly_cooked_karambwan']);
+const CLUE_TABLES = ['clue_easy', 'clue_medium', 'clue_hard'] as const;
+/** A fixed line of each item answer: without it "Shops: none" reads as if nobody can get the item. */
+const NOT_LISTED = '- Gathering spots (rocks, trees, fishing, picking) are not listed here.';
 
 const SHORT_TABLE_LABELS: Record<DropTableKind, string> = {
   herb: 'Herbs',
@@ -471,7 +477,8 @@ function formatTilesSummary(tiles: readonly WorldTile[], nearPos?: { x: number; 
   return tiles.length > deduped.length ? `${shown} (+${tiles.length - deduped.length} more)` : shown;
 }
 
-function editDistance(a: string, b: string, cap: number): number {
+/** The number of single-letter edits from `a` to `b`, or `cap + 1` when it is more than `cap`. */
+export function editDistance(a: string, b: string, cap: number): number {
   if (Math.abs(a.length - b.length) > cap) return cap + 1;
   let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
   for (let i = 1; i <= a.length; i++) {
@@ -823,7 +830,7 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
     magicAttacks: Map<string, number>;
     byNpc: Map<string, ScriptDrops>;
     byItem: Map<string, { npc: NpcEntry; drop: DropItem }[]>;
-    byTable: Map<SharedTableKind, { npc: NpcEntry; ref: DropTableRef }[]>;
+    byTable: Map<DropTableKind, { npc: NpcEntry; ref: DropTableRef }[]>;
     sharedTableItems: Map<SharedTableKind, Set<string>>;
   } | undefined;
   const getRs2CombatAndDrops = () => {
@@ -831,7 +838,7 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
     const magicAttacks = new Map<string, number>();
     const byNpc = new Map<string, ScriptDrops>();
     const byItem = new Map<string, { npc: NpcEntry; drop: DropItem }[]>();
-    const byTable = new Map<SharedTableKind, { npc: NpcEntry; ref: DropTableRef }[]>();
+    const byTable = new Map<DropTableKind, { npc: NpcEntry; ref: DropTableRef }[]>();
     const sharedTableItems = new Map<SharedTableKind, Set<string>>();
     rs2CombatDropCache = { magicAttacks, byNpc, byItem, byTable, sharedTableItems };
     if (!hasContent) return rs2CombatDropCache;
@@ -925,11 +932,9 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
         else byItem.set(drop.itemDebug, [{ npc, drop }]);
       }
       for (const ref of found.tables) {
-        if (ref.kind.startsWith('clue_')) continue;
-        const kind = ref.kind as SharedTableKind;
-        const list = byTable.get(kind);
+        const list = byTable.get(ref.kind);
         if (list) list.push({ npc, ref });
-        else byTable.set(kind, [{ npc, ref }]);
+        else byTable.set(ref.kind, [{ npc, ref }]);
       }
     }
     return rs2CombatDropCache;
@@ -993,7 +998,7 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
       }
       if (o.params.attackrate) bonuses.push(`speed ${o.params.attackrate}`);
       const heal = heals.get(debug);
-      const edible = o.iops.some(op => op.toLowerCase() === 'eat') || heal !== undefined;
+      const edible = !HARMFUL_FOOD.has(debug) && (o.iops.some(op => op.toLowerCase() === 'eat') || heal !== undefined);
       objCache.set(debug, {
         debug,
         id: pack.byDebug.get(debug),
@@ -1803,13 +1808,35 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
         const useful = same.filter(m => m.sources > 0);
         if (same.length > 0) selected = (useful.length > 0 ? useful.slice(0, 2) : same.slice(0, 1)).map(m => m.o);
       }
+      // Many items have the name "Clue scroll". An NPC drops one of a difficulty, so one of them stands for all.
+      const clue = isClueDebug(matched[0]!.o.debug) ? matched.find(m => m.o.normName === 'clue scroll')?.o : undefined;
+      if (clue) selected = [clue];
+      const asked = CLUE_TABLES.filter(kind => terms.includes(kind.slice('clue_'.length)));
 
       const near = (tiles: readonly WorldTile[]) => (nearPos ? nearestTile(tiles, nearPos) : 0);
+      /** The NPCs that use a drop table, the nearest first, else the best odds first: "Goblin (lvl 2, 1/128), ... (+3 more)". */
+      const tableNpcs = (kind: DropTableKind): string => {
+        const distinct = new Map<string, { n: NpcEntry; rank: number; rate: number; ref: DropTableRef }>();
+        for (const { npc, ref } of drops.byTable.get(kind) ?? []) {
+          const tiles = npcTiles(npc);
+          if (tiles.length === 0) continue;
+          const row = { n: npc, rank: near(tiles), rate: ref.weight && ref.denom ? ref.weight / ref.denom : 0, ref };
+          const prev = distinct.get(npc.normName);
+          if (!prev || row.rank < prev.rank || (row.rank === prev.rank && row.rate > prev.rate)) distinct.set(npc.normName, row);
+        }
+        const rows = [...distinct.values()].sort((a, b) =>
+          a.rank - b.rank || b.rate - a.rate || (a.n.combatLevel ?? 999) - (b.n.combatLevel ?? 999) || a.n.name.localeCompare(b.n.name));
+        return rows.slice(0, 5).map(x => {
+          const facts = [x.n.combatLevel ? `lvl ${x.n.combatLevel}` : '', formatProb(x.ref.weight, x.ref.denom) ?? ''].filter(Boolean).join(', ');
+          return `${x.n.name}${facts ? ` (${facts})` : ''}`;
+        }).join(', ') + (rows.length > 5 ? ` (+${rows.length - 5} more)` : '');
+      };
       const lines: string[] = [];
       for (const o of selected) {
         const notedTag = o.noted ? ', noted' : '';
         const alchTag = o.cost >= 500 ? `, high alch ${Math.floor(o.cost * 0.6)} gp` : '';
         lines.push(`=== ${o.name} (id ${o.id ?? '?'}, cost ${o.cost} gp${alchTag}${notedTag}${o.members ? ', members' : ''}) ===`);
+        if (lines.length === 1) lines.push(NOT_LISTED);
 
         // 1. Shops. A shop that no placed NPC runs is not in the game world.
         const sellers = (sellersByItem.get(o.debug) ?? [])
@@ -1877,23 +1904,16 @@ export function createWorldData(contentDir = DEFAULT_CONTENT_DIR): WorldData {
         for (const [kind, itemSet] of drops.sharedTableItems) {
           if (!itemSet.has(o.debug)) continue;
           shared++;
-          const distinct = new Map<string, { n: NpcEntry; rank: number; rate: number; ref: DropTableRef }>();
-          for (const { npc, ref } of drops.byTable.get(kind) ?? []) {
-            const tiles = npcTiles(npc);
-            if (tiles.length === 0) continue;
-            const row = { n: npc, rank: near(tiles), rate: ref.weight && ref.denom ? ref.weight / ref.denom : 0, ref };
-            const prev = distinct.get(npc.normName);
-            if (!prev || row.rank < prev.rank || (row.rank === prev.rank && row.rate > prev.rate)) distinct.set(npc.normName, row);
-          }
-          const rows = [...distinct.values()].sort((a, b) =>
-            a.rank - b.rank || b.rate - a.rate || (a.n.combatLevel ?? 999) - (b.n.combatLevel ?? 999) || a.n.name.localeCompare(b.n.name));
-          const sample = rows.slice(0, 5).map(x => {
-            const facts = [x.n.combatLevel ? `lvl ${x.n.combatLevel}` : '', formatProb(x.ref.weight, x.ref.denom) ?? ''].filter(Boolean).join(', ');
-            return `${x.n.name}${facts ? ` (${facts})` : ''}`;
-          }).join(', ');
-          lines.push(`- Shared drop table: ${SHARED_TABLE_SOURCE_LABELS[kind]}${sample ? ` — e.g. ${sample}${rows.length > 5 ? ` (+${rows.length - 5} more)` : ''}` : ''}`);
+          const npcs = tableNpcs(kind);
+          lines.push(`- Shared drop table: ${SHARED_TABLE_SOURCE_LABELS[kind]}${npcs ? ` — e.g. ${npcs}` : ''}`);
         }
-        if (npcDrops.length === 0 && shared === 0) lines.push('- Dropped by: none found in drop scripts');
+        for (const kind of clue ? (asked.length ? asked : CLUE_TABLES) : []) {
+          const npcs = tableNpcs(kind);
+          if (!npcs) continue;
+          shared++;
+          lines.push(`- ${SHARED_TABLE_LABELS[kind]}, dropped by: ${npcs}`);
+        }
+        if (npcDrops.length === 0 && shared === 0) lines.push('- Dropped by: no NPC');
       }
 
       return clipLines(lines);

@@ -42,14 +42,14 @@ const WATCHDOG_STOP_RE = /watchdog|no progress|no xp/i;
 const RUNTIME_ERROR_RE = /(?:^|\n)(?:── Error ──|[A-Za-z]*Error:)/;
 const SOFT_FAIL_RE = /"__jobOutcome"\s*:\s*"fail"|(?:^|\n)FAIL:/;
 
-// A job can return an SDK ActionResult directly. Only inspect the top-level
-// result, since logs and intermediate attempts can contain recovered failures.
+// A job can return an SDK ActionResult ("success") or a helper result ("ok") directly. Only inspect
+// the top-level result, since logs and intermediate attempts can contain recovered failures.
 function returnedFailure(output: string): string | null {
   const section = output.match(/(?:^|\n)── Result ──\r?\n([\s\S]*?)(?=\n── |$)/)?.[1];
   if (!section) return null;
   try {
     const r = JSON.parse(section);
-    if (r?.success === false || r?.__jobOutcome === 'fail') return String(r.message || r.reason || 'Job returned failure').slice(0, 200);
+    if (r?.success === false || r?.ok === false || r?.__jobOutcome === 'fail') return String(r.message || r.reason || 'Job returned failure').slice(0, 200);
   } catch { /* A plain text result. */ }
   return null;
 }
@@ -145,7 +145,7 @@ function baseTools(maxS = maxJobS(undefined)): Anthropic.Beta.BetaTool[] {
       }, []),
     },
     { name: 'read_script', description: 'Read one saved script.', input_schema: obj({ name: { type: 'string' } }, ['name']) },
-    { name: 'delete_script', description: 'Delete one saved script.', input_schema: obj({ name: { type: 'string' } }, ['name']) },
+    { name: 'delete_script', description: 'Remove one saved script. A copy stays in the archive: restore_script source "archive" brings it back.', input_schema: obj({ name: { type: 'string' } }, ['name']) },
     { name: 'search_knowledge', description: 'Search the game knowledge pack: rs-sdk learnings (banking, combat, fishing, mining, walking and more) and the wiki (items, NPCs, shops, quests, skills; an item page lists who sells and drops it). Search by name, such as "bronze axe" or "chicken".', input_schema: obj({ query: { type: 'string' } }, ['query']) },
     { name: 'read_knowledge', description: 'Read a full wiki or knowledge page (or one heading section) by its source path (from search_knowledge, e.g. "wiki/skills/crafting.md").', input_schema: obj({ source: { type: 'string' }, section: { type: 'string', description: 'Optional heading text to read a specific section.' } }, ['source']) },
     { name: 'lookup_api', description: 'Look up rs-sdk method details, runtime rails (helpers, protections, Spells, PRAYER_NAMES, FindOptions), and Result/State TypeScript types from the full SDK API reference.', input_schema: obj({ query: { type: 'string' } }, ['query']) },
@@ -159,7 +159,7 @@ function baseTools(maxS = maxJobS(undefined)): Anthropic.Beta.BetaTool[] {
     },
     {
       name: 'find_source',
-      description: 'Find where to get a rev-289 item: shops selling it, ground spawns, NPC drops with their odds, and shared drop tables (herbs, gems, rare drop table), sorted nearest-first when position is known.',
+      description: 'Find where to get a rev-289 item: shops selling it, ground spawns, NPC drops with their odds, and shared drop tables (herbs, gems, rare drop table, clue scrolls), sorted nearest-first when position is known. It does not list gathering spots (rocks, trees, fishing, picking): use lookup_game_data with kind "site" for them.',
       input_schema: obj({ item: { type: 'string' } }, ['item']),
     },
     {
@@ -779,9 +779,9 @@ export async function executeToolCall(
       break;
     case 'delete_script': {
       const scriptName = str(input.name);
-      deps.store.deleteScript(scriptName);
+      deps.store.archiveScript(scriptName, 'deleted');
       deps.onScriptDeleted?.(scriptName);
-      content = 'Deleted.';
+      content = 'Deleted. restore_script with source "archive" brings it back.';
       break;
     }
     case 'search_knowledge': {

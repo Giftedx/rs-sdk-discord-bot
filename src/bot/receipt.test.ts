@@ -25,7 +25,7 @@ test('the items of a closed bank give the counts from before and after a visit t
 });
 
 describe('cardView', () => {
-  const base = { goal: null, running: null, step: null, hp: null, queueLength: 0, spend: { usedUsd: 1, capUsd: 30 }, budgetNote: null, tabStatus: 'in_game', frame: null };
+  const base = { goal: null, running: null, step: null, hp: null, queueLength: 0, spend: { usedUsd: 1, capUsd: 30 }, tabStatus: 'in_game', frame: null };
   test('live meters use known prayer flags and distinguish empty resources from missing ones', () => {
     const prayers = { prayerLevel: 87, prayerPoints: 23, activePrayers: Array.from({ length: 16 }, (_, i) => i === 7 || i >= 14) };
     const live = cardView({ ...base, runEnergy: 0, prayers });
@@ -58,16 +58,30 @@ describe('cardView', () => {
   });
   test('running, with the tab status before the budget note', () => {
     const png = new Uint8Array([1]);
-    const v = cardView({ ...base, running: 'chop', step: 'job 1', tabStatus: 'reloading', budgetNote: 'daily allowance used', frame: png });
-    expect(v.goal).toBe('chop');
+    const v = cardView({ ...base, running: 'chop', by: 'Robin', step: 'job 1', tabStatus: 'reloading', budget: { blocked: 'day_allowance', routineOnly: false, resetsAt: 0 }, frame: png });
+    expect(v).toMatchObject({ goal: '', request: 'chop', by: 'Robin' });
     expect(v.step).toBe('job 1');
     expect(v.note).toBe('Reconnecting to the game...');
     expect(v.frame).toBe(png);
   });
+  test('the budget shows as what it means for the players, with no amounts', () => {
+    const budget = { blocked: null, routineOnly: false, resetsAt: Date.UTC(2027, 0, 1) };
+    expect(cardView({ ...base, budget })).toMatchObject({ stateKind: 'idle' });
+    expect(cardView({ ...base, budget }).note).toBeUndefined();
+    // Nothing starts without a budget, so the card is not "Ready".
+    const out = { ...budget, blocked: 'month_cap' as const, routineOnly: true };
+    expect(cardView({ ...base, budget: out })).toMatchObject({ stateKind: 'paused', note: 'My budget is used up. I play again from 1 January.' });
+    expect(cardView({ ...base, budget: out, running: 'chop' })).toMatchObject({ stateKind: 'live', note: 'My budget is used up. I play again from 1 January.' });
+    expect(cardView({ ...base, budget: out, paused: true }).note).toStartWith('Paused by an operator.');
+    expect(cardView({ ...base, budget: { ...budget, blocked: 'day_allowance' } })).toMatchObject({
+      stateKind: 'idle', noteTone: 'warn', note: 'I save my budget for the rest of the day and make no checks of my own. Your requests still work.',
+    });
+    expect(cardView({ ...base, budget: { ...budget, routineOnly: true } }).note).toBe('My budget runs low, so I play with my smaller model.');
+  });
   test('the reason of the tab, the inventory, xp samples, the last event and the script', () => {
     const samples = [{ time: 0, skills: {} }, { time: 60_000, skills: {} }];
     const v = cardView({ ...base, running: 'chop', tabStatus: 'login_refused', tabReason: 'Invalid username or password.', inventory: { used: 3, max: 28 }, xpSamples: samples, lastEvent: 'Got 1 x Logs.', script: 'chop-trees', readAll: true, place: 'Lumbridge (3222, 3218)', queueItems: [{ text: 'chop oaks', user: 'sam', votes: 2 }] });
-    expect(v.note).toBe('Game login refused — an operator needs to check the account.');
+    expect(v.note).toBe('The game refused my login. An operator needs to check the account.');
     expect(v.readAll).toBe(true);
     expect(v.place).toBe('Lumbridge (3222, 3218)');
     expect(v.queueItems).toEqual([{ text: 'chop oaks', user: 'sam', votes: 2 }]);
@@ -119,14 +133,14 @@ describe('receiptChanges', () => {
     expect(wakeLabel('trigger')).toBe('Auto-check');
     expect(wakeLabel('timer')).toBe('Scheduled check');
     expect(wakeLabel('review')).toBe('Daily notes tidy');
-    expect(wakeLabel('continue', 'sam')).toBe('continuing for sam');
+    expect(wakeLabel('continue', 'sam')).toBe('from sam');
     expect(wakeLabel('continue')).toBe('Continuing');
     expect(friendlyTabNote('in_game')).toBeUndefined();
-    expect(friendlyTabNote('starting')).toBe('Reconnecting to the game...');
+    expect(friendlyTabNote('starting')).toBe('Logging in to the game...');
     expect(friendlyTabNote('out_of_game')).toBe('Reconnecting to the game...');
-    expect(friendlyTabNote('login_refused', 'bad pass')).toBe('Game login refused — an operator needs to check the account.');
+    expect(friendlyTabNote('login_refused', 'bad pass')).toBe('The game refused my login. An operator needs to check the account.');
     // After an idle logout the account rests: no error, and the next request logs it in.
-    expect(friendlyTabNote('out_of_game', LOGGED_OUT_REASON)).toBe('Logged out (idle). The next request logs the account in again.');
+    expect(friendlyTabNote('out_of_game', LOGGED_OUT_REASON)).toBe('Resting. Send a request and I log back in.');
     expect(restingCardNote('out_of_game', LOGGED_OUT_REASON)).toBe(RESTING_CARD_NOTE);
     expect(restingCardNote('out_of_game', null)).toBeNull();
     expect(restingCardNote('starting', null)).toBeNull();
@@ -185,11 +199,11 @@ describe('cardFor', () => {
       .toEqual({ place: 'Lumbridge (3222, 3218)', time: '2026-11-27 10:15 UTC', items: [{ name: 'Bronze axe', count: 1 }], killer: 'Goblin' });
   });
   test('recap carries the xp per skill', () => {
-    const recap = { levelUps: 0, items: 0, deaths: 0, instructions: 1, spendUsd: null, xpBySkill: [{ skill: 'Attack', xp: 300 }] };
+    const recap = { levelUps: 0, items: 0, deaths: 0, spendUsd: null, xpBySkill: [{ skill: 'Attack', xp: 300 }] };
     expect(cardFor({ kind: 'recap', recap }, null, null, at)?.data).toMatchObject({ xp: [{ skill: 'Attack', xp: 300 }] });
   });
   test('a recap at 00:00 UTC names the day that just ended', () => {
-    const recap = { levelUps: 0, items: 0, deaths: 0, instructions: 1, spendUsd: null };
+    const recap = { levelUps: 0, items: 0, deaths: 0, spendUsd: null };
     expect(cardFor({ kind: 'recap', recap }, null, null, new Date('2026-11-28T00:00:00Z'))?.data).toMatchObject({ date: '2026-11-27' });
     expect(cardFor({ kind: 'recap', recap }, null, null, at)?.data).toMatchObject({ date: '2026-11-27' });
   });
@@ -213,25 +227,26 @@ describe('cardFor', () => {
     const r = { instruction: 'chop', summary: 'ok', turns: 3, costUsd: 0.1 };
     expect(cardFor(e, null, r, at)).toEqual({ kind: 'instruction_receipt', data: r });
   });
-  test('recap and events without a card; daily recap includes Total XP, Spend, coins and the party', () => {
+  test('the recap card starts with the XP, names the feats and the party, and shows no empty tile but the deaths', () => {
     const recap = {
-      levelUps: 2, items: 50, distinctItems: 4, coins: 1_200, deaths: 0, instructions: 1, spendUsd: 1.25,
+      levelUps: 2, items: 50, distinctItems: 4, coins: 1_200, deaths: 0, requests: 1, spendUsd: null,
       xpBySkill: [{ skill: 'Woodcutting', xp: 4_000 }, { skill: 'Firemaking', xp: 500 }],
       party: [{ name: 'Robin', levels: 2, quests: 0, requests: 1 }],
+      feats: [{ kind: 'level' as const, name: 'Woodcutting', value: 31, from: 29, by: 'Robin', when: 'today' }],
     };
     const c = cardFor({ kind: 'recap', recap }, null, null, at);
     expect(c?.kind).toBe('daily_recap');
     if (c?.kind !== 'daily_recap') throw new Error('expected daily_recap');
     expect(c.data.counts).toEqual([
+      { label: 'XP gained', value: 4_500 },
       { label: 'Level-ups', value: 2 },
       { label: 'Items', value: 50 },
       { label: 'Coins', value: 1_200 },
+      { label: 'Requests', value: 1 },
       { label: 'Deaths', value: 0 },
-      { label: 'Instructions', value: 1 },
-      { label: 'Total XP', value: 4_500 },
-      { label: 'Spend', value: 125, display: '$1.25' },
     ]);
     expect(c.data.party).toEqual(recap.party);
+    expect(c.data.feats).toEqual(recap.feats);
     expect(() => validateCardData('daily_recap', c.data)).not.toThrow();
     expect(cardFor({ kind: 'total_level', total: 50 }, null, null, at)).toBeNull();
   });
@@ -239,11 +254,11 @@ describe('cardFor', () => {
 
 describe('recap quests and last-event cuts', () => {
   test('a recap with finished quests shows them, keeps the spend and stays within eight counts', () => {
-    const recap = { levelUps: 2, items: 50, distinctItems: 4, coins: 1_200, deaths: 0, instructions: 1, quests: 2, spendUsd: 1.25 };
+    const recap = { levelUps: 2, items: 50, distinctItems: 4, coins: 1_200, deaths: 0, requests: 6, quests: 2, spendUsd: 1.25 };
     const c = cardFor({ kind: 'recap', recap }, null, null, new Date('2026-12-23T12:00:00Z'));
     if (c?.kind !== 'daily_recap') throw new Error('expected daily_recap');
-    const labels = c.data.counts.map(x => x.label);
-    expect(labels).toEqual(['Level-ups', 'Quests', 'Items', 'Coins', 'Deaths', 'Instructions', 'Total XP', 'Spend']);
+    expect(c.data.counts.map(x => x.label)).toEqual(['XP gained', 'Level-ups', 'Quests', 'Items', 'Coins', 'Requests', 'Deaths', 'Spend']);
+    expect(c.data.counts.at(-1)).toEqual({ label: 'Spend', value: 125, display: '$1.25' });
     expect(() => validateCardData('daily_recap', c.data)).not.toThrow();
   });
 
@@ -328,9 +343,20 @@ test('receiptLines counts the lines that the card draws, so a long list is not l
   expect(receiptLines('\u9b5a'.repeat(40))).toBe(2);
 });
 
+test('a receipt cuts a long request and a long report after a whole word', () => {
+  const r = buildReceipt({
+    instruction: 'chop oak logs '.repeat(40), summary: 'I walked to Draynor and chopped logs. '.repeat(40),
+    turns: 1, costUsd: 0, durationMs: 1_000, changes: { skills: [], inventory: [] },
+  }, t => t);
+  for (const [text, max] of [[r.instruction, 300], [r.summary, 600]] as const) {
+    expect(text.length).toBeLessThanOrEqual(max);
+    expect(text).toMatch(/(?:chop|oak|logs|I|walked|to|Draynor|and|chopped)\.?…$/);
+  }
+});
+
 test('the recap keeps the XP of every skill, so the list and the total agree', () => {
   const xpBySkill = Array.from({ length: 15 }, (_, i) => ({ skill: `Skill${i}`, xp: 10 }));
-  const c = cardFor({ kind: 'recap', recap: { levelUps: 0, items: 0, deaths: 0, instructions: 1, spendUsd: null, xpBySkill } as never }, null, null, new Date('2026-12-01T00:00:00Z'));
+  const c = cardFor({ kind: 'recap', recap: { levelUps: 0, items: 0, deaths: 0, spendUsd: null, xpBySkill } as never }, null, null, new Date('2026-12-01T00:00:00Z'));
   if (c?.kind !== 'daily_recap') throw new Error('expected daily_recap');
   expect(c.data.xp).toHaveLength(15);
   expect(validateCardData('daily_recap', c.data)).toBeDefined();

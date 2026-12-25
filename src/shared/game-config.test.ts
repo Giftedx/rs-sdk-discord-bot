@@ -76,6 +76,14 @@ describe('parseGuildsFile', () => {
     )).toThrow(ConfigError);
   });
 
+  test('refuses the data directory "jobs", which every backup leaves out, for a dataSubdir and for a plain name', () => {
+    const parse = (entry: Record<string, unknown>) => parseGuildsFile(JSON.stringify([entry]), baseEnv, '/data', null);
+    expect(() => parse(validEntry({ dataSubdir: 'jobs' }))).toThrow('GUILDS_FILE entry 1: dataSubdir (by default the name) cannot be "jobs"');
+    expect(() => parse(validEntry({ name: 'jobs' }))).toThrow(ConfigError);
+    // The name alone is fine: only the directory is dropped.
+    expect(parse(validEntry({ name: 'jobs', dataSubdir: 'work' }))[0]).toMatchObject({ name: 'jobs', dataDir: resolve('/data', 'work') });
+  });
+
   test('takes an optional boolean dedicatedChannel per guild and refuses other values', () => {
     const [unset, on, off] = parseGuildsFile(JSON.stringify([
       validEntry(),

@@ -17,38 +17,41 @@ import { cardChannel, logThreadHost, postChannel } from '../discord/adapters';
 import { AdventureLog, logLine } from '../discord/adventure-log';
 import { Gallery, isGalleryEvent } from '../discord/gallery';
 import type { GameArt } from '../discord/game-art';
+import { missingPermissions } from '../discord/permissions';
 import { MainPosts, xpGains, type CardSubject } from '../discord/posts';
 import { currentSkill, STATUS_ID, StatusCard, XP_RATE_WINDOW_MS, type CardButton } from '../discord/status-card';
 import { realTimers } from '../discord/types';
 import { eventText, isRealSkill, type GameEvent } from '../events/diff';
 import type { SlayerTask } from '../events/slayer';
 import { WAIT_IDLE_CAP_MS, type GameLink } from '../gamelink/link';
-import { createBudget } from '../orchestrator/budget';
+import { createBudget, periodBounds } from '../orchestrator/budget';
 import type { OrchestratorDb } from '../orchestrator/db';
 import type { CompactState as WakeState, WakeCoordinator } from '../orchestrator/wakes';
 import { createSemaphore, retryBackoff, type createKeyedLock } from '../shared/concurrency';
 import type { GuildConfig } from '../shared/game-config';
-import { formatPlace, nearestBank } from '../shared/regions';
+import { formatPlace, nearestBank, regionName } from '../shared/regions';
 import { goalBaseline, goalProgress, readGoalSpec, type GoalBank, type GoalCounters, type GoalSpec } from '../shared/goal';
 import { bounded, errText } from '../shared/runtime';
-import { capCodePoints, redactSecrets, sanitizeDiscordText } from '../shared/sanitize';
+import { redactSecrets, sanitizeDiscordText } from '../shared/sanitize';
 import { worldKnowledge } from '../shared/world-knowledge';
 import { formatWorldState } from '../../vendor/rs-sdk/sdk/formatter';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import type { BotConfig } from './config';
 import { createDeedsWatcher } from './deeds';
-import { createGuildExecutor, rowDisplayText } from './executor';
+import { createGuildExecutor } from './executor';
 import type { GuildContext } from './guild-context';
-import { createIdleLogout, isResting, LOGIN_NOTE } from './idle-logout';
+import { createIdleLogout, isResting } from './idle-logout';
 import { npcOpponent, type BankSeen } from './info-cards';
 import { createGuildPoller } from './poller';
 import { BOARD_BTN_ID } from './next-moves';
+import { cancelWaiting } from './next-steps';
 import { createQuestBook } from './quests';
-import { featOf, partyData, playerOf } from './story';
-import { cardFor, cardLastEvent, cardView, createItemIdBook, tabLine, wakeLabel } from './receipt';
+import { dayStory, featOf, playerOf } from './story';
+import { cardFor, cardLastEvent, cardView, createItemIdBook, tabLine } from './receipt';
 import {
-  BANK_BTN_ID, createGuildRouter, DIALOGUE_BTN_ID, EQUIPMENT_BTN_ID, GE_BTN_ID, HELP_BTN_ID, INVENTORY_BTN_ID, NEARBY_BTN_ID, PRAYER_BTN_ID, QUESTS_BTN_ID, SKILLS_BTN_ID, STORY_BTN_ID,
+  BANK_BTN_ID, createGuildRouter, HELP_BTN_ID, INVENTORY_BTN_ID, MORE_BTN_ID, QUESTS_BTN_ID, SKILLS_BTN_ID, STORY_BTN_ID,
 } from './router';
+import { keptWorkMessages, requestHead, rowDisplayText } from './work-message';
 
 export interface Shared {
   art?: GameArt;
@@ -70,6 +73,8 @@ export interface Shared {
   cardSemaphore?: ReturnType<typeof createSemaphore>;
   getHealthSummary?: (guildName: string) => string | null;
   stopWaitMs?: number;
+  /** For tests: runs no process. */
+  createRunner?: typeof createJobRunner;
 }
 
 const STATE_FRESH_MS = 30_000;
@@ -151,7 +156,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
 
   const attachAbort = new AbortController();
   const lockout = sh.lockoutFor?.(g) ?? sh.lockout ?? createLockoutCoordinator();
-  const runner = createJobRunner({
+  const runner = (sh.createRunner ?? createJobRunner)({
     rootDir: sh.root,
     scratchDir: join(g.dataDir, 'jobs'),
     transpilerCacheDir: join(g.dataDir, 'jobs', '.bun-cache'),
@@ -356,6 +361,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     stopAutopilot: reason => {
       const spec = ctx.goalSpec;
       const cancelled = db.cancelWaitingWakes(g.name, 'autopilot', `Autopilot stopped: ${reason}.`);
+      if (cancelled) ctx.settle?.();
       if (!spec?.autopilot) return cancelled > 0;
       ctx.saveGoalSpec({ ...spec, autopilot: null });
       log(`autopilot stopped: ${reason}`);
@@ -410,7 +416,8 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       else void ctx.posts?.onEvent(player && (e.kind === 'level_up' || e.kind === 'total_level' || e.kind === 'quest') ? { ...e, by: clean(player.user) } : e);
     },
     async draw(subject: CardSubject, frame?: Uint8Array | 'latest' | null): Promise<Uint8Array | null> {
-      const req = cardFor(subject, ctx.prevEvents(), ctx.lastReceipt, new Date(), ctx.itemIds.get, clean);
+      const receipt = ctx.lastReceipt && cfg.showSpend ? { ...ctx.lastReceipt, showCost: true } : ctx.lastReceipt;
+      const req = cardFor(subject, ctx.prevEvents(), receipt, new Date(), ctx.itemIds.get, clean);
       if (!req) return null;
       return cardSemaphore.acquire(() => link.drawCard(req.kind, req.data as never, frame));
     },
@@ -437,6 +444,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     },
     infoCard: () => null,
     runTick: () => {},
+    endEarly: () => false,
     runNext: () => {},
   };
 
@@ -451,24 +459,29 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
 
   const executor = createGuildExecutor(ctx);
   ctx.runNext = executor.runNext;
+  ctx.settle = () => { void executor.settle(); };
+  ctx.retryLater = executor.retryLater;
+  ctx.endEarly = executor.endEarly;
 
   const sendNote = (content: string) => {
-    void ctx.channel?.send({ content, allowedMentions: { parse: [] } }).catch(err => log(`send failed: ${errText(err)}`));
+    void ctx.channel?.send({ content, allowedMentions: { parse: [] } }).catch(err => { log(`send failed: ${errText(err)}`); });
   };
   ctx.idle = createIdleLogout({
     idleMs: cfg.idleLogoutMs,
     lastGameWakeEnd: cfg.idleLogoutMs > 0 ? db.lastGameWakeEnd(g.name) : null,
     link,
     working: () => ctx.current !== null || runner.isRunning() || ctx.goalSpec?.autopilot != null,
-    workAhead: now => db.countWaiting(g.name) > 0 || db.listTimers(g.name).some(t => t.due <= now + cfg.idleLogoutMs),
+    // At the monthly cap a timer starts nothing.
+    workAhead: now => db.countWaiting(g.name) > 0 || (!budget.overCap() && db.listTimers(g.name).some(t => t.due <= now + cfg.idleLogoutMs)),
     log,
     now: () => Date.now(),
     endRow: (row, text) => {
-      if (!db.cancelWaiting(row.id, text)) return;
-      const what = capCodePoints(clean(row.text).replace(/\s+/g, ' ').trim(), 250);
-      sendNote(cleanUntrusted(`**Not started** (${wakeLabel(row.wake, row.user)}): ${what}\n${text}`));
+      if (executor.endEarly(row, text)) return;
+      // The message of the bot's own work that a restart cut shows the end itself.
+      const cut = keptWorkMessages(ctx).some(k => k.row === row.id);
+      if (cancelWaiting(ctx, row.id, text) && !cut) sendNote(cleanUntrusted(`${requestHead(ctx, 'Not started', row)}\n${text}`));
     },
-    onLogin: () => sendNote(LOGIN_NOTE),
+    onWait: note => sendNote(note),
     onChange: () => { void ctx.card?.update(); },
   });
 
@@ -493,30 +506,22 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     const gp = ctx.goalProgress();
     const xpSamples = skillSamples(Date.now() - XP_RATE_WINDOW_MS, Date.now());
     const training = tabStatus === 'in_game' ? currentSkill(xpSamples) : null;
-    // Row 1: [Status] [What next?] [Our Story] [Skills] [Inventory]
-    // Row 2: [Equipment] [Bank] [Quests] [Market (GE)] [Nearby]
-    // Row 3: [Adventure Log ↗] [Gallery ↗] [Prayer] [Dialogue] [How to Play]
+    // Row 1 is for playing together and row 2 for a look at the account. The other cards are behind More….
     const buttons: CardButton[] = [
+      { id: BOARD_BTN_ID, label: 'What next?', primary: true, emojiId: sh.art?.id('map') },
       { id: STATUS_ID, label: 'Status', emojiId: sh.art?.id('hitpoints') },
-      { id: BOARD_BTN_ID, label: 'What next?', emojiId: sh.art?.id('map') },
       { id: STORY_BTN_ID, label: 'Our Story', emojiId: sh.art?.id('quest_complete') ?? sh.art?.id('quests') },
-      { id: SKILLS_BTN_ID, label: 'Skills', emojiId: sh.art?.id(training?.name ?? 'skills') ?? sh.art?.id('skills') },
+      { id: HELP_BTN_ID, label: 'How to Play' },
+      { id: SKILLS_BTN_ID, label: 'Skills', newRow: true, emojiId: sh.art?.id(training?.name ?? 'skills') ?? sh.art?.id('skills') },
       { id: INVENTORY_BTN_ID, label: 'Inventory', emojiId: sh.art?.id('inventory') },
-      { id: EQUIPMENT_BTN_ID, label: 'Equipment', emojiId: sh.art?.id('equipment') },
       { id: BANK_BTN_ID, label: 'Bank', emojiId: sh.art?.id('bank') },
       { id: QUESTS_BTN_ID, label: 'Quests', emojiId: sh.art?.id('quests') },
-      { id: GE_BTN_ID, label: 'Market (GE)', emojiId: sh.art?.id('coins') },
-      { id: NEARBY_BTN_ID, label: 'Nearby', emojiId: sh.art?.id('map') },
+      { id: MORE_BTN_ID, label: 'More…' },
     ];
-    if (ctx.logThreadInfo?.url) buttons.push({ id: 'thread_log', label: 'Adventure Log ↗', url: ctx.logThreadInfo.url });
-    if (ctx.galleryThreadInfo?.url) buttons.push({ id: 'thread_gallery', label: 'Gallery ↗', url: ctx.galleryThreadInfo.url });
-    buttons.push({ id: PRAYER_BTN_ID, label: 'Prayer', emojiId: sh.art?.id('prayer') });
-    buttons.push({ id: DIALOGUE_BTN_ID, label: 'Dialogue', emojiId: sh.art?.id('quests') });
-    buttons.push({ id: HELP_BTN_ID, label: 'How to Play' });
 
     const queueItems = waiting.slice(0, 3).map(r => ({
-      text: clean(r.text),
-      ...(r.wake === 'instruction' ? { user: clean(r.user) } : {}),
+      text: clean(rowDisplayText(r)),
+      ...(r.wake === 'instruction' || r.wake === 'continue' ? { user: clean(r.user) } : {}),
       votes: db.countQueueVotes(r.id),
     }));
     const totalLevel = s
@@ -528,34 +533,30 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     const doneQuests = ctx.quests.view().finished.length;
     const slayer = db.getSeen<SlayerTask | null>(g.name, 'slayer')?.value;
     const frame = ctx.initialFrame ?? link.latestFrame()?.png ?? null;
+    const byPlayer = cur !== null && (cur.row.wake === 'instruction' || cur.row.wake === 'continue');
+    const area = p ? regionName(p.worldX, p.worldZ, p.level) : 'Unknown';
 
     return cardView({
       goal: ctx.goal ? clean(ctx.goal) : null,
       goalProgress: gp?.progress ? { ...gp.progress, autopilot: gp.spec.autopilot !== null } : null,
       running: cur ? rowDisplayText(cur.row) : null,
-      request: cur && (cur.row.wake === 'instruction' || cur.row.wake === 'continue') ? rowDisplayText(cur.row) : null,
+      by: byPlayer ? clean(cur.row.user) : null,
       step: ctx.step,
       hp: p ? { hp: p.hp, maxHp: p.maxHp } : null,
       runEnergy: p?.runEnergy,
       prayers: p ? s?.prayers : undefined,
       opponent: p && p.hp > 0 ? npcOpponent(p.combat, s?.nearbyNpcs) : undefined,
       queueLength: waiting.length,
-      queuePreview: queueItems.map(item => {
-        if (item.votes <= 0) return item.text;
-        const badge = ` (👍 ${item.votes})`;
-        const maxText = Math.max(8, 49 - badge.length);
-        return `${capCodePoints(item.text, maxText)}${badge}`;
-      }),
       queueItems,
       readAll: cfg.readAll,
-      ...(p ? { place: formatPlace(p.worldX, p.worldZ, p.level) } : {}),
+      ...(area !== 'Unknown' ? { place: area === 'Underground/Dungeon' ? 'Underground' : area } : {}),
       ...(slayer && slayer.left > 0 ? { slayer: { name: clean(slayer.name), left: slayer.left } } : {}),
       quests: { done: doneQuests, ...(totalQuestsCache !== undefined ? { total: totalQuestsCache } : {}) },
       ...(totalLevel > 0 ? { totalLevel } : {}),
       ...(combatLevel !== undefined ? { combatLevel } : {}),
       spend: { usedUsd: b.periodSpentUsd, capUsd: b.monthlyCapUsd },
       showSpend: cfg.showSpend,
-      budgetNote: b.reason ?? (b.routineOnly ? 'budget low: small model only' : null),
+      budget: { blocked: b.blocked, routineOnly: b.routineOnly, resetsAt: periodBounds(new Date(), cfg.spendResetDay).end },
       tabStatus,
       tabReason,
       frame,
@@ -583,8 +584,9 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     proxyStatus: () => link.proxyStatus(),
 
     // onFatal gets the fetch error too, so that the bot can tell a permanent refusal from a
-    // transient failure. Keep the `why` texts: src/bot/main.ts matches them.
-    async attach(discord: Client, onFatal: (why: string, err?: unknown) => void): Promise<void> {
+    // transient failure. Keep the `why` texts: src/bot/main.ts matches them. onWarning gets a problem
+    // that the operator must fix while the guild runs.
+    async attach(discord: Client, onFatal: (why: string, err?: unknown) => void, onWarning: (text: string) => void = () => {}): Promise<void> {
       if (ctx.stopping) return;
       let ch: Awaited<ReturnType<Client['channels']['fetch']>>;
       try {
@@ -610,6 +612,18 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
         log('ALERT the channel is not a reachable text channel: the bot takes no requests here');
         onFatal('channel is not a text channel');
         return;
+      }
+      const missing = missingPermissions(ch, discord.user);
+      const vital = missing.filter(p => p.without === null);
+      if (vital.length > 0) {
+        const why = `the bot lacks permissions in the channel (${vital.map(p => p.name).join(', ')})`;
+        log(`ALERT ${why}: it takes no requests here`);
+        // Discord answers each post with this code, so no retry fixes it.
+        onFatal(why, { code: 50013 });
+        return;
+      }
+      if (missing.length > 0) {
+        onWarning(`the bot lacks permissions in the channel: ${missing.map(p => `${p.name} (${p.without})`).join(', ')}. Grant them to the role of the bot, then restart the bot.`);
       }
 
       // Resolve thread links best-effort for StatusCard thread buttons/ephemeral links.
@@ -684,11 +698,11 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
         maxPerHour: cfg.postsPerHour,
         recapHourUtc: cfg.recapHourUtc,
         ...(cfg.milestoneLevels ? { milestoneLevels: cfg.milestoneLevels } : {}),
-        spendSince: guildSpendSince,
+        ...(cfg.showSpend ? { spendSince: guildSpendSince } : {}),
         eventsSince: since => db.eventsSince(g.name, since),
         xpGainedSince: since => xpGains(skillSamples(since)),
         xpSamplesSince: since => skillSamples(since),
-        partySince: since => partyData(db.story(g.name, { from: since, feats: 0, party: 4 }).party, clean),
+        storySince: since => dayStory(db.story(g.name, { from: since, party: Infinity }), Date.now(), clean),
         levelsSummary: () => {
           const s = freshState() ?? (lastGame()?.state ?? null);
           if (!s) return null;
@@ -709,6 +723,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       });
       ctx.posts.start();
       ctx.channel = ch;
+      await executor.repair();
       executor.runNext();
     },
 

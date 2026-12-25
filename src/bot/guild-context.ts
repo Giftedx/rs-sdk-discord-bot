@@ -46,6 +46,10 @@ export interface JobSignal {
 export interface RunningInstruction {
   row: InstructionRow;
   abort: AbortController;
+  /** The clean display name of the member who stopped it. */
+  stoppedBy?: string;
+  /** The Discord ID behind that name: two members can have the same name. */
+  stoppedById?: string;
   job: JobSignal | null;
   agent: boolean;
   framesStopped: boolean;
@@ -148,5 +152,11 @@ export interface GuildContext {
   ideaFacts(): IdeaFacts;
   infoCard(kind: InfoKind): Inspection | null;
   runTick(): void;
+  /** Brings the messages that still promise work in line with their rows (src/bot/work-message.ts). */
+  settle?(): void;
+  /** Discord did not take a change: the executor tries it again a minute later. */
+  retryLater?(): void;
+  /** Ends a waiting row of a player, with a result that says why. False: it does not wait. */
+  endEarly(row: InstructionRow, why: string): boolean;
   runNext(budgetSnap?: BudgetStatus, paused?: boolean): void;
 }

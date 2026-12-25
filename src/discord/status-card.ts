@@ -24,6 +24,10 @@ export interface CardButton {
   id: string;
   label: string;
   danger?: boolean;
+  /** The one button that a new player should press. */
+  primary?: boolean;
+  /** Starts a new row. A row holds five buttons at most. */
+  newRow?: boolean;
   url?: string;
 }
 
@@ -32,9 +36,12 @@ export interface CardEditOptions {
 }
 
 export interface CardView {
+  /** The goal of the account. Empty when it has none. */
   goal: string;
-  /** The running request, when the account also has a goal. The card then shows both. */
+  /** What runs now, in words for players: a request, or the work of a wake. */
   request?: string;
+  /** The player whose request runs. */
+  by?: string;
   /** The measured progress of a structured goal; the card draws a bar. */
   goalProgress?: { current: number; target: number; pct: number; met: boolean; etaMs?: number; autopilot: boolean };
   step: string;
@@ -59,19 +66,17 @@ export interface CardView {
   lastEvent?: string;
   /** The name of the running script. */
   script?: string;
-  /** Short previews of queued requests. */
-  queuePreview?: string[];
   /** Epoch ms when the current instruction started (rendered with Discord <t:unix:R>). */
   startedAt?: number;
   /** Epoch ms of the last event (rendered with Discord <t:unix:R>). */
   lastEventAt?: number;
   /** Epoch ms of this card update (rendered with Discord <t:unix:R>). */
   updatedAt?: number;
-  /** Optional extra buttons (thread links / inspection buttons), up to 15 total (3 ActionRows) including Status. */
+  /** The buttons under the card, up to 15. Without a Status button among them, the card adds one in front. */
   buttons?: CardButton[];
   /** Whether the bot reads all channel messages (true/undefined) or requires an @mention (false). */
   readAll?: boolean;
-  /** Optional current in-game place/area label. */
+  /** The name of the area, without coordinates. */
   place?: string;
   /** Optional structured queue items for richer preview rendering. */
   queueItems?: { text: string; user?: string; votes?: number }[];
@@ -233,31 +238,46 @@ function collectButtons(
   rawButtons: CardButton[] | undefined,
   cap: (s: string | null | undefined, n?: number) => string | null,
 ): CardButton[] {
-  const buttons: CardButton[] = [{ id: STATUS_ID, label: 'Status' }];
-  const seenIds = new Set<string>();
-  for (const b of rawButtons ?? []) {
+  const raw = rawButtons ?? [];
+  // isCard() knows the card by its Status button, so the card always has one.
+  const buttons: CardButton[] = raw.some(b => b.id === STATUS_ID) ? [] : [{ id: STATUS_ID, label: 'Status' }];
+  const seenIds = new Set(buttons.map(b => b.id));
+  for (const b of raw) {
     if (buttons.length >= MAX_CARD_BUTTONS) break;
-    const label = cap(b.label, 80);
-    if (!label) continue;
-    if (!b.url && b.id === STATUS_ID) {
-      buttons[0] = { id: STATUS_ID, label, ...(b.danger ? { danger: true } : {}), ...(b.emojiId ? { emojiId: b.emojiId } : {}) };
-      continue;
-    }
-    if (seenIds.has(b.id)) continue;
+    const label = cap(b.label, 80) || (b.id === STATUS_ID ? 'Status' : '');
+    if (!label || seenIds.has(b.id)) continue;
     seenIds.add(b.id);
-    buttons.push(b.url ? { id: b.id, label, url: b.url } : {
-      id: b.id, label, ...(b.danger ? { danger: true } : {}), ...(b.emojiId ? { emojiId: b.emojiId } : {}),
-    });
+    buttons.push({ ...b, label });
   }
   return buttons;
 }
 
-/** Single-line Discord message header above a rendered Status Card PNG (or plain-text body). */
+/** True while the account works: only then an XP rate and the time left mean something. */
+const atWork = (v: CardView): boolean => v.running
+  || (v.goalProgress?.autopilot === true && (v.stateKind === undefined || v.stateKind === 'live' || v.stateKind === 'idle'));
+
+/** The first line of the card message. isCard() finds the card of an earlier run by it. */
 export function renderCardHeader(updatedAt?: number): string {
   const updatedRel = tsRel(updatedAt);
   // The header is constant text plus a timestamp. It skips redaction: an account name or secret
   // such as "status" or "adventurer" would alter the header, and each restart would pin a new card.
   return `${CARD_HEADER}${updatedRel ? ` · ${updatedRel}` : ''}`;
+}
+
+/** How to take part, on every card. */
+const talkLine = (v: CardView): string =>
+  `-# 💬 ${v.readAll === false ? '@mention me' : 'Talk to me'} in this channel in plain words · /help has examples${v.queueLength >= 2 ? ' · React 👍 on a request to move it up' : ''}`;
+
+/** What runs and who asked for it. */
+const nowLine = (d: LiveStatusCard): string => `▶️ ${d.by ? `${d.by}: ` : ''}**${d.headline}**`;
+
+/**
+ * The header with the lines below it. The lines hold text of players, of the AI and of the game, so no
+ * link in them works. The header is constant and stays out of the redaction.
+ */
+function cardContent(v: CardView, lines: string[], secrets: SecretSource, names: string[], embedNames: boolean): string {
+  const header = renderCardHeader(v.updatedAt);
+  return `${header}\n${sanitizeDiscordText(lines.join('\n'), secrets, names, 'my character', DISCORD_MAX - header.length - 1, embedNames, true)}`;
 }
 
 /** Builds and sanitizes the structured `live_status` card payload from a guild `CardView`. */
@@ -269,25 +289,26 @@ export function buildLiveStatusData(
 ): LiveStatusCard {
   const cap = (s: string | null | undefined, n = 200) => capCleanText(s, n, secrets, names, embedNames);
   const state: LiveStatusState = v.stateKind ?? (v.running ? 'live' : 'idle');
+  const rawNote = cap(v.note, 280);
   let headline: string;
+  let note = rawNote;
   let detail: string | undefined;
   let detailLabel: string | undefined;
   if (v.running) {
-    const rawGoal = cap(v.request ?? v.goal, 120);
+    const request = cap(v.request, 160);
     const activity = formatStepAndScript(cap(v.step, 160) || 'working', cap(v.script, 60));
-    headline = rawGoal || activity || 'Working on request.';
-    if (rawGoal && activity && activity.toLowerCase() !== rawGoal.toLowerCase()) {
+    headline = request || activity;
+    if (request && activity.toLowerCase() !== request.toLowerCase()) {
       detailLabel = 'Step';
       detail = cap(activity, 180) || undefined;
     }
   } else {
-    headline = state === 'resting'
-      ? 'Logged out (idle). Send a request to log back in.'
-      : state === 'paused'
-        ? 'Paused by operator.'
-        : state === 'offline'
-          ? (v.noteTone === 'error' && cap(v.note, 120)) || 'Reconnecting to the game...'
-          : 'Idle — ready for your next request.';
+    // Out of the game or paused, the reason is the news. It does not repeat below.
+    if (state === 'idle' || state === 'live') headline = 'Ready for your next request.';
+    else {
+      headline = rawNote || (state === 'offline' ? 'Reconnecting to the game...' : 'Send a request and I go on.');
+      note = null;
+    }
     const last = cap(v.lastEvent, 180);
     if (last) {
       detailLabel = 'Last';
@@ -295,12 +316,13 @@ export function buildLiveStatusData(
     }
   }
 
+  const working = atWork(v);
   let goal: LiveStatusCard['goal'];
   const gp = v.goalProgress;
   if (gp) {
-    const eta = gp.etaMs !== undefined ? shortDuration(gp.etaMs) : undefined;
+    const eta = working && gp.etaMs !== undefined ? shortDuration(gp.etaMs) : undefined;
     goal = {
-      title: cap(v.goal, 110) || 'Active goal',
+      title: cap(v.goal, 110) || 'Our goal',
       current: gp.current,
       target: gp.target,
       pct: gp.pct,
@@ -308,15 +330,15 @@ export function buildLiveStatusData(
       ...(eta ? { eta } : {}),
       autopilot: gp.autopilot,
     };
-  } else if (!v.running || v.request) {
-    const gTitle = cap(v.goal, 110);
-    if (gTitle && gTitle !== 'Waiting for an instruction.') goal = { title: gTitle };
+  } else {
+    const title = cap(v.goal, 110);
+    if (title && title !== headline) goal = { title };
   }
 
   const queue: LiveStatusQueueItem[] = (v.queueItems ?? [])
     .slice(0, 3)
     .map((q): LiveStatusQueueItem | null => {
-      const text = cap(q.text, 55);
+      const text = cap(q.text, 60);
       if (!text) return null;
       const user = cap(q.user, 20) || undefined;
       return {
@@ -326,27 +348,15 @@ export function buildLiveStatusData(
       };
     })
     .filter((q): q is LiveStatusQueueItem => q !== null);
-  if (queue.length === 0) {
-    for (const raw of (v.queuePreview ?? []).slice(0, 3)) {
-      const text = cap(raw, 55);
-      if (text) queue.push({ text });
-    }
-  }
 
-  const rawNote = cap(v.note, 280);
-  const redundantIdleNote = !v.running && rawNote && (
-    (state === 'resting' && rawNote.startsWith('Logged out (idle)'))
-    || (state === 'paused' && rawNote === 'Paused by operator.')
-    || (state === 'offline' && (rawNote.startsWith('Reconnecting') || rawNote === headline))
-  );
-  const note = rawNote && !redundantIdleNote ? rawNote : undefined;
   const place = cap(v.place, 60) || undefined;
-  const skill = v.xpSamples ? currentSkill(v.xpSamples) : null;
-  const hint = `${v.readAll === false ? '@mention me in this channel' : 'Talk in this channel in plain words'} · /help${v.queueLength >= 2 ? ' · React 👍 to vote' : ''}`;
+  const by = v.running ? cap(v.by, 32) || undefined : undefined;
+  const skill = working && v.xpSamples ? currentSkill(v.xpSamples) : null;
 
   return {
     state,
     ...(place ? { place } : {}),
+    ...(by ? { by } : {}),
     headline,
     ...(detail ? { detail } : {}),
     ...(detailLabel ? { detailLabel } : {}),
@@ -368,98 +378,60 @@ export function buildLiveStatusData(
     ...(queue.length > 0 ? { queue } : {}),
     ...(note ? { note, noteTone: v.noteTone ?? 'warn' } : {}),
     ...(v.showSpend ? { spend: { usedUsd: v.spend.usedUsd, capUsd: v.spend.capUsd } } : {}),
-    hint,
   };
 }
 
+const STATE_ICONS: Record<LiveStatusState, string> = { live: '🟢', idle: '🟢', resting: '💤', paused: '⏸️', offline: '🔌' };
+
+/** The card without a picture: the same facts in words. */
 export function renderCard(
   v: CardView,
   secrets: SecretSource,
   names: string[] = [],
   embedNames = names.length > 0,
 ): CardMessage {
-  const hp = v.hp ? `${v.hp.hp}/${v.hp.maxHp}` : '?';
-  // Hide secrets first (before collapsing whitespace or stripping [*`]), then slice by code points.
   const cap = (s: string | null | undefined, n = 200) => capCleanText(s, n, secrets, names, embedNames);
-  const header = renderCardHeader(v.updatedAt);
-  const lines: string[] = [];
-  // The mode follows the work: the bot keeps a goal text also while it waits.
-  if (v.running) {
-    const step = cap(v.step) || 'working';
-    const goal = cap(v.request ?? v.goal);
-    const script = cap(v.script, 60);
-    const startedRel = tsRel(v.startedAt);
-    const activity = formatStepAndScript(step, script);
-    lines.push(`▶️ ${goal ? `**${goal}**: ` : ''}${activity}${startedRel ? ` · started ${startedRel}` : ''}`);
-  } else {
-    lines.push('💤 Idle. Ready for your next request.');
-  }
-  const gp = v.goalProgress;
-  if (gp) {
-    const tail = [
-      `${gp.current.toLocaleString('en-US')}/${gp.target.toLocaleString('en-US')}`,
-      ...(gp.met ? ['reached'] : gp.etaMs !== undefined ? [`about ${shortDuration(gp.etaMs)} left`] : []),
-      ...(gp.autopilot ? ['autopilot on'] : []),
-    ];
-    lines.push(`🎯 ${v.running && !v.request ? '' : `${cap(v.goal, 80)}: `}${progressBar(gp.pct)} (${tail.join(' · ')})`);
-  } else if (v.running && v.request) lines.push(`🎯 Goal: ${cap(v.goal, 110)}`);
-  const stats = [`❤️ HP ${hp}`];
-  if (v.opponent) stats.push(`Opponent ${cap(v.opponent.name, 40) || 'NPC'} · ${v.opponent.hpPct}% HP`);
-  if (v.prayer) stats.push(`Prayer ${v.prayer.points}/${v.prayer.level}`);
-  if (v.runEnergy !== undefined) stats.push(`Run energy ${v.runEnergy}%`);
-  if (v.inventory) stats.push(`🎒 ${v.inventory.used}/${v.inventory.max}`);
-  const place = cap(v.place, 60);
-  if (place) stats.push(`📍 ${place}`);
-  const skill = v.xpSamples ? currentSkill(v.xpSamples) : null;
-  if (skill) stats.push(`⭐ ${skill.name} ${skill.level} (+${skill.xpPerHour.toLocaleString('en-US')} xp/h)`);
-  lines.push(stats.join(' · '));
-  if (v.lastEvent) {
-    const eventRel = tsRel(v.lastEventAt);
-    lines.push(`🕑 Last${eventRel ? ` (${eventRel})` : ''}: ${cap(v.lastEvent, 200)}`);
-  }
-  const spendText = v.showSpend ? ` · 💰 $${v.spend.usedUsd.toFixed(2)} of $${v.spend.capUsd.toFixed(2)} this month` : '';
-  lines.push(`📋 Queue: ${v.queueLength === 0 ? 'empty' : `${v.queueLength} waiting`}${spendText}`);
-  const structuredPreview = (v.queueItems ?? [])
-    .slice(0, 3)
-    .map((q) => {
-      const text = cap(q.text, 45);
-      if (!text) return '';
-      const user = cap(q.user, 20);
-      const votes = typeof q.votes === 'number' && q.votes > 0 ? ` (👍 ${q.votes})` : '';
-      return `${text}${user ? ` (${user})` : ''}${votes}`;
-    })
-    .filter(Boolean);
-  const preview = structuredPreview.length > 0
-    ? structuredPreview
-    : (v.queuePreview ?? []).slice(0, 3).map((q) => cap(q, 50)).filter((q): q is string => Boolean(q));
-  if (preview.length > 0) lines.push(`↳ Next: ${preview.join(' · ')}`);
-  if (v.note) lines.push(`⚠️ ${cap(v.note, 300)}`);
-  const talkHint = v.readAll === false
-    ? '@mention me in this channel in plain words (e.g. "chop some trees" or "what are you doing?").'
-    : 'Talk to me in this channel in plain words (e.g. "chop some trees" or "what are you doing?").';
-  const voteHint = v.queueLength >= 2 ? ' · React 👍 on a request to vote it next!' : '';
-  lines.push(`-# 💬 ${talkHint}${voteHint}`);
-  lines.push(`-# ${CARD_LEGEND}`);
-
-  const buttons = collectButtons(v.buttons, cap);
-
-  // breakLinks: goal, step, script, last event and note come from the AI or the game.
-  const body = sanitizeDiscordText(lines.join('\n'), secrets, names, 'my character', DISCORD_MAX - header.length - 1, embedNames, true);
-  return {
-    content: `${header}\n${body}`,
-    frame: v.frame,
-    buttons,
-  };
+  const d = buildLiveStatusData(v, secrets, names, embedNames);
+  const started = tsRel(v.startedAt), eventAt = tsRel(v.lastEventAt), lastEvent = cap(v.lastEvent);
+  const gp = d.goal;
+  const progress = gp?.pct === undefined ? '' : `: ${progressBar(gp.pct)} (${[
+    ...(gp.current !== undefined && gp.target !== undefined ? [`${gp.current.toLocaleString('en-US')}/${gp.target.toLocaleString('en-US')}`] : []),
+    ...(gp.met ? ['reached'] : gp.eta ? [`about ${gp.eta} left`] : []),
+    ...(gp.autopilot ? ['autopilot on'] : []),
+  ].join(' · ')})`;
+  const next = (d.queue ?? []).map(q => `${q.text}${q.user ? ` (${q.user})` : ''}${q.votes ? ` (👍 ${q.votes})` : ''}`);
+  const lines = [
+    v.running ? `${nowLine(d)}${d.detail ? `: ${d.detail}` : ''}${started ? ` · started ${started}` : ''}` : `${STATE_ICONS[d.state]} ${d.headline}`,
+    ...(gp ? [`🎯 Goal: ${gp.title}${progress}`] : []),
+    [
+      `❤️ HP ${d.hp ? `${d.hp.hp}/${d.hp.maxHp}` : '?'}`,
+      ...(d.opponent ? [`Opponent ${d.opponent.name} · ${d.opponent.hpPct}% HP`] : []),
+      ...(d.prayer ? [`Prayer ${d.prayer.points}/${d.prayer.level}`] : []),
+      ...(d.runEnergy === undefined ? [] : [`Run energy ${d.runEnergy}%`]),
+      ...(d.inventory ? [`🎒 ${d.inventory.used}/${d.inventory.max}`] : []),
+      ...(d.place ? [`📍 ${d.place}`] : []),
+      ...(d.training ? [`⭐ ${d.training.name} ${d.training.level} (+${d.training.xpPerHour.toLocaleString('en-US')} xp/h)`] : []),
+    ].join(' · '),
+    ...(lastEvent ? [`🕑 Last${eventAt ? ` (${eventAt})` : ''}: ${lastEvent}`] : []),
+    `📋 Queue: ${d.queueLength === 0 ? 'empty' : `${d.queueLength} waiting`}${d.spend ? ` · 💰 $${d.spend.usedUsd.toFixed(2)} of $${d.spend.capUsd.toFixed(2)} this month` : ''}`,
+    ...(next.length > 0 ? [`↳ Next: ${next.join(' · ')}`] : []),
+    ...(d.note ? [`⚠️ ${d.note}`] : []),
+    talkLine(v),
+    `-# ${CARD_LEGEND}`,
+  ];
+  return { content: cardContent(v, lines, secrets, names, embedNames), frame: v.frame, buttons: collectButtons(v.buttons, cap) };
 }
 
-/** The status card in words. */
+/** What the picture shows, for players who use a screen reader. */
 export function statusAlt(d: LiveStatusCard): string {
+  const next = d.queue?.[0];
   return [
-    `Status card. ${d.headline}`,
+    `Status card. ${d.by ? `${d.by}: ` : ''}${d.headline}`,
     d.detail ? `${d.detailLabel ?? 'Now'}: ${d.detail}` : '',
     d.goal ? `Goal: ${d.goal.title}${d.goal.pct !== undefined ? `, ${Math.round(d.goal.pct)}%` : ''}` : '',
     d.hp ? `Hitpoints ${d.hp.hp} of ${d.hp.maxHp}` : '',
     d.place ? `Place: ${d.place}` : '',
+    next ? `Next: ${next.user ? `${next.user}: ` : ''}${next.text}${d.queueLength > 1 ? `, and ${d.queueLength - 1} more` : ''}` : '',
     d.note ?? '',
   ].filter(Boolean).map(s => (/[.!?…]$/.test(s) ? s : `${s}.`)).join(' ');
 }
@@ -623,6 +595,21 @@ export class StatusCard {
     return this.busy;
   }
 
+  /** The card as it is now, for a private reply. Null without drawn cards, or when the picture fails. */
+  async picture(): Promise<{ png: Uint8Array; alt: string } | null> {
+    if (this.stopped || !this.o.renderImage) return null;
+    try {
+      const v = await this.o.view();
+      const names = this.o.names ?? [];
+      const data = buildLiveStatusData(v, this.o.secrets, names, this.o.embedNames ?? names.length > 0);
+      const png = await this.o.renderImage(data, v.frame ?? null);
+      return png && { png, alt: statusAlt(data) };
+    } catch (err) {
+      this.o.log(`status card: no picture for a private reply: ${errText(err)}`);
+      return null;
+    }
+  }
+
   private async write(): Promise<void> {
     let rawView: CardView;
     const names = this.o.names ?? [];
@@ -643,6 +630,7 @@ export class StatusCard {
     let semanticContent: string | null = null;
     let cardData: LiveStatusCard | null = null;
     let cardKey: string | null = null;
+    let caption = '';
     let imageMode: 'card' | 'text' = 'text';
     let keepAttachment = false;
 
@@ -655,9 +643,11 @@ export class StatusCard {
         && rawView.frame === this.lastFrameRef;
 
       if (unchangedCard && buttonsKey === this.lastButtonsKey) return;
+      // Discord shows the picture small, and a search or a screen reader reads only text.
+      caption = cardContent(rawView, [...(rawView.running ? [nowLine(cardData)] : []), talkLine(rawView)], this.o.secrets, names, embedNames);
 
       if (unchangedCard) {
-        msg = { content: renderCardHeader(rawView.updatedAt), frame: rawView.frame, buttons };
+        msg = { content: caption, frame: rawView.frame, buttons };
         cardKey = nextCardKey;
         imageMode = 'card';
         keepAttachment = true;
@@ -674,7 +664,7 @@ export class StatusCard {
           this.warned.delete('render-image');
           if (rendered) {
             msg = {
-              content: renderCardHeader(rawView.updatedAt),
+              content: caption,
               frame: rendered,
               attachmentName: 'status.png',
               alt: statusAlt(cardData),
@@ -749,7 +739,7 @@ export class StatusCard {
           if (this.stopped) return;
           if (reRendered) {
             msg = {
-              content: renderCardHeader(rawView.updatedAt),
+              content: caption,
               frame: reRendered,
               attachmentName: 'status.png',
               alt: statusAlt(cardData),

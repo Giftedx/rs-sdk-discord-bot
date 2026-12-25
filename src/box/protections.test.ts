@@ -46,6 +46,12 @@ describe('protections', () => {
     expect(bestFood([drinkItem(0, 'Strength potion(4)'), drinkItem(1, 'Jug of wine')])?.name).toBe('Jug of wine');
     expect(bestFood([drinkItem(0, 'Beer')])).toBeNull();
     expect(bestFood([item(0, 'Nightshade'), item(1, 'Rock cake')])).toBeNull();
+    // Two items have the name "Cooked karambwan". 3144 heals 18, and 3146 is the poorly cooked one that poisons.
+    const lobster = { ...item(0, 'Lobster'), id: 379 };
+    const karambwan = (id: number) => ({ ...item(1, 'Cooked karambwan'), id });
+    expect(bestFood([lobster, karambwan(3146)])?.id).toBe(379);
+    expect(bestFood([lobster, karambwan(3144)])?.id).toBe(3144);
+    expect(bestFood([karambwan(3146)])).toBeNull();
   });
 
   test('each flight ends farther from the attacker, and never goes back into the fight', async () => {

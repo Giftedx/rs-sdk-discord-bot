@@ -66,10 +66,10 @@ The facts from the game that show which parts of a request happened. The report 
 _Avoid_: evidence, verification
 
 **Resume**:
-A new instruction that carries on an earlier result with its original words. The original player types `continue`, or any allowed player chooses a button under the result. It goes through admission and any required confirmation again.
+A new instruction that carries on an earlier result with its original words. The original player types `continue` or replies with an answer, or any allowed player chooses a button under the result. It goes through admission and any required confirmation again.
 
 **Next move**:
-A button under a result: one that resumes the request, or an idea that fits the account now.
+A button under a result: one that resumes the request or stops its next step, or an idea that fits the account now.
 _Avoid_: suggestion, recommendation
 
 **Progress watchdog**:
@@ -167,7 +167,7 @@ The drawn card behind **What next?** that shows up to five ideas for the next re
 _Avoid_: menu, idea list
 
 **Status card**:
-The single Discord message per guild, normally pinned, showing the latest frame, goal, current step, health, queue and optional budget.
+The single Discord message per guild, normally pinned, showing the place, the latest frame, the running request with its player, the current step, the queue, the goal and an optional budget.
 _Avoid_: dashboard, pinned post, embed
 
 **Adventure log**:

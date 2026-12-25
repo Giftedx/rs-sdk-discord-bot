@@ -155,12 +155,15 @@ export async function retryBackoff<T>(
   }
 }
 
-/** Retries `fn` every `delayMs` until it succeeds, `shouldRetry(err)` is false, `signal` aborts, or `deadlineMs` passes. */
+/**
+ * Retries `fn` every `delayMs` until it succeeds, `shouldRetry(err)` is false, `signal` aborts, or
+ * `deadlineMs` passes (Infinity: no deadline). A function gives the delay after failure number `n`.
+ */
 export async function retryUntil<T>(
   fn: () => Promise<T>,
   opts: {
     deadlineMs: number;
-    delayMs: number;
+    delayMs: number | ((n: number) => number);
     shouldRetry: (err: unknown) => boolean;
     onRetry?: (err: unknown, n: number) => void;
     now?: () => number;
@@ -176,9 +179,10 @@ export async function retryUntil<T>(
     try {
       return await fn();
     } catch (err) {
-      if (opts.signal?.aborted || !opts.shouldRetry(err) || now() + opts.delayMs > end) throw err;
+      const delayMs = typeof opts.delayMs === 'function' ? opts.delayMs(n) : opts.delayMs;
+      if (opts.signal?.aborted || !opts.shouldRetry(err) || now() + delayMs > end) throw err;
       opts.onRetry?.(err, n);
-      await wait(opts.delayMs, opts.signal);
+      await wait(delayMs, opts.signal);
       if (opts.signal?.aborted) throw err;
     }
   }

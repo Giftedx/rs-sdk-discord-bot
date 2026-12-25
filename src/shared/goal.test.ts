@@ -29,6 +29,7 @@ describe('xpForLevel and skillName', () => {
     expect(skillName('Defense')).toBe('Defence');
     expect(skillName('runecrafting')).toBe('Runecraft');
     expect(skillName('Sailing')).toBeNull();
+    expect(skillName('constructor')).toBeNull();
   });
 });
 

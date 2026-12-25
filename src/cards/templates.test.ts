@@ -31,9 +31,10 @@ describe('validateCardData', () => {
     expect(() => validateCardData('level_up', { skill: 'A', level: 0, xp: 1 })).toThrow(/range/);
     expect(() => validateCardData('level_up', { skill: 'A', level: 2.5, xp: 1 })).toThrow(/integer/);
     expect(() => validateCardData('level_up', { skill: 'A', level: 2, xp: Number.NaN })).toThrow(/finite/);
-    expect(validateCardData('status', { hp: 11, maxHp: 10, goal: 'g', skills: [] }).hp).toBe(11);
-    expect(validateCardData('status', { hp: 255, maxHp: 99, goal: 'g', skills: [] }).hp).toBe(255);
-    expect(() => validateCardData('status', { hp: 256, maxHp: 99, goal: 'g', skills: [] })).toThrow(/hp/);
+    const live = (hp: number, maxHp: number) => validateCardData('live_status', { state: 'live', headline: 'h', queueLength: 0, hp: { hp, maxHp } }).hp?.hp;
+    expect(live(11, 10)).toBe(11);
+    expect(live(255, 99)).toBe(255);
+    expect(() => live(256, 99)).toThrow(/hp/);
   });
 
   test('receipt: accepts only known request states', () => {
@@ -112,7 +113,6 @@ describe('validateCardData', () => {
 
   test('rejects an unknown kind', () => {
     expect(() => validateCardData('nope' as never, {})).toThrow(/unknown card kind/);
-    expect(isCardKind('status')).toBe(true);
     expect(isCardKind('live_status')).toBe(true);
     expect(isCardKind('quests')).toBe(true);
     expect(isCardKind('nope')).toBe(false);
@@ -126,10 +126,12 @@ describe('validateCardData', () => {
     });
     const full = validateCardData('live_status', {
       ...SAMPLE_CARDS.live_status,
+      prayer: { points: 12, level: 24, active: ['Rapid Heal'] },
       note: 'Allowance reached.',
       noteTone: 'warn',
       spend: { usedUsd: 5.54, capUsd: 10 },
     });
+    expect(full.by).toBe('Robin');
     expect(full.spend).toEqual({ usedUsd: 5.54, capUsd: 10 });
     expect(full.noteTone).toBe('warn');
     expect(full.prayer).toEqual({ points: 12, level: 24, active: ['Rapid Heal'] });
@@ -171,8 +173,8 @@ describe('validateCardData', () => {
 
 describe('cardIconIds', () => {
   test('returns unique item ids for cards with items only', () => {
-    const d = validateCardData('status', { hp: 1, maxHp: 1, goal: 'g', skills: [], items: [{ id: 5, name: 'a', count: 1 }, { id: 5, name: 'a', count: 2 }, { id: 7, name: 'b', count: 1 }] });
-    expect(cardIconIds('status', d)).toEqual([5, 7]);
+    const d = validateCardData('death', { place: 'p', time: 't', items: [{ id: 5, name: 'a', count: 1 }, { id: 5, name: 'a', count: 2 }, { id: 7, name: 'b', count: 1 }] });
+    expect(cardIconIds('death', d)).toEqual([5, 7]);
     expect(cardIconIds('level_up', validateCardData('level_up', SAMPLE_CARDS.level_up))).toEqual([]);
   });
   test('returns the item ids of the receipt rows', () => {

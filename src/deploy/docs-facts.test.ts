@@ -711,6 +711,15 @@ describe('the stored data of the bot', () => {
     expect(row).toContain('`timer`');
   });
 
+  test('the erasure steps delete each row of `seen` that the code keeps for one member', () => {
+    // src/bot/guild.test.ts runs the steps. A new row with a user ID needs a statement there, and a line in the table.
+    const files = [...new Bun.Glob('src/**/*.ts').scanSync({ cwd: ROOT })].filter((f) => !f.endsWith('.test.ts'));
+    const saved = files.flatMap((f) => [...read(f).matchAll(/\.setSeen\(.*/g)].map((m) => m[0])).filter((call) => /user|member|author/i.test(call));
+    expect([...new Set(saved)]).toEqual(['.setSeen(guildCfg.name, welcomeKey(userId), 1);']);
+    expect(read('src/bot/router.ts')).toContain('const welcomeKey = (userId: string): string => `welcomed:${userId}`;');
+    expect(section(security, '## Stored Discord data and retention')).toContain("DELETE FROM seen WHERE key = 'welcomed:<user id>';");
+  });
+
   test('the erasure steps say how to get sqlite3, which the bootstrap does not install', () => {
     const pkgs = read('scripts/server-bootstrap.sh').match(/local pkgs=\(([^)]*)\)/)![1]!.split(/\s+/);
     expect(pkgs).not.toContain('sqlite3');
@@ -759,7 +768,7 @@ describe('running-the-bot.md and the bot', () => {
   test('the wakes bullet says that the daily allowance stops the queueing of wakes, and that only a pause or the monthly cap stops a queued wake from starting', () => {
     // The wake planner queues no timer, trigger or review wake while the budget allows none (canWake
     // is false once the daily allowance is used); runNext starts any queued row, an instruction too,
-    // unless the guild is paused or at the monthly cap.
+    // unless the guild is paused or at the monthly cap, which ends the queue.
     expect(read('src/bot/poller.ts')).toContain('budgetOk: bStatus.canWake,');
     const wakes = read('src/orchestrator/wakes.ts');
     expect(wakes).toContain('if (!input.budgetOk) return `No wake for "${kind}": the budget allows no wake.`;');
@@ -768,7 +777,8 @@ describe('running-the-bot.md and the bot', () => {
     expect(wakes).toContain('if (!input.budgetOk) return autopilot();');
     const runNext = functionSource(read('src/bot/executor.ts').replace(/^ {2}/gm, ''), 'runNext');
     expect(runNext).toContain("constoverCap=budgetSnap?budgetSnap.blocked==='month_cap':budget.overCap();");
-    expect(runNext).toContain('if(ctx.stopping||ctx.current||!ch||isPaused||overCap)return;');
+    expect(runNext).toContain('if(ctx.stopping||ctx.current||!ch)return;');
+    expect(runNext).toContain('if(overCap)returnendQueue(ch);if(paused??db.isPaused(guildCfg.name))return;');
     const bullet = lineWith(section(running, '### Autonomous wakes and protections'), '- **Wakes.**');
     for (const words of ['queues no new timer, trigger or review wake', 'safety wakes included', 'still runs', 'instructions from users still run until the monthly cap', 'No wake starts while the guild is paused or at the monthly cap']) {
       expect({ words, named: bullet.includes(words) }).toEqual({ words, named: true });
@@ -777,6 +787,54 @@ describe('running-the-bot.md and the bot', () => {
     // Section 6 of design.md says the same of the wake rules.
     const rule = lineWith(section(design, '## 6. The agent loop'), 'No timer, trigger or review wake');
     expect(rule).toContain('No timer, trigger or review wake is queued while the guild is paused, after the daily allowance is used, or at the monthly cap.');
+  });
+
+  test('the login bullet gives the times after which the bot asks for the login again and ends the work', () => {
+    const code = read('src/bot/idle-logout.ts');
+    const seconds = Number(code.match(/LOGIN_WAIT_MS = ([\d_]+);/)![1]!.replaceAll('_', '')) / 1_000;
+    const minutes = Number(code.match(/OUT_WAIT_MS = (\d+) \* 60_000;/)![1]);
+    const bullet = lineWith(running, '- **Login before work.**');
+    expect(bullet).toContain(`asks for the login again after ${seconds} seconds`);
+    expect(bullet).toContain(`After ${minutes} minutes out of the game`);
+  });
+
+  test('a result shows its turns and its cost only with DISCORD_SHOW_SPEND=1, on the receipt card and in the guide', () => {
+    expect(read('src/bot/guild.ts')).toContain('ctx.lastReceipt && cfg.showSpend ? { ...ctx.lastReceipt, showCost: true } : ctx.lastReceipt');
+    expect(read('src/cards/renderer.ts')).toContain('if (d.showCost) meta.push(');
+    expect(lineWith(running, '- **Instruction.**')).toContain('shows its turns and its cost only with `DISCORD_SHOW_SPEND=1`');
+    expect(lineWith(running, '| `DISCORD_SHOW_SPEND` |')).toContain('on its receipt card or in its text');
+  });
+});
+
+describe('the troubleshooting table of running-the-bot.md', () => {
+  // An operator pastes a part of a log line or of an alert into the page search. Each entry is a fixed
+  // part of a text that the code writes, with the file that writes it.
+  const TEXTS: [file: string, text: string][] = [
+    ['scripts/server-alert.sh', 'not delivered, HTTP status '],
+    ['scripts/server-restore-test.sh', 'the newest backup is '],
+    ['scripts/backup-pull.ps1', 'the newest backup is '],
+    ['scripts/server-deploy-check.sh', 'the timer is not active'],
+    ['src/bot/main.ts', 'Discord does not accept DISCORD_TOKEN'],
+    ['src/bot/main.ts', 'start refused: cannot open the database '],
+    ['src/shared/game-config.ts', 'dataSubdir (by default the name) cannot be '],
+    ['src/bot/main.ts', 'No job can run as BOX_USER '],
+    ['src/bot/main.ts', 'Discord login failed ('],
+    ['src/bot/guild.ts', 'the bot lacks permissions in the channel'],
+    ['src/bot/main.ts', 'the bot cannot post in the channel of ALERT_CHANNEL_ID'],
+    ['src/bot/main.ts', 'ALERT_CHANNEL_ID cannot be used'],
+    ['src/bot/main.ts', 'The Anthropic API refuses the key'],
+    ['src/bot/main.ts', 'The bot has no key for the Anthropic API'],
+    ['src/bot/main.ts', 'The Anthropic API does not know the model'],
+    ['src/bot/main.ts', 'The disk is nearly full: '],
+    ['src/bot/main.ts', 'The disk was full when the bot saved its data'],
+    ['src/bot/config.ts', 'the bot does not know the setting '],
+  ];
+
+  test('holds the words of each line that asks the operator to act', () => {
+    const table = section(running, '## Troubleshooting');
+    for (const [file, text] of TEXTS) {
+      expect({ text, code: read(file).includes(text), table: table.includes(text) }).toEqual({ text, code: true, table: true });
+    }
   });
 });
 
@@ -1047,6 +1105,52 @@ describe('deploy-server.md and the deploy scripts', () => {
     const fromGuide = codeBlocks(restore.slice(0, restore.indexOf('\n5. '))).flatMap((b) => commands(b.body));
     expect(fromGuide.length).toBeGreaterThan(6);
     expect(fromScript).toEqual(fromGuide);
+  });
+
+  test('update step 6 takes a backup after the stop of the bot and before the first start of the new build, and names it as the way back', () => {
+    // The first start of a new build can migrate bot.sqlite, and an older build refuses the new schema.
+    const update = section(deployServer, '## Update a running server');
+    const cmds = codeBlocks(update).flatMap((b) => commands(b.body));
+    const stop = cmds.findIndex((c) => /\bsystemctl stop rs-discord-bot\b/.test(c));
+    const backup = cmds.findIndex((c) => /\bsystemctl start rs-backup\.service\b/.test(c));
+    const start = cmds.findIndex((c) => /\bsystemctl (?:re)?start [^;&]*rs-discord-bot\b/.test(c));
+    expect(stop).toBeGreaterThanOrEqual(0);
+    expect(backup).toBeGreaterThan(stop);
+    expect(start).toBeGreaterThan(backup);
+    // systemctl waits for a oneshot unit and fails with it, so the command tells whether the backup worked.
+    expect(read('deploy/systemd/rs-backup.service')).toMatch(/^Type=oneshot$/m);
+    const step6 = update.slice(update.indexOf('\n6. '), update.indexOf('\n7. '));
+    // An older commit is no fast-forward, so git refuses the plain push of step 2.
+    for (const words of ['Go on only if this command succeeds', 'an older build then refuses to open it', '[restore](#restore-a-backup) that archive', 'Add `--force` to the `git push` of step 2']) {
+      expect({ words, named: step6.includes(words) }).toEqual({ words, named: true });
+    }
+  });
+
+  test('update step 6 and restore step 7 clear the count of failed starts before each start of the bot and gamelink', () => {
+    // After 3 failed starts in 10 minutes, systemd refuses the start of the operator too, just when the cause is gone.
+    for (const unit of ['rs-discord-bot', 'rs-discord-bot-single', 'rs-gamelink', 'rs-gamelink@']) {
+      expect(read(`deploy/systemd/${unit}.service`)).toMatch(/^StartLimitIntervalSec=600\nStartLimitBurst=3$/m);
+    }
+    const named = (c: string, verb: string) => [...c.matchAll(new RegExp(`\\bsystemctl ${verb} ([\\w@. -]+)`, 'g'))].flatMap((m) => m[1]!.trim().split(/\s+/)).sort();
+    const starts = (heading: string) => codeBlocks(section(deployServer, heading)).flatMap((b) => commands(b.body))
+      .map((c) => c.replace(/\s+# .*$/, '')).filter((c) => /\bsystemctl (?:re)?start [^;&]*rs-(?:discord-bot|gamelink)/.test(c));
+    const restore = starts('### Restore a backup');
+    for (const cmds of [starts('## Update a running server'), restore]) {
+      expect(cmds.flatMap((c) => named(c, 'reset-failed'))).toContain('rs-discord-bot-single');
+      for (const c of cmds) {
+        // With ";": reset-failed fails for a unit that is not loaded, and the start must still run.
+        expect(c).toMatch(/systemctl reset-failed [\w@. -]+; /);
+        expect({ c, reset: named(c, 'reset-failed') }).toEqual({ c, reset: named(c, '(?:re)?start') });
+      }
+    }
+    // The short form in the header of server-backup.sh has the same commands, but for the per-guild one.
+    const backup = read('scripts/server-backup.sh');
+    const header = backup.slice(backup.indexOf('#   7. Start'), backup.indexOf('#   server-backup.sh restore-gamelink-etc DIR'));
+    const short = header.split('\n').filter((l) => /^# {8}\S/.test(l)).map((l) => l.slice(1).trim());
+    expect(short.filter((c) => c.includes('reset-failed'))).toEqual(restore.filter((c) => !c.includes('@')));
+
+    const row = lineWith(section(running, '## Troubleshooting'), 'Start request repeated too quickly');
+    expect(row).toContain('`sudo systemctl reset-failed <unit>; sudo systemctl start <unit>`');
   });
 
   test('the header of rsbox-egress.service names every file that its install step in the guide installs with it', () => {
@@ -1341,7 +1445,10 @@ test('D-318: the invite grants what the bot uses and no Manage Messages, and the
   // D-319: whole entries, so 'Send Messages in Threads' cannot stand in for 'Send Messages'.
   const list = running.match(/Grant these permissions: ([^.]*)\./)![1]!;
   const granted = list.split(/,\s*(?:and\s+)?|\s+and\s+/).map((s) => s.trim()).sort();
-  expect(granted).toEqual(['View Channels', 'Send Messages', 'Read Message History', 'Add Reactions', 'Attach Files', 'Pin Messages', 'Create Public Threads', 'Send Messages in Threads'].sort());
+  // The bot checks this list at each start.
+  const checked = [...read('src/discord/permissions.ts').matchAll(/\{ name: '([^']+)', flag: '/g)].map((m) => m[1]!);
+  expect(granted).toEqual(checked.sort());
+  expect(granted).toContain('Send Messages');
   // F-121: src/bot/config.ts refuses distinct per-guild boxUser values with BOXD_SOCKET.
   expect(read('src/bot/config.ts')).toContain("throw new ConfigError('BOXD_SOCKET runs every job as the BOX_USER of rs-boxd.service: set BOX_USER to it and leave each guild boxUser unset or equal to it')");
   expect(lineWith(running, '| `boxUser` |')).toContain('the bot refuses to start');

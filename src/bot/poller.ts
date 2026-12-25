@@ -1,12 +1,14 @@
 // Per-guild state polling tick: state snapshots, event diffing, death-frame preservation,
 // seen-window tracking, wake scheduling, and frame capture lifecycle.
+import { canConsume } from '../box/protections';
 import { compactState, type CompactState } from '../events/compact';
 import { createDeathEnricher, diffStates, guessKiller } from '../events/diff';
 import { createQuestWatcher } from '../events/quest';
 import { createPageReader } from '../events/speech';
 import { createSlayerWatcher, nextSlayerTask, type SlayerEvent, type SlayerTask } from '../events/slayer';
-import { goalSummary } from '../shared/goal';
+import { goalSummary, goalTarget } from '../shared/goal';
 import { errText } from '../shared/runtime';
+import type { WakeEventKind } from '../orchestrator/wakes';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import type { GuildContext } from './guild-context';
 import { isResting } from './idle-logout';
@@ -23,13 +25,20 @@ export const IDLE_FRAME_REFRESH_MS = 60_000;
 
 type SeenKey = 'bank' | 'ge' | 'shop' | 'trade';
 
+/** What the adventure log says when a rule of the bot steps in. The full text is for the AI and the operator. */
+const LOG_LINES: Partial<Record<WakeEventKind, string>> = {
+  watchdog: '🔁 I got nowhere with that, so I stopped it.',
+  low_hp: '❤️ Our health is low.',
+};
+
+/** Whether the running job can eat something from the bag. `undefined`: the game did not say what an item can do. */
 function hasEdibleFood(s: BotWorldState): boolean | undefined {
   if (s.inventory.length === 0) return false;
   let hasOptionsMeta = false;
   for (const it of s.inventory) {
     if (!Array.isArray(it.optionsWithIndex)) continue;
     hasOptionsMeta = true;
-    if (it.optionsWithIndex.some(op => /^eat$/i.test(op.text.trim()))) return true;
+    if (canConsume(it)) return true;
   }
   return hasOptionsMeta ? false : undefined;
 }
@@ -317,7 +326,7 @@ export function createGuildPoller(ctx: GuildContext) {
         questListAt = now;
         void ctx.quests.sync().then(list => { if (!list && link.quests) questListRead = false; }, () => { questListRead = false; });
       }
-      ctx.deeds.observe(state, ctx.current);
+      ctx.deeds.observe(state, ctx.current, enriched.some(e => e.kind === 'item_gain'));
       for (const e of slayer.observe(state.gameMessages ?? [], pages(state))) noteSlayer(e);
       prevEvents = cs;
       sessionFlushed = false;
@@ -374,9 +383,10 @@ export function createGuildPoller(ctx: GuildContext) {
         // The events diff (src/events/diff.ts) already reports a death: keep one line per death.
         if (a.event !== 'death') {
           db.addEvent(guildName, a.event, a.text);
-          ctx.advLog?.add(a.text);
+          const line = LOG_LINES[a.event];
+          if (line) ctx.advLog?.add(line);
         }
-        if (ctx.current && (a.event === 'low_hp' || a.event === 'inventory_full')) {
+        if (ctx.current && a.event === 'low_hp') {
           ctx.pushAlert(a.text);
         }
       } else if (a.type === 'wake') {
@@ -405,12 +415,13 @@ export function createGuildPoller(ctx: GuildContext) {
     ctx.runNext(bStatus, paused);
   }
 
-  /** The queue text of an autopilot run: the goal line, so the queue and the logs say what it is for. */
+  /** The queue text of an autopilot run: our goal for the players, then the script and the progress for the logs. */
   function autopilotText(): string {
     const gp = ctx.goalProgress();
     const ap = gp?.spec.autopilot;
     if (!gp || !ap) return 'Autopilot run.';
-    return `Autopilot run of ${ap.script}: ${goalSummary(ctx.getGoal(), gp.spec, gp.progress)}`;
+    const goal = (ctx.getGoal() ?? goalTarget(gp.spec)).replace(/\s+/g, ' ').trim();
+    return `Our goal: ${goal}\nAutopilot run of ${ap.script}: ${goalSummary(ctx.getGoal(), gp.spec, gp.progress)}`;
   }
 
   return {

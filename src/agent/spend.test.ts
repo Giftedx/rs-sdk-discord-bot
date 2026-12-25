@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { cacheCreationTokens, costUsd, createSpendTracker, priceForModel } from './spend';
+import { cacheCreationTokens, costUsd, createSpendTracker, priceForModel, roughInputTokens } from './spend';
 
 const u = { input_tokens: 1_000_000, output_tokens: 1_000_000 };
 
@@ -126,6 +126,14 @@ describe('costUsd', () => {
     expect(costUsd('claude-sonnet-4-7', u)).toBeCloseTo(90);
     expect(costUsd('claude-sonnet-5-7', u)).toBeCloseTo(90);
     expect(costUsd('claude-sonnet-4-5-20250929', u)).toBeCloseTo(18);
+  });
+
+  test('the rough input size counts the text of a request, and not the bytes of its images', () => {
+    const text = { messages: [{ role: 'user', content: 'x'.repeat(40_000) }] };
+    expect(roughInputTokens(text)).toBeGreaterThan(9_999);
+    expect(roughInputTokens(text)).toBeLessThan(10_100);
+    const frame = { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'A'.repeat(400_000) } };
+    expect(roughInputTokens({ messages: [{ role: 'user', content: [frame] }] })).toBeLessThan(100);
   });
 
   test('unknown model fallback uses the highest table price (15/75/1.5)', () => {

@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { existsSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { ACTIVE_WAKE_SQL, chmodDbFiles, openDb, SCHEMA_VERSION } from './db';
 
 const tmpFile = () => join(mkdtempSync(join(tmpdir(), 'orch-db-')), 'bot.sqlite');
@@ -29,6 +29,21 @@ describe('orchestrator db', () => {
     // An id that is not waiting leaves the order as it is.
     d.setWaitingOrder('g1', [e, a]);
     expect(d.waitingOrder('g1')).toEqual([b, e]);
+    d.close();
+  });
+
+  test('rowByMessage finds the row of a request message and of a result, in any status', () => {
+    const d = openDb(':memory:');
+    const a = d.enqueueInstruction('g1', 'alice', 'fish 100 trout', 'instruction', { userId: 'u1' });
+    d.setMessageId(a, '111');
+    expect(d.rowByMessage('g1', '111')).toMatchObject({ id: a, status: 'waiting', userId: 'u1' });
+    d.startInstruction(a);
+    d.finishInstruction(a, 'done', 'Half done.', 0);
+    d.saveRequestOutcome(a, a, 'continuing');
+    d.linkReceipt(a, '222');
+    expect(['111', '222'].map(id => d.rowByMessage('g1', id)?.id)).toEqual([a, a]);
+    expect(d.rowByMessage('g2', '222')).toBeNull();
+    expect(d.rowByMessage('g1', '333')).toBeNull();
     d.close();
   });
 
@@ -76,12 +91,27 @@ describe('orchestrator db', () => {
     b.close();
   });
 
-  test('refuses a file from a newer program', () => {
+  test.each<[string, RegExp, (file: string) => void]>([
+    ['is not a database', /not a database/, file => writeFileSync(file, 'not a database, '.repeat(300))],
+    ['is cut off', /malformed/, file => {
+      openDb(file).close();
+      writeFileSync(file, readFileSync(file).subarray(0, 12_000));
+    }],
+    ['is from a newer program', /newer/, file => {
+      const raw = new Database(file, { create: true });
+      raw.exec(`PRAGMA user_version = ${SCHEMA_VERSION + 1}`);
+      raw.close();
+    }],
+  ])('a file that %s is refused and closed again', (_what, why, spoil) => {
     const file = tmpFile();
-    const raw = new Database(file, { create: true });
-    raw.exec(`PRAGMA user_version = ${SCHEMA_VERSION + 1}`);
-    raw.close();
-    expect(() => openDb(file)).toThrow(/newer/);
+    spoil(file);
+    expect(() => openDb(file)).toThrow(why);
+    // Windows does not delete a file that is open. Linux does, so there the test looks for an open file.
+    if (process.platform === 'linux') {
+      const open = readdirSync('/proc/self/fd').map(fd => { try { return readlinkSync(`/proc/self/fd/${fd}`); } catch { return ''; } });
+      expect(open.filter(path => path.startsWith(file))).toEqual([]);
+    }
+    rmSync(dirname(file), { recursive: true });
   });
 
   test('queue: waiting -> running -> done, per guild, in order', () => {
@@ -116,7 +146,8 @@ describe('orchestrator db', () => {
   });
 
   test('a result is open again when the row that takes it further never runs', () => {
-    const db = openDb(':memory:');
+    let at = 0;
+    const db = openDb(':memory:', () => ++at);
     const step = (text: string, outcome: string, wake: 'instruction' | 'continue' = 'instruction', root?: number) => {
       const id = db.enqueueInstruction('g1', 'alice', text, wake, { userId: 'u1' });
       db.startInstruction(id);
@@ -136,12 +167,41 @@ describe('orchestrator db', () => {
       const b = step('complete 3 quests', 'continuing');
       const c = step(`Continue request #${b} (step 1 of 6): complete 3 quests\nLast step: One.`, 'continuing', 'continue', b);
       const next = db.enqueueInstruction('g1', 'alice', `Continue request #${b} (step 2 of 6): complete 3 quests\nLast step: Two.`, 'continue', { userId: 'u1' });
-      expect(db.resumeCandidates('g1', { userId: 'u1' })).toEqual([]);
+      expect(db.newestResult('g1', { userId: 'u1' })?.id).toBe(c);
+      expect(db.resumeTarget('g1', c)).toBeNull();
+      // Another request of the player ends in between. The one that ends last is still the one that loses its step.
+      step('chop logs', 'done');
+      expect(db.newestResult('g1', { userId: 'u1' })?.text).toBe('chop logs');
       end(next);
       expect(db.getInstruction(next)!.status).toBe('stopped');
       expect([b, c].map(id => db.requestOutcome(id))).toEqual(['continuing', 'stopped']);
-      expect(db.resumeCandidates('g1', { userId: 'u1' })).toMatchObject([{ id: c, request: 'complete 3 quests' }]);
+      expect(db.newestResult('g1', { userId: 'u1' })?.id).toBe(c);
+      expect(db.resumeTarget('g1', c)).toMatchObject({ id: c, request: 'complete 3 quests' });
     }
+  });
+
+  test('a message of an older step means the newest result of its request', () => {
+    const db = openDb(':memory:');
+    const step = (text: string, outcome: string, root?: number) => {
+      const id = db.enqueueInstruction('g1', 'alice', text, root ? 'continue' : 'instruction', { userId: 'u1' });
+      db.startInstruction(id);
+      db.finishInstruction(id, 'done', 'Half.', 0);
+      db.saveRequestOutcome(id, root ?? id, outcome);
+      db.linkReceipt(id, `result-${id}`);
+      return id;
+    };
+    const a = step('complete 3 quests', 'continuing');
+    db.setMessageId(a, 'asked');
+    const b = step(`Continue request #${a} (step 1 of 6): complete 3 quests\nLast step: One.`, 'incomplete', a);
+    step('dance', 'done');
+    for (const target of ['asked', `result-${a}`, `result-${b}`]) {
+      expect(db.newestResult('g1', { target })?.id).toBe(b);
+      expect(db.newestResult('g2', { target })).toBeNull();
+    }
+    expect(db.resumeTarget('g1', b)).toMatchObject({ id: b, request: 'complete 3 quests' });
+    expect(db.newestResult('g1', { userId: 'u1' })?.text).toBe('dance');
+    expect(db.newestResult('g1', { userId: 'u2' })).toBeNull();
+    db.close();
   });
 
   test('the quests of an ended request count for the request that takes it further', () => {
@@ -168,6 +228,85 @@ describe('orchestrator db', () => {
     expect(db.recoverAfterRestart()).toBe(0);
     expect(db.getInstruction(a)).toMatchObject({ status: 'stopped' });
     expect(db.getInstruction(a)!.summary).toContain('restarted');
+  });
+
+  test('the third restart leaves a result that a player can take further', () => {
+    let t = 1_000;
+    const db = openDb(':memory:', () => t);
+    const giveUp = (id: number) => {
+      for (let i = 0; i < 3; i++) {
+        expect(db.startInstruction(id)).toBe(true);
+        db.recoverAfterRestart();
+      }
+      expect(db.getInstruction(id)).toMatchObject({ status: 'stopped', summary: 'I restarted three times during this request, so I stopped it.' });
+    };
+    const ended = (text: string, outcome: string) => {
+      const id = db.enqueueInstruction('g1', 'alice', text, 'instruction', { userId: 'u1' });
+      db.startInstruction(id);
+      db.finishInstruction(id, 'done', 'Half.', 0);
+      db.saveRequestOutcome(id, id, outcome);
+      return id;
+    };
+
+    // A request that takes an older result further: both can go on, because this one did not do its work.
+    const older = ended('bank 20 oak logs', 'incomplete');
+    const again = db.enqueueInstruction('g1', 'alice', 'bank 20 oak logs', 'instruction', { userId: 'u1' });
+    db.markResumed(older, again);
+    giveUp(again);
+    expect(db.requestOutcome(again)).toBe('stopped');
+    expect(db.resumeTarget('g1', again)).toMatchObject({ id: again, request: 'bank 20 oak logs' });
+    expect(db.resumeTarget('g1', older)).toMatchObject({ id: older });
+
+    // A next step: the request goes on from the step that ended, and only from there.
+    const root = ended('complete 3 quests', 'continuing');
+    const step = db.enqueueInstruction('g1', 'alice', `Continue request #${root} (step 1 of 6): complete 3 quests\nLast step: One.`, 'continue', { userId: 'u1' });
+    giveUp(step);
+    expect(db.newestResult('g1', { userId: 'u1' })?.id).toBe(step);
+    expect(db.resumeTarget('g1', step)).toMatchObject({ request: 'complete 3 quests', outcome: 'stopped' });
+    expect(db.resumeTarget('g1', root)).toBeNull();
+
+    // Nobody asked for a timer, so it leaves no result.
+    const timer = db.enqueueInstruction('g1', 'timer', 'check the farm', 'timer');
+    giveUp(timer);
+    expect(db.requestOutcome(timer)).toBeNull();
+
+    // Every result that no message shows is missing. A message that can still change is left alone, unless a restart was the end.
+    const missing = (other: number | null) => db.unshownResults('g1', other).map(r => r.id);
+    expect(missing(null)).toEqual([older, again, root, step]);
+    expect(missing(root)).toEqual([older, again, step]);
+    expect(missing(step)).toEqual([older, again, root, step]);
+    expect(db.unshownResults('g2', null)).toEqual([]);
+    db.linkReceipt(again, 'msg-1');
+    expect(missing(root)).toEqual([older, step]);
+    t += 86_400_001;
+    expect(missing(null)).toEqual([]);
+  });
+
+  test('a result is a broken promise when its next step was cancelled, for a day or until a player goes on', () => {
+    let t = 1_000;
+    const db = openDb(':memory:', () => t);
+    const ask = (guild: string, status: 'done' | 'stopped', outcome: string) => {
+      const id = db.enqueueInstruction(guild, 'alice', 'fish 100 trout', 'instruction', { userId: 'u1' });
+      db.startInstruction(id);
+      db.finishInstruction(id, status, 'I caught 40.', 0);
+      db.saveRequestOutcome(id, id, outcome);
+      return id;
+    };
+    const promise = (guild: string) => {
+      const id = ask(guild, 'done', 'continuing');
+      return { id, step: db.enqueueInstruction(guild, 'alice', `Continue request #${id} (step 1 of 6): fish 100 trout\nLast step: I caught 40.`, 'continue', { userId: 'u1' }) };
+    };
+    const [kept, first, second, elsewhere] = [promise('g1'), promise('g1'), promise('g1'), promise('g2')];
+    // A member stopped this one while it ran, so it promised nothing.
+    ask('g1', 'stopped', 'stopped');
+    expect(db.brokenPromises('g1')).toEqual([]);
+    for (const { step } of [first, second, elsewhere]) db.cancelWaiting(step);
+    db.startInstruction(kept.step);
+    expect(db.brokenPromises('g1')).toEqual([second.id, first.id]);
+    db.markResumed(second.id, db.enqueueInstruction('g1', 'alice', 'fish 100 trout'));
+    expect(db.brokenPromises('g1')).toEqual([first.id]);
+    t += 86_400_001;
+    expect(db.brokenPromises('g1')).toEqual([]);
   });
 
   test('a clean stop requeues the row and does not count as a restart', () => {
@@ -1153,6 +1292,12 @@ describe('the item ledger and the finished quests', () => {
     expect(planFor(() => d.pruneOldSpend(100), 'DELETE FROM spend')).toContain('instructions_queue');
     expect(planFor(() => d.pruneOldInstructions(100), 'DELETE FROM instructions')).toContain('instructions_queue');
     expect(planFor(() => d.hasInstructionFrom('g1', 'u1'), 'user_id = ?')).toContain('instructions_guild_status_user');
+    expect(planFor(() => d.newestResult('g1', { target: '111' }), 'root_id IN')).toContain('SEARCH i USING INTEGER PRIMARY KEY');
+    expect(planFor(() => d.newestResult('g1', { userId: 'u1' }), "r.outcome <> 'reply'")).toContain('instructions_finished_player');
+    const byMessage = planFor(() => d.rowByMessage('g1', '111'), 'receipt_id = ?');
+    expect(byMessage).toContain('instructions_message');
+    expect(byMessage).toContain('request_receipts');
+    expect(byMessage).toContain('SEARCH instructions USING INTEGER PRIMARY KEY');
     const rqPlan = planFor(() => d.requestQuests('g1', 1, 1), "type = 'quest'");
     expect(rqPlan).toMatch(/events_guild_type_time|events_visible_guild_id/);
 
@@ -1194,10 +1339,10 @@ describe('the item ledger and the finished quests', () => {
     expect(d.resumeTarget('g2', ids.blocked!)).toBeNull();
     // "Continue" with no reply means the last result of the player, and an answer to a question is no result.
     step('reply');
-    expect(d.resumeCandidates('g1', { userId: 'u1' }).map(r => r.id)).toEqual([ids.stopped!]);
-    step('done');
-    expect(d.resumeCandidates('g1', { userId: 'u1' })).toEqual([]);
-    expect(d.resumeCandidates('g1', { userId: 'u2' })).toEqual([]);
+    expect(d.newestResult('g1', { userId: 'u1' })?.id).toBe(ids.stopped!);
+    const last = step('done');
+    expect(d.newestResult('g1', { userId: 'u1' })?.id).toBe(last);
+    expect(d.newestResult('g1', { userId: 'u2' })).toBeNull();
     d.markResumed(ids.blocked!, ids.done!);
     expect(d.resumeTarget('g1', ids.blocked!)).toBeNull();
     now += 86_400_001;

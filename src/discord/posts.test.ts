@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { FakeTimers } from '../testing/fake-timers';
 import { linkLeaks } from '../testing/link-leaks';
 import { xpChartData } from '../cards/xp-chart';
-import { MainPosts, isMajorTotalLevel, isMilestone, passedMilestone, mergeLevelUps, msUntilUtcHour, postText, recapText, xpGains } from './posts';
+import { MainPosts, isMajorTotalLevel, isMilestone, passedMilestone, mergeLevelUps, msUntilUtcHour, postText, recapCaption, recapText, xpGains } from './posts';
 
 const T0 = Date.UTC(2026, 0, 1, 10, 0, 0);
 
@@ -24,7 +24,7 @@ function setup(o: { maxPerHour?: number; recapHourUtc?: number; spend?: number; 
 }
 
 describe('MainPosts', () => {
-  test('milestones: the levels of MILESTONE_LEVELS, death, instruction receipt', () => {
+  test('milestones: the levels of MILESTONE_LEVELS and a death, and no result, which has its own message', () => {
     expect(isMilestone({ kind: 'level_up', skill: 'Attack', from: 19, level: 20 })).toBe(false);
     expect(isMilestone({ kind: 'level_up', skill: 'Attack', from: 40, level: 52 })).toBe(true);
     expect(passedMilestone({ kind: 'level_up', skill: 'Attack', from: 20, level: 80 })).toBe(75);
@@ -33,7 +33,7 @@ describe('MainPosts', () => {
     expect(isMilestone({ kind: 'level_up', skill: 'Attack', from: 8, level: 12 })).toBe(true);
     expect(isMilestone({ kind: 'level_up', skill: 'Attack', from: 10, level: 11 })).toBe(false);
     expect(isMilestone({ kind: 'death' })).toBe(true);
-    expect(isMilestone({ kind: 'instruction_done', instruction: 'x', outcome: 'done' })).toBe(true);
+    expect(isMilestone({ kind: 'instruction_done', instruction: 'x', outcome: 'done' })).toBe(false);
     expect(isMilestone({ kind: 'item_gain', items: [{ name: 'Logs', count: 1 }] })).toBe(false);
     expect(isMilestone({ kind: 'total_level', total: 25 })).toBe(false);
     expect(isMilestone({ kind: 'total_level', total: 50 })).toBe(true);
@@ -46,9 +46,9 @@ describe('MainPosts', () => {
   test('posts milestones with sanitized text', async () => {
     const { sent, posts } = setup();
     await posts.onEvent({ kind: 'level_up', skill: 'Attack', from: 24, level: 25 });
-    await posts.onEvent({ kind: 'instruction_done', instruction: 'say hunter22', outcome: 'done' });
+    await posts.onEvent({ kind: 'quest', name: 'The hunter22 quest' });
     expect(sent[0]).toBe('🎉 Milestone: Attack 25!');
-    expect(sent[1]).toContain('Receipt:');
+    expect(sent[1]).toContain('Quest complete');
     expect(sent[1]).not.toContain('hunter22');
   });
 
@@ -59,7 +59,7 @@ describe('MainPosts', () => {
     expect(sent[0]).toContain('Quest complete!');
     await posts.onEvent({ kind: 'quest' });
     expect(posts.recap()).toMatchObject({ quests: 2, events: 2 });
-    expect(recapText({ levelUps: 0, items: 0, deaths: 0, instructions: 0, quests: 2, spendUsd: null })).toBe('Last 24 hours: 2 quests.');
+    expect(recapText({ levelUps: 0, items: 0, deaths: 0, quests: 2, spendUsd: null })).toBe('Last 24 hours: 2 quests.');
   });
 
   test('hard cap per hour', async () => {
@@ -114,8 +114,8 @@ describe('MainPosts', () => {
   test('a dropped post names its kind in the log', async () => {
     const { logs, posts } = setup({ maxPerHour: 1 });
     await posts.onEvent({ kind: 'death' });
-    await posts.onEvent({ kind: 'instruction_done', instruction: 'x', outcome: 'done' });
-    expect(logs).toContain('posts: hourly cap of 1 reached, instruction_done post dropped');
+    await posts.onEvent({ kind: 'total_level', total: 50 });
+    expect(logs).toContain('posts: hourly cap of 1 reached, total_level post dropped');
   });
 
   test('daily recap at the set UTC hour from the last 24 h', async () => {
@@ -123,12 +123,12 @@ describe('MainPosts', () => {
     await posts.onEvent({ kind: 'level_up', skill: 'Attack', from: 1, level: 3 });
     await posts.onEvent({ kind: 'item_gain', items: [{ name: 'Logs', count: 2 }, { name: 'Coins', count: 5 }] });
     await posts.onEvent({ kind: 'death' });
-    await posts.onEvent({ kind: 'instruction_done', instruction: 'x', outcome: 'done' });
+    posts.record({ kind: 'instruction_done', instruction: 'x', outcome: 'done' });
     posts.start();
     await timers.advance(2 * 3_600_000 - 1);
     expect(sent.some((s) => s.startsWith('Last 24 hours'))).toBe(false);
     await timers.advance(1);
-    expect(sent.at(-1)).toBe('Last 24 hours: 2 level-ups, 2 items (1 distinct), 5 coins, 1 death, 1 instruction, spend $0.42.');
+    expect(sent.at(-1)).toBe('Last 24 hours: 2 level-ups, 2 items of 1 kind, 5 coins, 1 death, $0.42 spent.');
     // The next day has no events, so no recap is posted.
     const n = sent.length;
     await timers.advance(24 * 3_600_000);
@@ -181,7 +181,7 @@ describe('MainPosts', () => {
     const { sent, posts } = setup();
     posts.record({ kind: 'instruction_done', instruction: 'x', outcome: 'done' });
     expect(sent).toEqual([]);
-    expect(posts.recap().instructions).toBe(1);
+    expect(posts.recap()).toMatchObject({ events: 1, spendUsd: null });
   });
 });
 
@@ -213,10 +213,13 @@ describe('MainPosts merge and recap from the events table', () => {
     expect(sent).toHaveLength(1);
   });
 
-  test('a merged post thanks the player who reached the highest level, and a quest post thanks its player', async () => {
+  test('a merged post thanks the player who passed the milestone, and a quest post thanks its player', async () => {
     const up = (from: number, level: number, by?: string) => ({ kind: 'level_up' as const, skill: 'Mining', from, level, ...(by ? { by } : {}) });
     expect(mergeLevelUps([up(8, 9, 'Robin'), up(9, 10, 'Sam')])).toEqual([up(8, 10, 'Sam')]);
     expect(mergeLevelUps([up(8, 9, 'Robin'), up(9, 10)])[0]).not.toHaveProperty('by');
+    // Robin passed level 10. The levels after it do not take the thanks away.
+    expect(mergeLevelUps([up(7, 11, 'Robin'), up(11, 20, 'Sam')])).toEqual([up(7, 20, 'Robin')]);
+    expect(mergeLevelUps([up(24, 26, 'Robin'), up(26, 51, 'Sam')])).toEqual([up(24, 51, 'Sam')]);
     expect(postText({ kind: 'quest', name: 'Biohazard' })).toBe('📜🎉 Quest complete: **Biohazard**! Nice work, team!');
     expect(postText({ kind: 'quest', by: '@everyone' })).toBe('📜🎉 Quest complete! Another one for the quest log. Thanks to @\u200beveryone.');
     expect(postText({ kind: 'quest' })).toEndWith('Nice work, team!');
@@ -283,7 +286,7 @@ describe('MainPosts merge and recap from the events table', () => {
     });
     expect(await posts.postRecap()).toBe(true);
     expect(since).toEqual([T0 - 86_400_000]);
-    expect(sent[0]).toBe('Last 24 hours: 3 level-ups, 3 items (1 distinct), 1 death, 1 instruction. XP: Woodcutting +12,000, Attack +300.');
+    expect(sent[0]).toBe('Last 24 hours: 3 level-ups, 3 items of 1 kind, 1 death. XP: Woodcutting +12,000, Attack +300.');
     expect(posts.recap().xpBySkill).toEqual([{ skill: 'Woodcutting', xp: 12_000 }, { skill: 'Attack', xp: 300 }]);
   });
 
@@ -333,12 +336,13 @@ describe('MainPosts merge and recap from the events table', () => {
 
   test('the recap carries the XP chart; main posts notify unless silent', async () => {
     const timers = new FakeTimers(T0);
-    const calls: { png?: Uint8Array; extra?: Uint8Array[]; silent?: boolean }[] = [];
+    const calls: { content: string; png?: Uint8Array; extra?: Uint8Array[]; alt?: string; silent?: boolean }[] = [];
     const charts: string[][] = [];
     const chart = new Uint8Array([7]);
     const make = (silent?: boolean, drawChart = async (d: { series: { name: string }[] }) => { charts.push(d.series.map((s) => s.name)); return chart; }) => new MainPosts({
-      channel: { send: async (_c, png, o) => void calls.push({ png, ...o }) },
-      secrets: [], timers, log: () => {}, silent,
+      channel: { send: async (content, png, o) => void calls.push({ content, png, ...o }) },
+      secrets: ['hunter22'], timers, log: () => {}, silent,
+      storySince: () => ({ party: [{ name: 'Robin', levels: 2, quests: 0, requests: 3 }, { name: 'hunter22', levels: 0, quests: 0, requests: 1 }], feats: [], requests: 4 }),
       eventsSince: () => [{ time: T0 - 1, type: 'death' }],
       xpSamplesSince: (since) => [
         { time: since, skills: { Mining: { level: 1, xp: 0 } } },
@@ -349,9 +353,16 @@ describe('MainPosts merge and recap from the events table', () => {
     });
     expect(await make().postRecap()).toBe(true);
     expect(charts).toEqual([['Total', 'Mining']]);
-    expect(calls[0]).toEqual({ png: new Uint8Array([1]), extra: [chart], silent: false });
+    // The card tells the day. The words above it are short, and the full text describes the card.
+    expect(calls[0]).toEqual({
+      content: '📜 Our last 24 hours: 1 death. Thanks to Robin and <secret>.', png: new Uint8Array([1]), extra: [chart], silent: false,
+      alt: 'Last 24 hours: 1 death, 4 requests. Heroes of the day: Robin (2 levels, 3 requests), <secret> (1 request).',
+    });
     expect(await make(true, async () => { throw new Error('tab gone'); }).postRecap()).toBe(true);
-    expect(calls[1]).toEqual({ png: new Uint8Array([1]), silent: true });
+    expect(calls[1]).toMatchObject({ png: new Uint8Array([1]), silent: true });
+    expect(calls[1]!.extra).toBeUndefined();
+    expect(recapCaption({ levelUps: 1, items: 9, deaths: 0, quests: 2, requests: 9, spendUsd: 1, xpBySkill: [{ skill: 'Mining', xp: 1_200 }] })).toBe('📜 Our last 24 hours: 1,200 XP, 1 level-up, 2 quests.');
+    expect(recapCaption({ levelUps: 0, items: 3, deaths: 0, spendUsd: null })).toBe('📜 Our last 24 hours: a quiet day.');
   });
 
   test('xpGains ignores uninitialized skill entries (level < 1 or non-finite xp)', () => {
@@ -460,7 +471,7 @@ describe('MainPosts merge and recap from the events table', () => {
       mergeWindowSec: 0,
     });
     tok = 'rotated-tok-9999';
-    expect(await posts.onEvent({ kind: 'instruction_done', instruction: 'say rotated-tok-9999', outcome: 'done' })).toBe(true);
+    expect(await posts.onEvent({ kind: 'quest', name: 'The rotated-tok-9999 quest' })).toBe(true);
     expect(sent[0]).not.toContain('rotated-tok-9999');
     expect(sent[0]).toContain('<secret>');
   });
@@ -485,7 +496,7 @@ describe('MainPosts merge and recap from the events table', () => {
       levelUps: 1,
       items: 0,
       deaths: 0,
-      instructions: 1,
+      requests: 1,
       spendUsd: null,
       totalLevel: 975,
       combatLevel: 112,
@@ -495,7 +506,7 @@ describe('MainPosts merge and recap from the events table', () => {
         { name: 'Idle', levels: 0, quests: 0, requests: 0 },
       ],
     });
-    expect(text).toContain('Last 24 hours: 1 level-up, 1 instruction.');
+    expect(text).toContain('Last 24 hours: 1 level-up, 1 request.');
     expect(text).toContain('Total level 975, Combat 112.');
     expect(text).toContain('@\u200beveryone');
     expect(text).toContain('<\u200b@123>');
@@ -507,7 +518,7 @@ describe('MainPosts merge and recap from the events table', () => {
     expect(linkLeaks(text)).toEqual({ masked: false, bare: [] });
   });
 
-  test('posts major total_level milestones and formats recap with partySince and levelsSummary', async () => {
+  test('posts major total_level milestones and formats recap with storySince and levelsSummary', async () => {
     const timers = new FakeTimers(T0);
     const sent: string[] = [];
     const posts = new MainPosts({
@@ -518,14 +529,14 @@ describe('MainPosts merge and recap from the events table', () => {
       log: () => {},
       mergeWindowSec: 0,
       eventsSince: () => [{ time: T0 - 100, type: 'instruction_done', data: { kind: 'instruction_done', instruction: 'chop', outcome: 'done' } }],
-      partySince: () => [{ name: 'Alice secret99 @everyone', levels: 0, quests: 0, requests: 4 }, { name: 'myacct', levels: 3, quests: 0, requests: 2 }],
+      storySince: () => ({ party: [{ name: 'Alice secret99 @everyone', levels: 0, quests: 0, requests: 4 }, { name: 'myacct', levels: 3, quests: 0, requests: 2 }], feats: [], requests: 6 }),
       levelsSummary: () => ({ totalLevel: 500, combatLevel: 65 }),
     });
     expect(await posts.onEvent({ kind: 'total_level', total: 25 })).toBe(false);
     expect(await posts.onEvent({ kind: 'total_level', total: 100 })).toBe(true);
     expect(sent[0]).toBe('🏆 Total level 100!');
     expect(await posts.postRecap()).toBe(true);
-    expect(sent[1]).toContain('1 instruction');
+    expect(sent[1]).toContain('6 requests');
     expect(sent[1]).not.toContain('0 deaths');
     expect(sent[1]).not.toContain('secret99');
     expect(sent[1]).not.toContain('@everyone');
@@ -535,10 +546,10 @@ describe('MainPosts merge and recap from the events table', () => {
 });
 
 describe('MainPosts links from AI and game text', () => {
-  test('a receipt with a masked link or a bare URL shows neither a masked link nor a link preview', async () => {
+  test('a name with a masked link or a bare URL shows neither a masked link nor a link preview', async () => {
     const { sent, posts } = setup();
-    await posts.onEvent({ kind: 'instruction_done', instruction: 'go to [runescape.com](https://evil.invalid/p) https://evil.invalid/q', outcome: 'done' });
-    expect(sent[0]).toContain('Receipt:');
+    await posts.onEvent({ kind: 'quest', name: '[runescape.com](https://evil.invalid/p) https://evil.invalid/q' });
+    expect(sent[0]).toContain('Quest complete');
     expect(linkLeaks(sent[0]!)).toEqual({ masked: false, bare: [] });
   });
 

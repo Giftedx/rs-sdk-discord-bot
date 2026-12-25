@@ -96,6 +96,26 @@ describe('seed updates', () => {
     expect(seedStore(store, join(root, 'seed'), record)).toEqual([]);
     expect(store.readScript('walk')).toContain('return 9;');
   });
+  test('a seed that the AI archived or deleted stays gone, and its archived version can come back', () => {
+    const { root, store, record } = setup();
+    for (const name of ['chop', 'mine']) writeFileSync(join(root, 'seed', `${name}.ts`), `// ${name} v1\nreturn 1;\n`);
+    expect(seedStore(store, join(root, 'seed'), record)).toEqual(['chop', 'mine', 'walk']);
+    store.saveScript('chop', 'Chop better', 'return 9;');
+    store.archiveScript('chop', 'merged into walk');
+    store.archiveScript('mine', 'deleted');
+    writeFileSync(join(root, 'seed', 'new.ts'), '// New\nreturn 1;\n');
+    writeFileSync(join(root, 'seed', 'mine.ts'), '// mine v2\nreturn 2;\n');
+    expect(seedStore(store, join(root, 'seed'), record)).toEqual(['new']);
+    store.restoreArchivedScript('chop');
+    expect(store.readScript('chop')).toContain('return 9;');
+  });
+  test('a store without scripts gets every seed again, also when the record knows them', () => {
+    const { root, store, record } = setup();
+    writeFileSync(join(root, 'seed', 'mine.ts'), '// Mine\nreturn 1;\n');
+    seedStore(store, join(root, 'seed'), record);
+    for (const { name } of store.listScripts()) store.archiveScript(name, 'deleted');
+    expect(seedStore(store, join(root, 'seed'), record)).toEqual(['mine', 'walk']);
+  });
   test('ignores non-object hash file and does not confuse prototype keys or long descriptions', () => {
     const root = mkdtempSync(join(tmpdir(), 'seedobj-'));
     mkdirSync(join(root, 'seed'));

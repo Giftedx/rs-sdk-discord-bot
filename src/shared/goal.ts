@@ -79,7 +79,7 @@ const SKILL_ALIASES: Record<string, string> = {
 /** The canonical skill name, or null when the name is not a skill of the game. */
 export function skillName(raw: string): string | null {
   const k = raw.trim().toLowerCase();
-  if (SKILL_ALIASES[k]) return SKILL_ALIASES[k]!;
+  if (Object.hasOwn(SKILL_ALIASES, k)) return SKILL_ALIASES[k]!;
   return SKILL_NAMES.find(s => s.toLowerCase() === k) ?? null;
 }
 

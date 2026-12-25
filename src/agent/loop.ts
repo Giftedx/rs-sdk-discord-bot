@@ -9,9 +9,9 @@ import {
   MAX_RETRY_AFTER_MS, MAX_TRANSIENT_RETRIES, MAX_TURN_TIMEOUT_RETRIES, MONTH_CAP_SUMMARY, parseRetryAfterMs,
   sanitizeApiErrorSummary, TRANSIENT_BASE_MS, turnTimeoutOf,
 } from './api-errors';
-import { compactMessagesForOverflow, pruneOldImages, pruneOldToolResults, stripThinkingBlocks } from './compaction';
+import { compactMessagesForOverflow, pruneOldImages, stripThinkingBlocks, textPruner } from './compaction';
 import { firstMessage, knowledgeBlock, systemPrompt, wakeContextBlock } from './prompt';
-import { usageAttempts } from './spend';
+import { roughInputTokens, usageAttempts } from './spend';
 import { directShopping, orderTool, resolveOrder, reviewData, reviewPrompt, reviewTools } from './shop-order';
 import type { ShopStep } from './shops';
 import { requestedSteps, runSteps, stepsDescription } from './steps';
@@ -24,6 +24,11 @@ import type {
 } from './types';
 
 export type { AgentDeps, AgentJobResult, AgentTimerInfo, InstructionResult, RunOptions, WakeKind };
+
+/** The summary of a request that the model refused. A new try gets the same answer. */
+export const REFUSED_SUMMARY = 'I cannot carry out this request as asked.';
+/** The summary of a request that ran into the time limit, here or in the backstop of the caller. */
+export const TIME_LIMIT_SUMMARY = 'This request used its time limit, so I stopped.';
 
 function budgetWarningText(
   deps: Pick<AgentDeps, 'maxTurns' | 'maxInstructionUsd'>,
@@ -73,10 +78,12 @@ export async function runInstruction(
   // Review wakes get only the explicit safe allowlist; other wakes drop review-only tools; escalated runs drop escalate.
   const playerRequest = wake === 'instruction' || wake === 'continue';
   const route = playerRequest && deps.playerPos ? requestedWalk(request) : null;
-  const steps = wake === 'instruction' && !route && deps.interactionState && deps.playerPos ? requestedSteps(request, deps.interactionState()?.bank?.isOpen === true) : null;
+  // A fixed plan does the whole request, so it would do a part that is done a second time.
+  const planned = wake === 'instruction' && !options.restarted;
+  const steps = planned && !route && deps.interactionState && deps.playerPos ? requestedSteps(request, deps.interactionState()?.bank?.isOpen === true) : null;
   const itinerary = route && route.steps.length > 1;
   const walkOnly = itinerary || (playerRequest && requiresWalkMode(request));
-  const canOrder = wake === 'instruction' && !route && !steps && !walkOnly &&
+  const canOrder = planned && !route && !steps && !walkOnly &&
     deps.interactionState && deps.playerPos && deps.worldData?.shopCatalog;
   const shopping = canOrder && directShopping(request);
   let order: ShopStep[] | null = null;
@@ -85,6 +92,7 @@ export async function runInstruction(
     : steps ? `Available run_steps plan: ${stepsDescription(steps)}` : '';
   const context = [wakeContextBlock(deps, wake), facts, planHint].filter(Boolean).join('\n\n');
   const messages: MessageParam[] = [{ role: 'user', content: firstMessage(instruction, user, wake, context, options.recentChat) }];
+  const pruneText = textPruner(messages);
   const systemCacheControl: Anthropic.Beta.BetaTextBlockParam['cache_control'] =
     wake === 'review' ? { type: 'ephemeral' } : { type: 'ephemeral', ttl: '1h' };
   const systemBlocks: Anthropic.Beta.BetaTextBlockParam[] = [
@@ -139,7 +147,7 @@ export async function runInstruction(
   // (the backstop of the time limit) or 'shutdown' (the bot restarts).
   const stopped = (): InstructionResult => {
     const why = signal.reason;
-    if (why === 'time_cap') return done('I ran out of time (time limit reached), so I stopped here.', 'time_cap');
+    if (why === 'time_cap') return done(TIME_LIMIT_SUMMARY, 'time_cap');
     if (why === 'shutdown') return done('The bot is restarting. This request waits in the queue.', 'aborted');
     return done('Stopped by a user.', 'aborted');
   };
@@ -152,7 +160,7 @@ export async function runInstruction(
   const checkLimits = (): InstructionResult | null => {
     if (deps.spend.overCap()) return done(MONTH_CAP_SUMMARY, 'month_cap');
     if (usd >= deps.maxInstructionUsd) return done('I hit the budget limit for this request and stopped here.', 'spend_cap');
-    if (leftMs() <= 0) return done('I ran out of time (time limit reached), so I stopped here.', 'time_cap');
+    if (leftMs() <= 0) return done(TIME_LIMIT_SUMMARY, 'time_cap');
     return null;
   };
 
@@ -171,7 +179,7 @@ export async function runInstruction(
     if (signal.aborted) return stopped();
     const limitHit = checkLimits();
     if (limitHit) return limitHit;
-    if (turns >= deps.maxTurns) return done('I ran out of steps before finishing. Please try again with a smaller step!', 'turn_cap');
+    if (turns >= deps.maxTurns) return done('I ran out of moves before I finished. Ask me for a smaller part of it.', 'turn_cap');
     turns++;
     // The final turn keeps the same `tools` (an edit of the tool set invalidates every earlier thinking block);
     // the budget warning tells the model, and the tool loop below runs only FINAL_TURN_TOOLS.
@@ -180,23 +188,24 @@ export async function runInstruction(
     let response!: ModelMessage;
     let callErr: unknown = null;
     let turnTimeouts = 0;
+    // Reuse normal turn, retry, time and spend accounting. This check gets
+    // only the original instruction and the resolved order, never agent notes.
+    const params: ModelParams = order ? {
+      model, max_tokens: 4096, system: reviewPrompt, tools: reviewTools,
+      messages: [{ role: 'user', content: reviewData(request, order) }],
+      output_config: { effort: deps.effort },
+    } : {
+      model,
+      max_tokens: 16_000,
+      system: systemBlocks,
+      tools,
+      messages,
+      output_config: { effort: deps.effort },
+      cache_control: { type: 'ephemeral' },
+    } as ModelParams;
     for (let attempt = 0; attempt <= MAX_TRANSIENT_RETRIES; attempt++) {
       try {
-        // Reuse normal turn, retry, time and spend accounting. This check gets
-        // only the original instruction and the resolved order, never agent notes.
-        response = await deps.callModel(order ? {
-          model, max_tokens: 4096, system: reviewPrompt, tools: reviewTools,
-          messages: [{ role: 'user', content: reviewData(request, order) }],
-          output_config: { effort: deps.effort },
-        } : {
-          model,
-          max_tokens: 16_000,
-          system: systemBlocks,
-          tools,
-          messages,
-          output_config: { effort: deps.effort },
-          cache_control: { type: 'ephemeral' },
-        } as ModelParams, signal);
+        response = await deps.callModel(params, signal);
         callErr = null;
         break;
       } catch (err) {
@@ -204,7 +213,11 @@ export async function runInstruction(
         // The instruction is live, so an aborted request hit the per-turn time limit of callModel.
         const turnTimeout = turnTimeoutOf(err);
         callErr = turnTimeout ?? err;
-        if (turnTimeout) turnTimeouts++;
+        if (turnTimeout) {
+          turnTimeouts++;
+          // The provider can bill the work of an aborted call. No usage comes back, so the spend record cannot show it.
+          logErr(`[agent] a model call timed out (${model}, about ${roughInputTokens(params).toLocaleString('en-US')} input tokens). The spend record has no row for it.`);
+        }
         const retryable = turnTimeout ? turnTimeouts <= MAX_TURN_TIMEOUT_RETRIES : isTransientApiError(err);
         if (attempt < MAX_TRANSIENT_RETRIES && retryable) {
           const expDelay = TRANSIENT_BASE_MS * 2 ** attempt * (0.5 + Math.random());
@@ -215,12 +228,12 @@ export async function runInstruction(
             await sleep(delay, signal);
             if (signal.aborted) return stopped();
             if (deps.spend.overCap()) return done(MONTH_CAP_SUMMARY, 'month_cap');
-            if (leftMs() <= 0) return done('I ran out of time (time limit reached), so I stopped here.', 'time_cap');
+            if (leftMs() <= 0) return done(TIME_LIMIT_SUMMARY, 'time_cap');
             continue;
           }
           if (leftMs() - 50 <= 0) {
             if (deps.spend.overCap()) return done(MONTH_CAP_SUMMARY, 'month_cap');
-            return done('I ran out of time (time limit reached), so I stopped here.', 'time_cap');
+            return done(TIME_LIMIT_SUMMARY, 'time_cap');
           }
         }
         break;
@@ -244,7 +257,7 @@ export async function runInstruction(
       return done('I ran into trouble saving my cost notes and had to stop.', 'error');
     }
 
-    if (response.stop_reason === 'refusal') return done('I cannot carry out this request as asked.', 'refusal');
+    if (response.stop_reason === 'refusal') return done(REFUSED_SUMMARY, 'refusal');
     if (response.stop_reason === 'model_context_window_exceeded') {
       if (!order && !contextCompactedOnce && compactMessagesForOverflow(messages)) {
         contextCompactedOnce = true;
@@ -274,7 +287,7 @@ export async function runInstruction(
       .filter((b): b is Anthropic.Beta.BetaToolUseBlock => b.type === 'tool_use');
     if (order) {
       if (uses.length !== 1 || uses[0]?.name !== 'approve_order' || response.stop_reason !== 'tool_use') {
-        return unproven('The proposed shop order did not match the full instruction. No purchase was made.');
+        return unproven('The proposed shop order did not match the full request. No purchase was made.');
       }
       return executeSteps(order);
     }
@@ -437,7 +450,7 @@ export async function runInstruction(
     // removes every thinking block, so the next request replays no thinking block whose history changed.
     messages.push({ role: 'user', content: results });
     pruneOldImages(messages);
-    pruneOldToolResults(messages);
+    pruneText();
     if (finished !== null) {
       if (repeatedFailure && finishStatus !== 'done' && finishStatus !== 'more') {
         finished = 'That approach failed twice. I stopped to avoid another repeat. ' + finished;

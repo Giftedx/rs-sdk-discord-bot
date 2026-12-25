@@ -55,10 +55,6 @@ export interface AdventureLogOptions {
   maxQueue?: number;
   /** Default true: the log does not notify the members. */
   silent?: boolean;
-  /** A batch is appended to the last message when it is younger than this. 0 turns the append off. */
-  appendWithinMs?: number;
-  // Item gains collect this long before they become one line. Default 60 s.
-  itemWindowMs?: number;
   /** Optional callback invoked once the thread is found or created. */
   onThreadResolved?: (info: { id: string; url: string | null }) => void;
 }
@@ -73,48 +69,34 @@ function list(items: { name: string; count: number }[]): string {
   return items.map((i) => `${i.count} x ${i.name}`).join(', ');
 }
 
-const STOP_REASON_META: Record<string, { emoji: string; verb: string; label: string }> = {
-  finished: { emoji: '✅', verb: 'finished', label: 'done' },
-  no_tools: { emoji: '💬', verb: 'answered', label: 'reply' },
-  unsuccessful: { emoji: '📝', verb: 'tried', label: 'unsuccessful' },
-  unverified: { emoji: '❔', verb: 'could not verify', label: 'unverified' },
-  done: { emoji: '✅', verb: 'finished', label: 'done' },
-  continuing: { emoji: '⏳', verb: 'made progress on', label: 'next step queued' },
-  blocked: { emoji: '❓', verb: 'paused', label: 'needs your input' },
-  incomplete: { emoji: '📝', verb: 'stopped', label: 'unfinished' },
-  turn_cap: { emoji: '📝', verb: 'wrapped up', label: 'hit turn limit' },
-  spend_cap: { emoji: '📝', verb: 'wrapped up', label: 'hit budget limit' },
-  time_cap: { emoji: '📝', verb: 'wrapped up', label: 'hit time limit' },
-  month_cap: { emoji: '📝', verb: 'wrapped up', label: 'hit monthly budget limit' },
-  aborted: { emoji: '📝', verb: 'wrapped up', label: 'stopped' },
-  refusal: { emoji: '📝', verb: 'wrapped up', label: 'declined' },
-  error: { emoji: '📝', verb: 'wrapped up', label: 'failed' },
+// What the log says when a request ends, by stop reason or by the status of a finished run.
+// {r} is the quoted request with the name of its player.
+const ENDINGS: Record<string, string> = {
+  finished: '✅ I finished {r}.',
+  done: '✅ I finished {r}.',
+  no_tools: '💬 I answered {r}.',
+  continuing: '⏳ I made progress on {r}. The next step is queued.',
+  blocked: '❓ I paused {r} and need your input.',
+  unverified: '❔ I could not verify {r}.',
+  unsuccessful: '📝 I tried {r}, without success.',
+  incomplete: '📝 I did not finish {r}.',
+  turn_cap: '📝 I ran out of moves on {r}.',
+  spend_cap: '📝 I stopped {r} at its budget limit.',
+  time_cap: '📝 I stopped {r} at the time limit.',
+  month_cap: '📝 I stopped {r} at the monthly budget limit.',
+  aborted: '📝 I stopped {r}.',
+  refusal: '📝 I declined {r}.',
+  error: '📝 I could not finish {r}.',
 };
 
-function formatOutcome(outcome: string): { emoji: string; verb: string; text: string } {
+/** The outcome is "reason" or "reason: summary". The request comes first, so a cut takes only the summary. */
+function endingLine(instruction: string, outcome: string, who: string | undefined): string {
   const colon = outcome.indexOf(':');
-  const rawReason = (colon >= 0 ? outcome.slice(0, colon) : outcome).trim().toLowerCase();
-  const detail = colon >= 0 ? outcome.slice(colon + 1).trim() : '';
-  const meta = STOP_REASON_META[rawReason];
-  if (meta) {
-    return {
-      emoji: meta.emoji,
-      verb: meta.verb,
-      text: detail ? `${meta.label}: ${detail}` : meta.label,
-    };
-  }
-  const cleanReason = rawReason.replace(/_/g, ' ');
-  return {
-    emoji: '✅',
-    verb: 'finished',
-    text: detail ? `${cleanReason}: ${detail}` : (cleanReason || 'done'),
-  };
-}
-
-/** Prefixes a free-form adventure note with 📝 if it does not already carry one. */
-export function noteLine(text: string): string {
-  const trimmed = text.trim();
-  return trimmed.startsWith('📝') ? trimmed : `📝 ${trimmed}`;
+  const reason = (colon >= 0 ? outcome.slice(0, colon) : outcome).trim().toLowerCase();
+  const summary = colon >= 0 ? outcome.slice(colon + 1).trim() : '';
+  const request = `"${instruction}"${who ? ` for ${who}` : ''}`;
+  const ending = Object.hasOwn(ENDINGS, reason) ? ENDINGS[reason]! : `📝 I ended {r}${reason ? ` (${reason.replace(/_/g, ' ')})` : ''}.`;
+  return ending.replace('{r}', () => request) + (summary ? ` ${summary}` : '');
 }
 
 /**
@@ -139,8 +121,7 @@ export function logLine(e: GameEvent, requester?: string): string {
     case 'instruction_done': {
       const whoRaw = requester?.toWellFormed().replace(/\s+/g, ' ').trim();
       const who = whoRaw ? sliceCodePoints(whoRaw, NAME_MAX) : undefined;
-      const out = formatOutcome(e.outcome);
-      return `${out.emoji} I ${out.verb} a request${who ? ` for ${who}` : ''} (${out.text}): ${e.instruction}`;
+      return endingLine(e.instruction, e.outcome, who);
     }
   }
 }
@@ -158,19 +139,17 @@ export class AdventureLog {
   private warned = false;
   private readonly batchMs: number;
   private readonly maxQueue: number;
-  private readonly appendMs: number;
 
   constructor(private readonly o: AdventureLogOptions) {
     this.batchMs = o.batchMs ?? LOG_BATCH_MS;
     this.maxQueue = o.maxQueue ?? LOG_MAX_QUEUE;
-    this.appendMs = o.appendWithinMs ?? LOG_APPEND_MS;
   }
 
   get queued(): number {
     return this.queue.length;
   }
 
-  // Item gains of a gather loop come one item at a time. They collect here for itemWindowMs
+  // Item gains of a gather loop come one item at a time. They collect here for LOG_ITEM_WINDOW_MS
   // and go out as one line, such as "I got 14 x Logs, 3 x Feathers.".
   private items = new Map<string, number>();
   private itemTimer: Handle | null = null;
@@ -179,7 +158,7 @@ export class AdventureLog {
     if (this.stopped) return;
     for (const i of items) if (i.count > 0) this.items.set(i.name, (this.items.get(i.name) ?? 0) + i.count);
     if (this.items.size === 0 || this.itemTimer !== null) return;
-    this.itemTimer = this.o.timers.setTimeout(() => { this.itemTimer = null; this.flushItems(); }, this.o.itemWindowMs ?? LOG_ITEM_WINDOW_MS);
+    this.itemTimer = this.o.timers.setTimeout(() => { this.itemTimer = null; this.flushItems(); }, LOG_ITEM_WINDOW_MS);
   }
 
   private flushItems(): void {
@@ -270,7 +249,7 @@ export class AdventureLog {
       const head = reportedDrops > 0 ? [`(${reportedDrops} older lines were dropped)`] : [];
       const headSize = head.reduce((n, l) => n + l.length, 0);
       const last = this.last;
-      const append = last !== null && this.appendMs > 0 && now - last.at < this.appendMs
+      const append = last !== null && LOG_APPEND_MS > 0 && now - last.at < LOG_APPEND_MS
         && last.content.length + 1 + headSize + (head.length > 0 ? 1 : 0) + this.queue[0]!.length <= LOG_APPEND_MAX;
       const limit = append ? LOG_APPEND_MAX - last!.content.length - 1 : DISCORD_MAX;
       const batch: string[] = [];

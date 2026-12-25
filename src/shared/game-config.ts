@@ -105,7 +105,10 @@ export function parseGuildsFile(
     }
     const dataSubdir = typeof e.dataSubdir === 'string' ? e.dataSubdir : name;
     if (!GUILD_NAME.test(dataSubdir)) throw new ConfigError(`${at}: dataSubdir must match ${GUILD_NAME.source}`);
-    if (dataSubdir === 'revision-changed') throw new ConfigError(`${at}: dataSubdir cannot be "revision-changed"`);
+    // The backup leaves every jobs directory out, and DATA_DIR/revision-changed is the flag of the revision check.
+    if (dataSubdir === 'jobs' || dataSubdir === 'revision-changed') {
+      throw new ConfigError(`${at}: dataSubdir (by default the name) cannot be "${dataSubdir}"`);
+    }
     if (e.boxUser !== undefined && typeof e.boxUser !== 'string') throw new ConfigError(`${at}: boxUser must be a string`);
     const boxUser = typeof e.boxUser === 'string' && e.boxUser !== '' ? parseBoxUser(e.boxUser, `${at}: boxUser`) : defaultBoxUser;
     let monthlyCapUsd: number | undefined;
