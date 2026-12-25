@@ -143,6 +143,14 @@ describe('Gallery', () => {
     expect(host.sent[0]!.content).toContain('<secret>');
   });
 
+  test('a picture that the post shows already does not come twice', async () => {
+    const t = setup();
+    const older = new Uint8Array([9]);
+    await t.g.onEvent(LV, undefined, [older, new Uint8Array(PNG)]);
+    await t.g.onEvent(LV, undefined, [new Uint8Array(PNG)]);
+    expect(t.host.sent.map(s => [s.opts?.png, s.opts?.extra])).toEqual([[PNG, [older]], [PNG, undefined]]);
+  });
+
   test('D-04 + D-08 + D-09: supports frameOverride, extraFrames multi-attach, and onThreadResolved', async () => {
     const sent: { content: string; opts?: ThreadSendOptions }[] = [];
     const resolved: { id: string; url: string | null }[] = [];

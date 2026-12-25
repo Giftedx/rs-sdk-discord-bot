@@ -87,8 +87,10 @@ export class Gallery {
       const names = this.o.names ?? [];
       const embedNames = this.o.embedNames ?? names.length > 0;
       const text = sanitizeDiscordText(logLine(e), this.o.secrets, names, 'my character', undefined, embedNames, true);
-      const extra = (extraFrames ?? []).filter((f) => f && f.byteLength > 0);
-      await thread.send(text, { png, ...(extra.length > 0 ? { extra } : {}), silent: this.o.silent ?? true });
+      // The strip often ends with the frame that the post shows already.
+      const pictures = [png];
+      for (const f of extraFrames ?? []) if (f && f.byteLength > 0 && !pictures.some((p) => Buffer.compare(p, f) === 0)) pictures.push(f);
+      await thread.send(text, { png, ...(pictures.length > 1 ? { extra: pictures.slice(1) } : {}), silent: this.o.silent ?? true });
       return true;
     } catch (err) {
       const i = this.sent.indexOf(slot);
