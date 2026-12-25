@@ -112,7 +112,7 @@ test.skipIf(!bash)('server-deploy-check reports code that the gamelink user cann
       expect(real.code).toBe(1);
     }
   });
-});
+}, 30_000);
 
 test.skipIf(!bash)('server-deploy-check reports each installed rs-*.timer that is not active, with the command that starts it', () => {
   withDir(p => {

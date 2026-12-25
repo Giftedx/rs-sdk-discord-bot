@@ -788,6 +788,22 @@ describe('running-the-bot.md and the bot', () => {
     const rule = lineWith(section(design, '## 6. The agent loop'), 'No timer, trigger or review wake');
     expect(rule).toContain('No timer, trigger or review wake is queued while the guild is paused, after the daily allowance is used, or at the monthly cap.');
   });
+
+  test('the login bullet gives the times after which the bot asks for the login again and ends the work', () => {
+    const code = read('src/bot/idle-logout.ts');
+    const seconds = Number(code.match(/LOGIN_WAIT_MS = ([\d_]+);/)![1]!.replaceAll('_', '')) / 1_000;
+    const minutes = Number(code.match(/OUT_WAIT_MS = (\d+) \* 60_000;/)![1]);
+    const bullet = lineWith(running, '- **Login before work.**');
+    expect(bullet).toContain(`asks for the login again after ${seconds} seconds`);
+    expect(bullet).toContain(`After ${minutes} minutes out of the game`);
+  });
+
+  test('a result shows its turns and its cost only with DISCORD_SHOW_SPEND=1, on the receipt card and in the guide', () => {
+    expect(read('src/bot/guild.ts')).toContain('ctx.lastReceipt && cfg.showSpend ? { ...ctx.lastReceipt, showCost: true } : ctx.lastReceipt');
+    expect(read('src/cards/renderer.ts')).toContain('if (d.showCost) meta.push(');
+    expect(lineWith(running, '- **Instruction.**')).toContain('shows its turns and its cost only with `DISCORD_SHOW_SPEND=1`');
+    expect(lineWith(running, '| `DISCORD_SHOW_SPEND` |')).toContain('on its receipt card or in its text');
+  });
 });
 
 describe('the troubleshooting table of running-the-bot.md', () => {
