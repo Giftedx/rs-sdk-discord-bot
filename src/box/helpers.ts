@@ -1853,6 +1853,8 @@ const SHORE_WEST: HelperPoint = { x: 3114, z: 3210 };
 const SHORE_EAST: HelperPoint = { x: 3139, z: 3232 };
 const southOfJail = (p: HelperPoint): boolean => p.z <= 3232 && p.z >= 3140 && p.x > 3100 && p.x <= 3150;
 const onDraynorShore = (p: HelperPoint): boolean => p.z < 3238 && p.z >= 3200 && p.x >= 3075 && p.x <= 3100;
+/** Draynor and all that lies west of it, also far south of the jail: Karamja, Yanille. */
+const westOfJail = (p: HelperPoint): boolean => p.x <= 3150 && (p.z >= 3200 || p.x < 3075);
 
 function dedupeWaypoints(points: HelperPoint[]): HelperPoint[] {
   return points.filter((pt, idx) => idx === 0 || pt.x !== points[idx - 1]!.x || pt.z !== points[idx - 1]!.z);
@@ -1878,8 +1880,8 @@ export function safeWaypoints(from: HelperPoint, to: HelperPoint): HelperPoint[]
     return southOfJail(to) ? [SHORE_WEST, to] : dedupeWaypoints([SHORE_WEST, ...safeWaypoints(SHORE_EAST, to)]);
   }
   // Wizards' Tower and the shore <-> Draynor and the west: east of the jail, not past it.
-  if (southOfJail(from) && !southOfJail(to) && to.x <= 3150 && to.z >= 3200) return dedupeWaypoints([SHORE_EAST, NORTH_EAST, ...safeWaypoints(NORTH_EAST, to)]);
-  if (southOfJail(to) && !southOfJail(from) && from.x <= 3150 && from.z >= 3200) return dedupeWaypoints([...safeWaypoints(from, NORTH_EAST), SHORE_EAST, to]);
+  if (southOfJail(from) && !southOfJail(to) && westOfJail(to)) return dedupeWaypoints([SHORE_EAST, NORTH_EAST, ...safeWaypoints(NORTH_EAST, to)]);
+  if (southOfJail(to) && !southOfJail(from) && westOfJail(from)) return dedupeWaypoints([...safeWaypoints(from, NORTH_EAST), SHORE_EAST, to]);
 
   // Lumbridge / East -> Draynor / Port Sarim (stay north of the Dark Wizards and Jail guards)
   if (from.x > 3150 && from.z < 3320 && to.x <= 3150 && to.z < 3280) {
@@ -1938,8 +1940,9 @@ export function safeWaypoints(from: HelperPoint, to: HelperPoint): HelperPoint[]
 
   // The north-south rules below avoid the Varrock south gate. When the northern end is Falador or further west
   // (x < 3060), walk directly, so a Rimmington-Falador or Falador-Lumbridge trip never detours through Varrock.
-  const northEnd = from.z >= to.z ? from : to;
-  if (northEnd.x < 3060) return [to];
+  // Only the way to the south of Lumbridge needs a point: the shortest one passes the jail.
+  const [northEnd, southEnd] = from.z >= to.z ? [from, to] : [to, from];
+  if (northEnd.x < 3060) return southEnd.x > 3150 && southEnd.z < 3250 ? [NORTH_EAST, to] : [to];
   // Edgeville and Barbarian Village are west of this tile: only Varrock needs it.
   const varrockWest = northEnd.x >= 3150 ? [{ x: 3175, z: 3415 }] : [];
 
