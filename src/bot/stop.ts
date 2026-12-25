@@ -140,11 +140,21 @@ export function createStopper(ctx: GuildContext, { endOffers, takeBack, dropConf
 
   const noneWaits = (): string => `You have no request in the queue.${ctx.current ? ' Say stop to end the work that runs now.' : ''}`;
 
+  /** After Continue or an answer, a request goes on in a new row. The one that runs or waits now, else row `id` itself. */
+  function goesOnAs(id: number): number {
+    const request = requestOf(db.getInstruction(id));
+    const takesFurther = (row: InstructionRow): boolean => {
+      for (let from = db.resumedFrom(requestOf(row) ?? 0); from; from = db.resumedFrom(from.rootId)) if (from.rootId === request) return true;
+      return false;
+    };
+    return db.listQueue(guildCfg.name).find(takesFurther)?.id ?? id;
+  }
+
   /** Ends the request of row `id`, whichever of its steps runs or waits, and no other work. Null: it has ended. */
   function endRequest(id: number, who: Who): Ended | null {
-    const row = db.getInstruction(id);
+    const row = db.getInstruction(goesOnAs(id));
     if (!row || row.guild !== guildCfg.name) return null;
-    const cur = running(id);
+    const cur = running(row.id);
     if (cur?.agent) {
       endOffers();
       const what = abortWork(cur, who);
@@ -186,7 +196,14 @@ export function createStopper(ctx: GuildContext, { endOffers, takeBack, dropConf
     if (autopilotOff) return `Okay, I stopped the autopilot.${also}`;
     if (rest) return `Okay, ${rest}`;
     if (unsent) return NOT_STARTED;
-    return target === null ? 'I am not doing anything right now.' : answer(null);
+    if (target !== null) return answer(null);
+    const removed = cancelNewest(who, []);
+    if (removed) return removed;
+    // A login, an outage or a pause can hold back the request of somebody else.
+    const next = db.listQueue(guildCfg.name).find(r => r.status === 'waiting' && isRequest(r));
+    if (!next) return 'I am not doing anything right now.';
+    const how = who.operator ? `Use /cancel with the ID ${next.id} to take it out.` : `Only ${nameOf(next)} or an operator can take it out.`;
+    return `Nothing runs yet. ${nameOf(next)}'s request waits: ${words(next)}. ${how}`;
   }
 
   /** The row that a message belongs to: the message of the player, a result or the "Working on" message. */

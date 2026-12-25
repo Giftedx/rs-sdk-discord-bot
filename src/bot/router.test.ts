@@ -2117,6 +2117,44 @@ describe('stop and cancel', () => {
     t.db.close();
   });
 
+  test('a reply to an older message of a request that players took further means the request that goes on', async () => {
+    for (const word of ['stop', 'cancel']) {
+      const t = talk();
+      const first = t.past('robin', 'fish 500 trout', 'incomplete');
+      await t.press('robin', `next:${first.row}`, { on: first.receipt });
+      const second = t.finish('incomplete');
+      await t.say('sam', 'chop logs');
+      await t.press('mia', `next:${second.row}`, { on: second.receipt });
+      expect((await t.say('mia', word, { to: first.receipt })).replies[0]!.content).toBe('Okay, I removed your request from the queue: fish 500 trout.');
+      expect(t.queue()).toEqual(['Sam: chop logs']);
+      expect(t.ctx.current!.abort.signal.aborted).toBe(false);
+      t.finish('done');
+      // Mia's row never ran, so the second result is open again.
+      await t.press('alice', `next:${second.row}`, { on: second.receipt });
+      expect((await t.say('robin', word, { to: first.receipt })).replies[0]!.content).toBe("Okay, I am stopping Alice's request: fish 500 trout.");
+      expect(t.ctx.current!.abort.signal.aborted).toBe(true);
+      t.db.close();
+    }
+  });
+
+  test('a stop while nothing runs yet takes back the own request that waits, or says whose request waits', async () => {
+    const byText = (t: ReturnType<typeof talk>) => async (uid: string) => (await t.say(uid, 'stop')).replies[0]!.content;
+    const byCommand = (t: ReturnType<typeof talk>) => async (uid: string) => (await t.command(uid, 'stop'))[0]!.content;
+    for (const way of [byText, byCommand]) {
+      // A pause holds the queue back, like a login or an outage.
+      const t = talk({ paused: true });
+      const stop = way(t);
+      await t.say('robin', 'fish trout');
+      await t.say('sam', 'chop logs');
+      expect(await stop('robin')).toBe('Okay, I removed your request from the queue: fish trout.');
+      expect(t.queue()).toEqual(['Sam: chop logs']);
+      expect(await stop('robin')).toBe("Nothing runs yet. Sam's request waits: chop logs. Only Sam or an operator can take it out.");
+      expect(await stop('sam')).toBe('Okay, I removed your request from the queue: chop logs.');
+      expect(await stop('sam')).toBe('I am not doing anything right now.');
+      t.db.close();
+    }
+  });
+
   test('a reply "stop" or "cancel" to a request that has ended stops nothing, and says how to end the work that runs', async () => {
     const t = talk();
     const robin = await t.say('robin', 'fish trout');

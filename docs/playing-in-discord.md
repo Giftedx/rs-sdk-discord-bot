@@ -119,7 +119,7 @@ In **Status**, operators can choose **Pause** or **Resume**. They can remove tim
 | Use `/cancel` | Your newest request that waits. Work that runs goes on. |
 | Say `cancel` | The same, while the bot works for somebody else. If your own request runs, or none of yours waits, it means `stop`. |
 | Say `cancel my request` | Your newest request that waits, else your request that runs. The work of other players goes on. |
-| Say `stop`, or use `/stop` | The work that runs, and each next step that waits, also for other players. They can say `continue`. |
+| Say `stop`, or use `/stop` | The work that runs, and each next step that waits, also for other players. They can say `continue`. If nothing runs yet, for example during a login: your newest request that waits. |
 
 The messages of a request are your own message, **Working on** and its result. Only you or an operator can take your waiting request out of the queue.
 `stop` and `cancel` also take back what you sent a moment before, while the bot still reads it. That message gets ❌. `cancel` takes back a request that waits for **Confirm** too.
