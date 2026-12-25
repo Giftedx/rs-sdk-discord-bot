@@ -2165,6 +2165,10 @@ describe('stop and cancel', () => {
     expect((await t.command('sam', 'stop'))[0]!.content).toBe("Okay, I am stopping a player's request: fish trout.");
     t.finish('continuing');
     expect((await t.command('sam', 'stop'))[0]!.content).toBe('Okay, I ended the next step of a player: fish trout. a player can say continue.');
+    ghost(CHECK_BANK_INSTRUCTION);
+    expect((await t.press('sam', CHECK_BANK_BTN_ID)).replies[0]!.content).toBe('Already on it: a player asked for the same.');
+    await t.command('\u2060', 'queue', { instruction: 'mine copper' });
+    expect(t.channelSent.at(-1)!.content).toContain(') by a player: mine copper');
     t.db.close();
   });
 

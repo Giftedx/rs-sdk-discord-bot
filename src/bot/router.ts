@@ -1247,7 +1247,7 @@ export function createGuildRouter(ctx: GuildContext) {
     const { note, once, ...asks } = wanted;
     const already = db.listQueue(guildCfg.name).find(r => r.text === asks.text);
     if (already) {
-      await refuse(`Already on it: ${already.userId === uid ? 'you' : clean(already.user)} asked for the same.`);
+      await refuse(`Already on it: ${already.userId === uid ? 'you' : visibleName(clean(already.user))} asked for the same.`);
       return;
     }
     const author = (member as { displayName?: string } | null)?.displayName ?? interaction.user?.username ?? 'user';
@@ -1272,7 +1272,7 @@ export function createGuildRouter(ctx: GuildContext) {
     const { id, started } = taken;
     const preview = capCodePoints(cleanUntrusted(taken.text).replace(/\s+/g, ' '), 200);
     // The "Working on" message tells the channel about a request that started at once: nobody can vote on it.
-    const notice = started ? null : ctx.channel?.send({ content: cleanUntrusted(`Queued (#${id}) by ${clean(author)}: ${preview} · React 👍 to vote it up`) + pausedNote(), allowedMentions: { parse: [] } })
+    const notice = started ? null : ctx.channel?.send({ content: cleanUntrusted(`Queued (#${id}) by ${visibleName(clean(author))}: ${preview} · React 👍 to vote it up`) + pausedNote(), allowedMentions: { parse: [] } })
       .then(sent => {
         const messageId = (sent as { id?: string } | null | undefined)?.id;
         if (messageId) db.setMessageId(id, messageId);
