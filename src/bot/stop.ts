@@ -78,7 +78,7 @@ export function createStopper(ctx: GuildContext, { endOffers, takeBack, dropConf
   /** Aborts the work that runs, in the name of a member. Returns what it was, as in "I am stopping ...". */
   function abortWork(cur: RunningInstruction, who: Who): string {
     // Of two members who stop it at once, the result names the first.
-    if (!cur.abort.signal.aborted) cur.stoppedBy = who.name;
+    if (!cur.abort.signal.aborted) Object.assign(cur, { stoppedBy: who.name, stoppedById: who.id });
     cur.abort.abort('user');
     return isRequest(cur.row) && !isOwn(cur.row, who) ? `${nameOf(cur.row)}'s request: ${words(cur.row)}` : 'what I was doing';
   }

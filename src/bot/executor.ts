@@ -40,11 +40,13 @@ import { addStepProgress, judgeRequest, xpBetween, type Finding, type StepProgre
 import {
   buildReceipt, dayName, endedOf, observeBank, receiptChanges, receiptEvent, RECEIPT_LABELS, RECEIPT_LINES_MAX, RECEIPT_SUMMARY_MAX, receiptLines, tabLine, WAKE_LABELS, wakeLabel, type Ended,
 } from './receipt';
-import { callPlayer, deliverResult, keepWorkMessage, keptWorkMessage, requestHead, resultShown, rowDisplayText, savedResult, settleWorkMessage } from './work-message';
+import { callLate, callPlayer, deliverResult, keepWorkMessage, keptWorkMessage, requestHead, resultShown, rowDisplayText, savedResult, settleWorkMessage, type WorkMessage } from './work-message';
 
 export type { RunningInstruction };
 
 const TURN_TIMEOUT_MS = 5 * 60_000;
+/** So many messages wait for one more try after an error of Discord. */
+const MAX_UNSETTLED = 20;
 const TIME_CAP_GRACE_MS = 5 * 60_000;
 const STOP_WAIT_MS = 8_000;
 const REPAIR_WAIT_MS = 10_000;
@@ -310,9 +312,15 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
   /** When the results that Discord did not take get the next try. The next request can be hours away. */
   let retryAt = Infinity;
   const retryLater = (): void => { retryAt = Math.min(retryAt, Date.now() + RESULT_RETRY_MS); };
+  /** The messages that Discord did not change. The database keeps only the newest one. */
+  const unsettled = new Map<string, WorkMessage>();
   // The kept message is read at once, because the next request keeps its own message in the same place.
   const settle = (work = keptWorkMessage(ctx)): Promise<void> => work ? inTurn(async () => {
-    if (!await settleWorkMessage(ctx, work)) retryLater();
+    unsettled.delete(work.message);
+    if (await settleWorkMessage(ctx, work)) return;
+    unsettled.set(work.message, work);
+    if (unsettled.size > MAX_UNSETTLED) unsettled.delete(unsettled.keys().next().value!);
+    retryLater();
   }) : settling;
 
   /** Posts each result that no message shows: Discord took no message of the request, or the third restart ended it. */
@@ -321,9 +329,20 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     if (!ch) return;
     // The request that runs now, or ran last, has a message that can still show its result.
     for (const row of db.unshownResults(guildCfg.name, ctx.current?.row.id ?? keptWorkMessage(ctx)?.row ?? null)) {
-      showed(row, await deliverResult(null, ch, savedResult(ctx, row), log));
+      const done = savedResult(ctx, row);
+      showed(row, await ch.send(callLate(ctx, row, done) ?? done).then(m => m.id, () => undefined));
     }
   });
+
+  /** Discord did not take the note about the end of this waiting row. As a result, it arrives when Discord takes messages again. */
+  function lateResult(row: number, request: number): void {
+    try {
+      db.saveRequestOutcome(row, request, 'stopped');
+      void showMissing();
+    } catch (err) {
+      log(`the end of instruction ${row} was not kept: ${errText(err)}`);
+    }
+  }
 
   /** `message` shows the result of this row now, or no message does. */
   function showed(row: InstructionRow, message: string | undefined): void {
@@ -695,6 +714,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       'Read the script, fix it, and test it once with run_script. Then call set_goal again with the autopilot, or say what blocks you.',
     ]).join('\n');
     db.enqueueInstruction(guildCfg.name, 'autopilot', text, 'trigger');
+    return '';
   }
 
   /**
@@ -714,7 +734,6 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         if (before?.progress?.met) await celebrate(spec0, before.progress, ap0.runs);
       }
       finish('stopped', `Autopilot not run: ${endWhy ?? 'no autopilot is set'}.`);
-    return '';
       return;
     }
     let body: string;
@@ -870,7 +889,8 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     endLostRuns();
     if (Date.now() >= retryAt) {
       retryAt = Infinity;
-      void settle();
+      for (const work of unsettled.values()) void settle(work);
+      if (!unsettled.has(keptWorkMessage(ctx)?.message ?? '')) void settle();
       void showMissing();
     }
     const overCap = budgetSnap ? budgetSnap.blocked === 'month_cap' : budget.overCap();
@@ -924,7 +944,10 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     if (requests.length > CAP_NOTE_MAX) list.push(`- and ${requests.length - CAP_NOTE_MAX} more`);
     const reset = dayName(periodBounds(new Date(), cfg.spendResetDay).end);
     const content = `My budget is used up, so I took ${requests.length > 1 ? 'these requests' : 'this request'} out of the queue:\n${list.join('\n')}\nI play again from ${reset}. Please ask me again then.`;
-    void ch.send({ content: cleanUntrusted(content), allowedMentions: { parse: [] } }).catch(err => log(`send failed: ${errText(err)}`));
+    void ch.send({ content: cleanUntrusted(content), allowedMentions: { parse: [] } }).catch(err => {
+      log(`send failed: ${errText(err)}`);
+      for (const r of requests) lateResult(r.id, r.id);
+    });
   }
 
   /** Ends the rows that say that they run while nothing runs: their end was not saved, because the disk was full. */
@@ -1354,7 +1377,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     };
     await untilStop(run.edits());
     // The player knows of a stop of their own, and a request that goes on is not over.
-    const over = played && ended !== 'continuing' && stopper(cur) !== playerName(row.user, clean);
+    const over = played && ended !== 'continuing' && !(row.userId && cur.stoppedById === row.userId);
     const call = over ? callPlayer(ctx, chainIn?.rootId ?? row.id, done) : null;
     const called = call && await ch.send(call).then(m => m.id, err => { log(`the player was not called: ${errText(err)}`); });
     showed(row, called || await deliverResult(msg, ch, done, log));
@@ -1414,6 +1437,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     /** Bounded: a slow Discord must not hold back the start of the bot. */
     repair: () => bounded(repair(), REPAIR_WAIT_MS),
     stopRunning,
+    lateResult,
     /** The wake context block; exposed for tests of what each wake kind sees. */
     wakeContext,
   };

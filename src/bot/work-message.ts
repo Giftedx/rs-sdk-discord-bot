@@ -8,10 +8,10 @@ import type { InstructionRow } from '../orchestrator/db';
 import { SNOWFLAKE } from '../shared/config';
 import { CLARIFICATION, parseContinuation } from '../shared/continuation';
 import { errText } from '../shared/runtime';
-import { capCodePoints } from '../shared/sanitize';
+import { capCodePoints, capDiscordText, DISCORD_MAX } from '../shared/sanitize';
 import type { GuildContext } from './guild-context';
 import type { resultRow } from './next-moves';
-import { buttonNow, endOf, linkResult, promiseNow, resultText } from './next-steps';
+import { buttonNow, endOf, linkResult, promiseNow, requestOf, resultText } from './next-steps';
 import { RECEIPT_LABELS, wakeLabel } from './receipt';
 
 type Ctx = Pick<GuildContext, 'db' | 'budget' | 'guildCfg' | 'channel' | 'stopping' | 'log' | 'clean' | 'cleanUntrusted'>;
@@ -83,10 +83,24 @@ export function callPlayer(ctx: Pick<Ctx, 'db'>, request: number, message: Messa
   const asked = ctx.db.getInstruction(request);
   if (!asked || Date.now() - asked.createdAt < CALL_AFTER_MS) return null;
   const answers = ctx.db.messageIdOf(request);
-  if (answers) return { ...message, reply: { messageReference: answers, failIfNotExists: false }, allowedMentions: { parse: [], repliedUser: true } };
-  // A command or a button leaves no message to reply to.
-  const user = asked.userId;
-  return user && SNOWFLAKE.test(user) ? { ...message, content: `${message.content}\n-# <@${user}>`, allowedMentions: { users: [user] } } : null;
+  const user = asked.userId && SNOWFLAKE.test(asked.userId) ? asked.userId : null;
+  if (!answers && !user) return null;
+  // The message can be the bot's own "Queued" notice, or deleted by now. So the last line names the player too.
+  const line = user ? `\n-# <@${user}>` : '';
+  return {
+    ...message, content: capDiscordText(message.content, DISCORD_MAX - line.length) + line,
+    ...(answers ? { reply: { messageReference: answers, failIfNotExists: false } } : {}),
+    allowedMentions: { parse: [], ...(user ? { users: [user] } : {}), repliedUser: !!answers },
+  };
+}
+
+/** A saved result that arrives late, as a message that calls the player like a result in time does. Null for a step that goes on. */
+export function callLate(ctx: Pick<Ctx, 'db'>, row: InstructionRow, done: ResultMessage): MessageCreateOptions | null {
+  const request = requestOf(row);
+  const ended = ctx.db.requestOutcome(row.id);
+  // The player can have stopped it, and the database does not know who did. No player ended a request that never started.
+  const stopped = ended === 'stopped' && row.startedAt !== null;
+  return request === null || ended === 'continuing' || stopped ? null : callPlayer(ctx, request, done);
 }
 
 const KEY = 'working';
@@ -169,11 +183,13 @@ export async function settleWorkMessage(ctx: Ctx, work: WorkMessage): Promise<bo
     if (row) {
       const receipt = db.receiptOf(row.id);
       if (!receipt && db.requestOutcome(row.id)) {
-        const shown = await deliverResult(message, ch, savedResult(ctx, row), ctx.log);
+        const done = savedResult(ctx, row);
+        const call = callLate(ctx, row, done);
+        const shown = (call && await ch.send(call).then(m => m.id, () => undefined)) || await deliverResult(message, ch, done, ctx.log);
         if (!shown) return false;
         linkResult(ctx, row.id, shown);
-        // Discord refused the edit, and this message still says that the work goes on. The next try takes it away.
-        if (shown !== work.message) return false;
+        // This message still says that the work goes on.
+        if (shown !== work.message) await ch.messages.delete(work.message).catch(orGone);
       } else if (!receipt) {
         // Nobody asked for this work.
         await say(savedResult(ctx, row).content);

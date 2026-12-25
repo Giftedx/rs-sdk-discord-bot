@@ -456,9 +456,13 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
   const executor = createGuildExecutor(ctx);
   ctx.runNext = executor.runNext;
 
-  const sendNote = (content: string, request: number | null = null) => {
+  /** `ended`: the player request that this note ends. */
+  const sendNote = (content: string, ended?: { row: number; request: number }) => {
     const note = { content, allowedMentions: { parse: [] } };
-    void ctx.channel?.send((request !== null && callPlayer(ctx, request, note)) || note).catch(err => log(`send failed: ${errText(err)}`));
+    void ctx.channel?.send((ended && callPlayer(ctx, ended.request, note)) || note).catch(err => {
+      log(`send failed: ${errText(err)}`);
+      if (ended) executor.lateResult(ended.row, ended.request);
+    });
   };
   ctx.idle = createIdleLogout({
     idleMs: cfg.idleLogoutMs,
@@ -473,7 +477,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       // The result before a next step promised that step.
       const request = requestOf(row);
       const ended = row.wake !== 'continue' || request === null ? db.cancelWaiting(row.id, text) : endNextSteps(ctx, { summary: text, why: text, request }).length > 0;
-      if (ended) sendNote(cleanUntrusted(`${requestHead(ctx, 'Not started', row)}\n${text}`), request);
+      if (ended) sendNote(cleanUntrusted(`${requestHead(ctx, 'Not started', row)}\n${text}`), request === null ? undefined : { row: row.id, request });
     },
     onWait: note => sendNote(note),
     onChange: () => { void ctx.card?.update(); },

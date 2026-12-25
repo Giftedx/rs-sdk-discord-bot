@@ -764,17 +764,110 @@ describe('the message of a request across stops and restarts', () => {
   });
 
   test('a stop calls the player of the request, unless they stopped it themselves', async () => {
-    for (const by of ['sam', 'kim']) {
+    // The last member only has the same display name.
+    for (const [by, name] of [['sam', 'sam'], ['kim', 'kim'], ['kim', 'sam']] as const) {
       const a = boot(':memory:', 'a', { betaCreate: endless });
       const id = ask(a.db, a.guildName);
       a.db.setMessageId(id, 'the-request');
       longAgo(a.db, id);
       const guild = await a.start();
       await waitFor(() => a.said.length === 1, 'the work message');
-      await guild.onMessage({ author: { id: `u-${by}`, username: by }, member: { displayName: by, roles: [] }, reply: async () => {} } as unknown as Message, 'stop', true, async () => [], 'bot');
+      await guild.onMessage({ author: { id: `u-${by}`, username: by }, member: { displayName: name, roles: [] }, reply: async () => {} } as unknown as Message, 'stop', true, async () => [], 'bot');
       await waitFor(() => a.db.receiptOf(id) !== null, 'the result');
       expect(a.db.receiptOf(id) === a.said[0]!.id).toBe(by === 'sam');
       expect(a.calls.filter(c => (c.allowedMentions as { repliedUser?: boolean } | undefined)?.repliedUser)).toHaveLength(by === 'sam' ? 0 : 1);
+      await guild.stop();
+      a.db.close();
+    }
+  });
+
+  test('a result that waited for Discord calls the player, in a new message in place of "Working on"', async () => {
+    const t0 = Date.now();
+    const asked = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    const a = boot(':memory:', 'a', { betaCreate: async () => { asked.resolve(); await answer.promise; return finish('unsuccessful', 'My axe broke.')(); } });
+    let down = false;
+    const take = <A extends unknown[], R>(f: (...args: A) => Promise<R>) => async (...args: A): Promise<R> => {
+      if (down) throw new Error('getaddrinfo ENOTFOUND discord.com');
+      return f(...args);
+    };
+    const send = take(a.channel.send as unknown as (p: unknown) => Promise<{ id: string; edit(p: unknown): Promise<void> }>);
+    Object.assign(a.channel, { send: async (p: unknown) => { const m = await send(p); return { ...m, edit: take(m.edit) }; } });
+    Object.assign(a.channel.messages, { edit: take(a.channel.messages.edit as unknown as (id: string, p: unknown) => Promise<void>) });
+    const id = a.db.enqueueInstruction(a.guildName, 'sam', 'chop 20 oak logs', 'instruction', { userId: '223456789012345678' });
+    const guild = await a.start();
+    const minute = async (n: number) => { setSystemTime(new Date(t0 + n * 60_000)); guild.tick(); await Bun.sleep(5); };
+    try {
+      await asked.promise;
+      await minute(10);
+      down = true;
+      answer.resolve();
+      await waitFor(() => a.db.getInstruction(id)!.status !== 'running', 'the end of the request');
+      await Bun.sleep(5);
+      for (const n of [11, 12, 13]) await minute(n);
+      expect(a.said).toHaveLength(1);
+      down = false;
+      for (const n of [14, 15, 16]) await minute(n);
+      expect(a.said.slice(1)).toEqual([{ id: expect.any(String), text: `${result}\n-# <@223456789012345678>`, buttons: ['Try again'] }]);
+      expect(a.calls.find(c => c.id === a.said[1]!.id)!.allowedMentions).toEqual({ parse: [], users: ['223456789012345678'], repliedUser: false });
+      expect(a.deleted).toEqual([a.said[0]!.id]);
+    } finally {
+      setSystemTime();
+      await guild.stop();
+      a.db.close();
+    }
+  });
+
+  test('a "Working on" that Discord did not take away goes later, also when the next request has its own', async () => {
+    const t0 = Date.now();
+    const next = Promise.withResolvers<void>();
+    let calls = 0;
+    const a = boot(':memory:', 'a', { betaCreate: async () => { if (calls++) await next.promise; return finish('unsuccessful', 'My axe broke.')(); } });
+    const id = ask(a.db, a.guildName);
+    a.db.setMessageId(id, 'the-request');
+    longAgo(a.db, id);
+    ask(a.db, a.guildName, 'mine copper');
+    const del = a.channel.messages.delete.bind(a.channel.messages) as unknown as (id: string) => Promise<unknown>;
+    let refused = 0;
+    Object.assign(a.channel.messages, { delete: async (message: string) => { if (!refused++) throw new Error('503 Service Unavailable'); return del(message); } });
+    const guild = await a.start();
+    try {
+      await waitFor(() => a.said.length === 3 && refused === 1, 'the result, the next work message and the refused deletion');
+      expect(a.said.map(m => m.text.split('\n')[0])).toEqual(['**Working on** (from sam): chop 20 oak logs', '**Unsuccessful** (from sam): chop 20 oak logs', '**Working on** (from sam): mine copper']);
+      next.resolve();
+      await waitFor(() => a.said.length === 4, 'the result of the next request');
+      expect(a.deleted).toEqual([]);
+      for (const n of [2, 4]) { setSystemTime(new Date(t0 + n * 60_000)); guild.tick(); await Bun.sleep(5); }
+      expect(a.deleted).toEqual([a.said[0]!.id]);
+    } finally {
+      setSystemTime();
+      await guild.stop();
+      a.db.close();
+    }
+  });
+
+  test('when the network takes the game and Discord away, each request that did not start still tells its player, once', async () => {
+    const t0 = Date.now();
+    let away = false;
+    const a = boot(':memory:', 'a', { betaCreate: finish('unsuccessful', 'My axe broke.'), tabStatus: () => (away ? 'out_of_game' : 'in_game') });
+    const send = a.channel.send.bind(a.channel) as unknown as (p: unknown) => Promise<unknown>;
+    Object.assign(a.channel, { send: async (p: unknown) => { if (away) throw new Error('getaddrinfo ENOTFOUND discord.com'); return send(p); } });
+    const guild = await a.start();
+    const minute = async (n: number) => { setSystemTime(new Date(t0 + n * 60_000)); guild.tick(); await Bun.sleep(5); };
+    try {
+      away = true;
+      const user = { userId: '223456789012345678' };
+      const ids = ['chop 20 oak logs', 'mine 5 iron ore'].map(text => a.db.enqueueInstruction(a.guildName, 'sam', text, 'instruction', user));
+      for (let n = 1; n <= 20; n++) await minute(n);
+      expect(ids.map(id => a.db.getInstruction(id)!.status)).toEqual(['stopped', 'stopped']);
+      expect(a.said).toEqual([]);
+      away = false;
+      for (let n = 21; n <= 40; n++) await minute(n);
+      const why = 'minutes, so this did not start. Ask again when the status card says Ready.\n-# <@223456789012345678>';
+      expect(a.said.map(m => m.text.replace(/for \d+/, 'for some'))).toEqual(['chop 20 oak logs', 'mine 5 iron ore']
+        .map(text => `**Stopped** (from sam): ${text}\nI have been out of the game for some ${why}`));
+    } finally {
+      setSystemTime();
       await guild.stop();
       a.db.close();
     }

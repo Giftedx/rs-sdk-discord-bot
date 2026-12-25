@@ -48,6 +48,8 @@ export interface RunningInstruction {
   abort: AbortController;
   /** The clean display name of the member who stopped it. */
   stoppedBy?: string;
+  /** The Discord ID behind that name: two members can have the same name. */
+  stoppedById?: string;
   job: JobSignal | null;
   agent: boolean;
   framesStopped: boolean;
