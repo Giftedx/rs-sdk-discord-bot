@@ -55,10 +55,6 @@ export interface AdventureLogOptions {
   maxQueue?: number;
   /** Default true: the log does not notify the members. */
   silent?: boolean;
-  /** A batch is appended to the last message when it is younger than this. 0 turns the append off. */
-  appendWithinMs?: number;
-  // Item gains collect this long before they become one line. Default 60 s.
-  itemWindowMs?: number;
   /** Optional callback invoked once the thread is found or created. */
   onThreadResolved?: (info: { id: string; url: string | null }) => void;
 }
@@ -103,12 +99,6 @@ function endingLine(instruction: string, outcome: string, who: string | undefine
   return ending.replace('{r}', () => request) + (summary ? ` ${summary}` : '');
 }
 
-/** Prefixes a free-form adventure note with 📝 if it does not already carry one. */
-export function noteLine(text: string): string {
-  const trimmed = text.trim();
-  return trimmed.startsWith('📝') ? trimmed : `📝 ${trimmed}`;
-}
-
 /**
  * The adventure log line of an event, in the first person.
  * requester is the display name of the member whose request ended; it is cut to 40 code points.
@@ -149,19 +139,17 @@ export class AdventureLog {
   private warned = false;
   private readonly batchMs: number;
   private readonly maxQueue: number;
-  private readonly appendMs: number;
 
   constructor(private readonly o: AdventureLogOptions) {
     this.batchMs = o.batchMs ?? LOG_BATCH_MS;
     this.maxQueue = o.maxQueue ?? LOG_MAX_QUEUE;
-    this.appendMs = o.appendWithinMs ?? LOG_APPEND_MS;
   }
 
   get queued(): number {
     return this.queue.length;
   }
 
-  // Item gains of a gather loop come one item at a time. They collect here for itemWindowMs
+  // Item gains of a gather loop come one item at a time. They collect here for LOG_ITEM_WINDOW_MS
   // and go out as one line, such as "I got 14 x Logs, 3 x Feathers.".
   private items = new Map<string, number>();
   private itemTimer: Handle | null = null;
@@ -170,7 +158,7 @@ export class AdventureLog {
     if (this.stopped) return;
     for (const i of items) if (i.count > 0) this.items.set(i.name, (this.items.get(i.name) ?? 0) + i.count);
     if (this.items.size === 0 || this.itemTimer !== null) return;
-    this.itemTimer = this.o.timers.setTimeout(() => { this.itemTimer = null; this.flushItems(); }, this.o.itemWindowMs ?? LOG_ITEM_WINDOW_MS);
+    this.itemTimer = this.o.timers.setTimeout(() => { this.itemTimer = null; this.flushItems(); }, LOG_ITEM_WINDOW_MS);
   }
 
   private flushItems(): void {
@@ -261,7 +249,7 @@ export class AdventureLog {
       const head = reportedDrops > 0 ? [`(${reportedDrops} older lines were dropped)`] : [];
       const headSize = head.reduce((n, l) => n + l.length, 0);
       const last = this.last;
-      const append = last !== null && this.appendMs > 0 && now - last.at < this.appendMs
+      const append = last !== null && LOG_APPEND_MS > 0 && now - last.at < LOG_APPEND_MS
         && last.content.length + 1 + headSize + (head.length > 0 ? 1 : 0) + this.queue[0]!.length <= LOG_APPEND_MAX;
       const limit = append ? LOG_APPEND_MAX - last!.content.length - 1 : DISCORD_MAX;
       const batch: string[] = [];

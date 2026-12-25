@@ -5,7 +5,7 @@ import { join, relative, resolve } from 'node:path';
 import { Spells } from '../../vendor/rs-sdk/sdk/spells';
 import { regionName } from '../shared/regions';
 import { parseDbrowFile, parseIniBlocks, readCachedDbrows, readMergedObjFiles } from './content-parser';
-import { addProb, createDropScriptReader, DEATH_DROP } from './drop-scripts';
+import { createDropScriptReader, DEATH_DROP } from './drop-scripts';
 import type { DropItem, DropTableKind, DropTableRef, ScriptDrops, SharedTableKind } from './drop-scripts';
 
 export type LookupKind = 'all' | 'item' | 'npc' | 'loc' | 'shop' | 'spell';

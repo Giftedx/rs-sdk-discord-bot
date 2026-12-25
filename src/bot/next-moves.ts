@@ -139,7 +139,6 @@ export const ideaRow = (ideas: readonly Idea[], numbered = false): Row[] =>
 const FURTHER: Partial<Record<Ended, string>> = {
   incomplete: 'Continue', stopped: 'Continue', unverified: 'Do it again', unsuccessful: 'Try again', failed: 'Try again',
 };
-export const RESUMABLE: readonly Ended[] = ['blocked', ...Object.keys(FURTHER) as Ended[]];
 
 /** The buttons under a result. `ideas` false gives only the button for this request. */
 export function resultRow(id: number, ended: Ended, ideas: readonly Idea[] | false): Row[] {

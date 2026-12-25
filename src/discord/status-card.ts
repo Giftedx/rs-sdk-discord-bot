@@ -66,8 +66,6 @@ export interface CardView {
   lastEvent?: string;
   /** The name of the running script. */
   script?: string;
-  /** Short previews of queued requests. */
-  queuePreview?: string[];
   /** Epoch ms when the current instruction started (rendered with Discord <t:unix:R>). */
   startedAt?: number;
   /** Epoch ms of the last event (rendered with Discord <t:unix:R>). */
@@ -350,12 +348,6 @@ export function buildLiveStatusData(
       };
     })
     .filter((q): q is LiveStatusQueueItem => q !== null);
-  if (queue.length === 0) {
-    for (const raw of (v.queuePreview ?? []).slice(0, 3)) {
-      const text = cap(raw, 60);
-      if (text) queue.push({ text });
-    }
-  }
 
   const place = cap(v.place, 60) || undefined;
   const by = v.running ? cap(v.by, 32) || undefined : undefined;

@@ -163,8 +163,3 @@ export function questionParts(q: QuestionInput): { system: string; user: string 
 
   return { system, user };
 }
-
-export function questionPrompt(q: QuestionInput): string {
-  const { system, user } = questionParts(q);
-  return `${system}\n\n${user}`;
-}

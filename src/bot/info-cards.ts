@@ -1,6 +1,6 @@
 // Cards that answer a question about the account: what it wears and carries, its skills, and the
 // last bank and exchange that the bot saw. Plain functions from the game state to card data.
-import type { BankCard, CardItem, EquipmentCard, EquipSlot, GeCard, GeOffer, InventoryCard, LiveStatusCard, NearbyCard, PrayerCard, QuestEntry, QuestsCard, ShopCard, ShopItemCard, SkillsCard, TradeCard } from '../cards/schema';
+import type { BankCard, CardItem, EquipmentCard, EquipSlot, GeCard, GeOffer, InventoryCard, LiveStatusCard, NearbyCard, PrayerCard, ShopCard, ShopItemCard, SkillsCard, TradeCard } from '../cards/schema';
 import type { NearbyMarker } from '../cards/route-map';
 import type { SlayerTask } from '../events/slayer';
 import { PRAYER_LEVELS, PRAYER_NAMES, type PlayerCombatState } from '../../vendor/rs-sdk/sdk/types';

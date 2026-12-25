@@ -638,11 +638,11 @@ describe('secrets and cuts on the card', () => {
     ).toEqual({ name: 'Attack', level: 50, xpPerHour: 1200 });
   });
 
-  test('supports queuePreview, live <t:unix:R> timestamps, and up to 15 buttons', () => {
+  test('supports queueItems, live <t:unix:R> timestamps, and up to 15 buttons', () => {
     const m = renderCard(
       {
         ...view,
-        queuePreview: ['mine iron', 'cook trout', 'bank logs', 'ignored 4th'],
+        queueItems: ['mine iron', 'cook trout', 'bank logs', 'ignored 4th'].map(text => ({ text })),
         startedAt: 1_700_000_000_000,
         lastEvent: 'Killed Goblin',
         lastEventAt: 1_700_000_120_000,
@@ -885,7 +885,7 @@ describe('status card links from AI and game text', () => {
       step: 'Claim at [runescape.com/claim](https://evil.invalid/p) https://evil.invalid/b',
       lastEvent: 'see https://evil.invalid/e.',
       note: '[n](http://evil.invalid/n)',
-      queuePreview: ['[q](https://evil.invalid/q)'],
+      queueItems: [{ text: '[q](https://evil.invalid/q)' }],
       startedAt: 1_700_000_000_000,
       updatedAt: 1_700_000_060_000,
     }, []);

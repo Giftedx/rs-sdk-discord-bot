@@ -18,16 +18,11 @@ import { errText } from '../shared/runtime';
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 const EFFORTS: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
 
-// JOB_MEMORY_MB, JOB_PIDS and JOB_CPU_PERCENT, with the defaults and ranges rs-boxd uses too.
-export type JobLimitConfig = JobLimitSettings;
-
 export interface BotConfig {
   // The game settings of the first guild. Kept for callers that serve one guild.
   game: Config;
   guilds: GuildConfig[];
   discordToken: string;
-  channelId: string;
-  allowedRoleId: string | null;
   operatorRoleId?: string | null;
   registerSlashCommands?: boolean;
   alertChannelId?: string | null;
@@ -61,7 +56,8 @@ export interface BotConfig {
   userCooldownMs: number;
   boxUser: string | null;
   boxBunPath: string;
-  jobLimits: JobLimitConfig;
+  /** JOB_MEMORY_MB, JOB_PIDS and JOB_CPU_PERCENT, with the defaults and ranges rs-boxd uses too. */
+  jobLimits: JobLimitSettings;
   postsPerHour: number;
   // The skill levels that get a main-channel post; null = the default list of posts.ts.
   milestoneLevels: number[] | null;
@@ -195,8 +191,6 @@ export function loadBotConfig(
     game: first.game,
     guilds,
     discordToken,
-    channelId: first.channelId,
-    allowedRoleId: first.allowedRoleId,
     operatorRoleId,
     registerSlashCommands,
     alertChannelId,

@@ -23,7 +23,6 @@ export type AdmitReason = 'full' | 'cooldown' | 'empty' | 'too_long' | 'user_lim
 export type AdmitResult = { ok: true; text: string } | { ok: false; reason: AdmitReason };
 
 export interface AdmissionCheck {
-  (userId: string, text: string, waiting: number, userWaiting?: number, opts?: { commit?: boolean }): AdmitResult;
   /** `answer`: the text answers a question of the bot, so the cooldown does not count. */
   check(userId: string, text: string, waiting: number, userWaiting?: number, answer?: boolean): AdmitResult;
   commit(userId: string): void;
@@ -67,15 +66,7 @@ export function createAdmission(opts: { max: number; userCooldownMs: number; now
     while (lastByUser.size > maxTracked) lastByUser.delete(lastByUser.keys().next().value as string);
   }
 
-  const fn = ((userId: string, text: string, waiting: number, userWaiting = 0, callOpts?: { commit?: boolean }): AdmitResult => {
-    const res = check(userId, text, waiting, userWaiting);
-    if (res.ok && callOpts?.commit !== false) commit(userId);
-    return res;
-  }) as AdmissionCheck;
-  fn.check = check;
-  fn.commit = commit;
-  fn.cooldownLeftMs = cooldownLeftMs;
-  return fn;
+  return { check, commit, cooldownLeftMs };
 }
 
 export const ADMIT_TEXT: Record<AdmitReason, string> = {

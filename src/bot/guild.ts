@@ -32,13 +32,13 @@ import type { GuildConfig } from '../shared/game-config';
 import { formatPlace, nearestBank, regionName } from '../shared/regions';
 import { goalBaseline, goalProgress, readGoalSpec, type GoalBank, type GoalCounters, type GoalSpec } from '../shared/goal';
 import { bounded, errText } from '../shared/runtime';
-import { capCodePoints, redactSecrets, sanitizeDiscordText } from '../shared/sanitize';
+import { redactSecrets, sanitizeDiscordText } from '../shared/sanitize';
 import { worldKnowledge } from '../shared/world-knowledge';
 import { formatWorldState } from '../../vendor/rs-sdk/sdk/formatter';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import type { BotConfig } from './config';
 import { createDeedsWatcher } from './deeds';
-import { createGuildExecutor, rowDisplayText } from './executor';
+import { createGuildExecutor } from './executor';
 import type { GuildContext } from './guild-context';
 import { createIdleLogout, isResting } from './idle-logout';
 import { npcOpponent, type BankSeen } from './info-cards';
@@ -51,7 +51,7 @@ import { cardFor, cardLastEvent, cardView, createItemIdBook, tabLine } from './r
 import {
   BANK_BTN_ID, createGuildRouter, HELP_BTN_ID, INVENTORY_BTN_ID, MORE_BTN_ID, QUESTS_BTN_ID, SKILLS_BTN_ID, STORY_BTN_ID,
 } from './router';
-import { callPlayer, requestHead } from './work-message';
+import { callPlayer, requestHead, rowDisplayText } from './work-message';
 
 export interface Shared {
   art?: GameArt;
@@ -541,12 +541,6 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       prayers: p ? s?.prayers : undefined,
       opponent: p && p.hp > 0 ? npcOpponent(p.combat, s?.nearbyNpcs) : undefined,
       queueLength: waiting.length,
-      queuePreview: queueItems.map(item => {
-        if (item.votes <= 0) return item.text;
-        const badge = ` (👍 ${item.votes})`;
-        const maxText = Math.max(8, 49 - badge.length);
-        return `${capCodePoints(item.text, maxText)}${badge}`;
-      }),
       queueItems,
       readAll: cfg.readAll,
       ...(area !== 'Unknown' ? { place: area === 'Underground/Dungeon' ? 'Underground' : area } : {}),

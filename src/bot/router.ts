@@ -22,9 +22,10 @@ import type { SlayerTask } from '../events/slayer';
 import { errText } from '../shared/runtime';
 import { questsData, questsText } from './quests';
 import { capCodePoints, capDiscordText, DISCORD_MAX, hasVisible, neutralizeLinks } from '../shared/sanitize';
-import { classifyMessageWithSystem, isPlainStop, isUnambiguousStop, ownRequestAim, type ChannelLine } from './addressee';
+import { classifyMessage, isPlainStop, isUnambiguousStop, ownRequestAim, type ChannelLine } from './addressee';
 import { askedSentence, offeredAction, offerReply, resumeReply } from './answer';
-import { lastInstructionText, MAX_PENDING_TIMERS, rowDisplayText } from './executor';
+import { lastInstructionText, MAX_PENDING_TIMERS } from './executor';
+import { rowDisplayText } from './work-message';
 import type { GuildContext, Inspection } from './guild-context';
 import {
   bankData, bankText, equipmentData, equipmentText, geData, geText, inventoryData, inventoryText, nearbyData, nearbyText, prayerData, prayerText, shopData, shopText, skillsData, skillsText, slayerLine, tradeData, tradeText,
@@ -37,7 +38,7 @@ import {
   ANSWER_BTN_PREFIX, ANSWER_INPUT_ID, ANSWER_MODAL_PREFIX, BOARD_BTN_ID, BOARD_SIZE, boardData, boardText, CONTINUE_BTN_PREFIX, IDEA_BTN_PREFIX, ideaByKey, ideaRow, nextIdeas, STOP_BTN_PREFIX,
 } from './next-moves';
 import { endNextSteps, requestOf } from './next-steps';
-import { dayName, friendlyTabNote, RECEIPT_LABELS, restingCardNote, type CardRequest, type Ended } from './receipt';
+import { dayName, friendlyTabNote, RECEIPT_LABELS, restingCardNote, type Ended } from './receipt';
 import { createAnswerer } from './questions';
 import { createStopper, requestWords, visibleName, type Who } from './stop';
 import { ADMIT_TEXT, CANCEL_INST_PREFIX, CONFIRM_INST_PREFIX, createSubmitter, MAX_INSTRUCTION_CHARS, type PlayerRequest, type RefusalReason, type Submitted } from './submit';
@@ -135,8 +136,6 @@ const UNSEEN_CARD_MSG: Partial<Record<InfoKind, string>> = {
   dialogue: 'No recent dialogue yet. This card shows the last six spoken pages from conversations with NPCs.',
   bank: "I haven't opened the bank yet, so I don't know what's inside. Press **Go check the bank**, and I'll walk to the nearest one and open it.",
   ge: 'I haven\'t opened the Grand Exchange yet. Tell me "go to the Grand Exchange and open it", and I take a look.',
-  shop: "I haven't opened a shop yet. Tell me to visit one, and I'll check its stock.",
-  trade: "I haven't had a trade screen open recently.",
 };
 
 const boardRow = (): ActionRowBuilder<ButtonBuilder>[] => [new ActionRowBuilder<ButtonBuilder>().addComponents(
@@ -1008,14 +1007,14 @@ export function createGuildRouter(ctx: GuildContext) {
     const history = await loadHistory();
     if (ctx.stopping) return;
     const author = message.member?.displayName ?? message.author.username;
-    let addr: Awaited<ReturnType<typeof classifyMessageWithSystem>>;
+    let addr: Awaited<ReturnType<typeof classifyMessage>>;
     const sortInput = { botName, history, author, text, direct, dedicatedChannel };
     if (direct) {
-      addr = await classifyMessageWithSystem(sortInput, parts => small(parts, 256), log);
+      addr = await classifyMessage(sortInput, parts => small(parts, 256), log);
     } else {
       try {
         addr = await ambientClassifySemaphore.acquire(() =>
-          classifyMessageWithSystem(sortInput, parts => small(parts, 256), log),
+          classifyMessage(sortInput, parts => small(parts, 256), log),
         );
       } catch {
         await miss();

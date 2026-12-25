@@ -126,11 +126,6 @@ export function addresseeParts(input: AddresseeInput): { system: string; user: s
   return { system, user };
 }
 
-export function addresseePrompt(input: AddresseeInput): string {
-  const { system, user } = addresseeParts(input);
-  return `${system}\n\n${user}`;
-}
-
 function parseAddresseeRaw(raw: string, direct: boolean): { result: Addressee; parsed: boolean } {
   const fallback: Addressee = direct ? { toBot: true, kind: 'instruction' } : { toBot: false, kind: 'none' };
   const objects = [...raw.matchAll(/\{[^{}]*\}/g)].map(m => m[0]);
@@ -167,11 +162,7 @@ export function parseAddressee(raw: string, direct: boolean): Addressee {
   return parseAddresseeRaw(raw, direct).result;
 }
 
-export async function classifyMessage(input: AddresseeInput, ask: (prompt: string) => Promise<string>, log?: (line: string) => void): Promise<Addressee> {
-  return classifyMessageWithSystem(input, parts => ask(`${parts.system}\n\n${parts.user}`), log);
-}
-
-export async function classifyMessageWithSystem(
+export async function classifyMessage(
   input: AddresseeInput,
   ask: (parts: { system: string; user: string }) => Promise<string>,
   log?: (line: string) => void,

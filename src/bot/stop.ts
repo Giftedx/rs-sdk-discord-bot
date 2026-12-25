@@ -4,7 +4,7 @@ import type { InstructionRow } from '../orchestrator/db';
 import { bounded } from '../shared/runtime';
 import { capCodePoints, hasVisible, neutralizeLinks } from '../shared/sanitize';
 import { isCancel, isUnambiguousStop, ownRequestAim } from './addressee';
-import { rowDisplayText } from './executor';
+import { rowDisplayText } from './work-message';
 import type { GuildContext, RunningInstruction } from './guild-context';
 import { STOP_BTN_PREFIX } from './next-moves';
 import { endNextSteps, requestOf, type LostStep } from './next-steps';

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { SLASH_COMMANDS } from './main';
-import { askedSentence, BOT_LIMITS, offeredAction, offerReply, parseQuickAnswer, parseQuickAnswerRaw, questionParts, questionPrompt, resumeReply } from './answer';
+import { askedSentence, BOT_LIMITS, offeredAction, offerReply, parseQuickAnswer, parseQuickAnswerRaw, questionParts, resumeReply } from './answer';
 
 test('only the final plain proposal is actionable and acceptance never drops a condition', () => {
   expect(offeredAction("The bank is nearby. Shall I bank 10 logs and stop?")).toBe('bank 10 logs and stop');
@@ -54,7 +54,7 @@ test('the question of a report is its last sentence with a question mark', () =>
   expect(askedSentence(' The door\nis locked. ')).toBe('The door is locked.');
 });
 
-describe('questionPrompt', () => {
+describe('questionParts', () => {
   test('states the real limits, the long-task chunks, and a calm answer to insults', () => {
     const { system } = questionParts({ status: '', knowledge: '', history: [], author: 'a', text: 'trade bob' });
     expect(system).toContain(`- Limits: ${BOT_LIMITS}`);
@@ -81,17 +81,16 @@ describe('questionPrompt', () => {
     expect(user).toContain('Skills: Attack 36');
     expect(user).not.toContain('**');
     expect(user).toContain('<question>\n{"from":"alice","is_bot":false,"text":"best axe?"}\n</question>');
-    expect(questionPrompt(base)).toBe(`${system}\n\n${user}`);
   });
 
   test('an empty search says nothing found; card facts come with a note', () => {
-    expect(questionPrompt({ ...base, knowledge: 'No match.' })).toContain('<knowledge>\n(nothing found)\n</knowledge>');
-    expect(questionPrompt({ ...base, extra: 'Bank: 5 logs' })).toContain('A picture with these facts goes with your answer, so keep the answer short:\n<extra>\nBank: 5 logs\n</extra>');
+    expect(questionParts({ ...base, knowledge: 'No match.' }).user).toContain('<knowledge>\n(nothing found)\n</knowledge>');
+    expect(questionParts({ ...base, extra: 'Bank: 5 logs' }).user).toContain('A picture with these facts goes with your answer, so keep the answer short:\n<extra>\nBank: 5 logs\n</extra>');
   });
 
   test('only the last 6 lines with is_bot and the first 1000 characters of the question', () => {
     const history = Array.from({ length: 8 }, (_, i) => ({ author: `u${i}`, isBot: i === 7, text: `line ${i}` }));
-    const p = questionPrompt({ ...base, history, text: 'x'.repeat(1_200) });
+    const p = questionParts({ ...base, history, text: 'x'.repeat(1_200) }).user;
     expect(p).not.toContain('"u1"');
     expect(p).toContain('{"from":"u2","is_bot":false,"text":"line 2"}');
     expect(p).toContain('{"from":"u7","is_bot":true,"text":"line 7"}');

@@ -379,6 +379,8 @@ describe('postChannel', () => {
 });
 
 describe('reactionInput', () => {
+  const anyone = { shouldCheckUser: () => true, allowUser: () => true };
+
   test('short-circuits with shouldCheckUser, fetches partial user, and returns null on error', async () => {
     let fetched = 0;
     const reaction = { message: { id: 'm1' }, emoji: { name: '👍' } } as unknown as MessageReaction;
@@ -390,10 +392,10 @@ describe('reactionInput', () => {
       },
     } as unknown as PartialUser;
 
-    expect(await reactionInput(reaction, partialUser, () => false)).toBeNull();
+    expect(await reactionInput(reaction, partialUser, { shouldCheckUser: () => false, allowUser: () => true })).toBeNull();
     expect(fetched).toBe(0);
 
-    expect(await reactionInput(reaction, partialUser, () => true)).toEqual({
+    expect(await reactionInput(reaction, partialUser, anyone)).toEqual({
       messageId: 'm1',
       userId: 'u1',
       userIsBot: false,
@@ -402,7 +404,7 @@ describe('reactionInput', () => {
     expect(fetched).toBe(1);
 
     const fullUser = { partial: false, id: 'u2', bot: true } as unknown as User;
-    expect(await reactionInput(reaction as unknown as PartialMessageReaction, fullUser)).toEqual({
+    expect(await reactionInput(reaction as unknown as PartialMessageReaction, fullUser, anyone)).toEqual({
       messageId: 'm1',
       userId: 'u2',
       userIsBot: true,
@@ -415,7 +417,7 @@ describe('reactionInput', () => {
         throw new Error('Unknown User');
       },
     } as unknown as PartialUser;
-    expect(await reactionInput(reaction, brokenUser)).toBeNull();
+    expect(await reactionInput(reaction, brokenUser, anyone)).toBeNull();
   });
 
   test('D-04: enforces per-user.id rate limit BEFORE user.fetch()', async () => {
@@ -432,13 +434,13 @@ describe('reactionInput', () => {
       },
     } as unknown as PartialUser;
 
-    expect(await reactionInput(reaction, partialUser, { allowUser })).not.toBeNull();
-    expect(await reactionInput(reaction, partialUser, { allowUser })).not.toBeNull();
-    expect(await reactionInput(reaction, partialUser, { allowUser })).toBeNull();
+    expect(await reactionInput(reaction, partialUser, { ...anyone, allowUser })).not.toBeNull();
+    expect(await reactionInput(reaction, partialUser, { ...anyone, allowUser })).not.toBeNull();
+    expect(await reactionInput(reaction, partialUser, { ...anyone, allowUser })).toBeNull();
     expect(fetches).toBe(2);
 
     now += 5_001;
-    expect(await reactionInput(reaction, partialUser, { allowUser })).not.toBeNull();
+    expect(await reactionInput(reaction, partialUser, { ...anyone, allowUser })).not.toBeNull();
     expect(fetches).toBe(3);
   });
 });

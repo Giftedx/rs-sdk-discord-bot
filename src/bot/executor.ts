@@ -23,7 +23,7 @@ import {
   AUTOPILOT_MAX_FAILURES, goalSummary, goalTarget, shortDuration, type GoalProgress, type GoalSpec,
 } from '../shared/goal';
 import { bounded, errText, WAKE_KINDS, type WakeKind } from '../shared/runtime';
-import { capCodePoints, DISCORD_MAX, hasVisible, wrapXmlData } from '../shared/sanitize';
+import { capCodePoints, DISCORD_MAX, hasVisible, oneLine, wrapXmlData } from '../shared/sanitize';
 import { formatWorldStateSummary } from '../../vendor/rs-sdk/sdk/formatter';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import { boxLockKey } from './config';
@@ -42,7 +42,6 @@ import {
 } from './receipt';
 import { callPlayer, deliverResult, keepWorkMessage, keptWorkMessage, requestHead, resultShown, rowDisplayText, savedResult, settleWorkMessage } from './work-message';
 
-export { rowDisplayText };
 export type { RunningInstruction };
 
 const TURN_TIMEOUT_MS = 5 * 60_000;
@@ -127,8 +126,6 @@ export function jobSignal(instruction: AbortSignal): JobSignal {
     dispose() { instruction.removeEventListener('abort', onAbort); },
   };
 }
-
-const oneLine = (s: string, max: number): string => capCodePoints(s.replace(/\s+/g, ' ').trim(), max);
 
 /** The "Last instruction" part of the wake context: what a player asked last, and how it ended. */
 export function lastInstructionText(row: { wake?: string; text: string; summary: string | null; status: string; outcome?: string } | null): string | null {
@@ -1147,7 +1144,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       };
       const end = saveResult(run, result, !!questList);
       if (isReview) {
-        const snippet = capCodePoints(cleanUntrusted(result.summary).replace(/\s+/g, ' ').trim(), 240);
+        const snippet = oneLine(cleanUntrusted(result.summary), 240);
         ctx.advLog?.add(`📝 ${WAKE_LABELS.review} (${end.ended}): ${snippet || 'Done.'}`);
         return;
       }

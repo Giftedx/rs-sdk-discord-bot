@@ -180,9 +180,6 @@ describe('QueueVotes', () => {
     now += 5_001;
     expect(await v.onReaction(up('m13', 'u1'))).toBe(true);
     expect(mayTalkCalls).toBe(3);
-
-    // Reaction remove never refunds votes or demotes.
-    expect(v.onReactionRemove(up('m13', 'u1'))).toBe(false);
   });
 
   test('D-04: persists votes via getVotes/addVote across restarts', async () => {

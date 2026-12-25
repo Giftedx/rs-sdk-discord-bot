@@ -66,15 +66,20 @@ describe('discordClientOptions', () => {
 describe('bounded caches in bot helpers, icons, and posts', () => {
   test('createAdmission prunes expired users and enforces maxTrackedUsers', () => {
     let t = 1_000;
-    const admit = createAdmission({ max: 10, userCooldownMs: 1_000, now: () => t, maxTrackedUsers: 4 });
+    const { check, commit } = createAdmission({ max: 10, userCooldownMs: 1_000, now: () => t, maxTrackedUsers: 4 });
+    const admit = (user: string) => {
+      const result = check(user, 'hi', 0);
+      if (result.ok) commit(user);
+      return result;
+    };
     for (let i = 0; i < 6; i++) {
-      expect(admit(`u${i}`, 'hi', 0).ok).toBe(true);
+      expect(admit(`u${i}`).ok).toBe(true);
     }
     // u0 and u1 were evicted by the cap, so u0 is admitted again immediately while u5 is on cooldown.
-    expect(admit('u5', 'hi', 0)).toEqual({ ok: false, reason: 'cooldown' });
-    expect(admit('u0', 'hi', 0).ok).toBe(true);
+    expect(admit('u5')).toEqual({ ok: false, reason: 'cooldown' });
+    expect(admit('u0').ok).toBe(true);
     t += 2_000;
-    expect(admit('u5', 'hi', 0).ok).toBe(true);
+    expect(admit('u5').ok).toBe(true);
   });
 
   test('createRateLimit evicts expired buckets and bounds tracked keys', () => {

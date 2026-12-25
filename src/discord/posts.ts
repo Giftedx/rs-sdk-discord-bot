@@ -170,13 +170,12 @@ export function isMajorTotalLevel(total: number): boolean {
 export function isMilestone(e: GameEvent, levels: readonly number[] = MILESTONE_LEVELS): boolean {
   if (e.kind === 'level_up') return passedMilestone(e, levels) !== null;
   if (e.kind === 'total_level') return isMajorTotalLevel(e.total);
-  return e.kind === 'death' || e.kind === 'instruction_done' || e.kind === 'quest';
+  return e.kind === 'death' || e.kind === 'quest';
 }
 
 export function postText(e: GameEvent, levels: readonly number[] = MILESTONE_LEVELS): string {
   if (e.kind === 'level_up') return levelsText([e], levels);
   if (e.kind === 'total_level') return `🏆 Total level ${e.total}!${thanks([e.by])}`;
-  if (e.kind === 'instruction_done') return `Receipt: ${eventText(e)}`;
   if (e.kind === 'quest') return `📜🎉 Quest complete${e.name ? `: **${e.name}**!` : '! Another one for the quest log.'}${thanks([e.by]) || ' Nice work, team!'}`;
   return eventText(e);
 }

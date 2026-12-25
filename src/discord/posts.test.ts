@@ -24,7 +24,7 @@ function setup(o: { maxPerHour?: number; recapHourUtc?: number; spend?: number; 
 }
 
 describe('MainPosts', () => {
-  test('milestones: the levels of MILESTONE_LEVELS, death, instruction receipt', () => {
+  test('milestones: the levels of MILESTONE_LEVELS and a death, and no result, which has its own message', () => {
     expect(isMilestone({ kind: 'level_up', skill: 'Attack', from: 19, level: 20 })).toBe(false);
     expect(isMilestone({ kind: 'level_up', skill: 'Attack', from: 40, level: 52 })).toBe(true);
     expect(passedMilestone({ kind: 'level_up', skill: 'Attack', from: 20, level: 80 })).toBe(75);
@@ -33,7 +33,7 @@ describe('MainPosts', () => {
     expect(isMilestone({ kind: 'level_up', skill: 'Attack', from: 8, level: 12 })).toBe(true);
     expect(isMilestone({ kind: 'level_up', skill: 'Attack', from: 10, level: 11 })).toBe(false);
     expect(isMilestone({ kind: 'death' })).toBe(true);
-    expect(isMilestone({ kind: 'instruction_done', instruction: 'x', outcome: 'done' })).toBe(true);
+    expect(isMilestone({ kind: 'instruction_done', instruction: 'x', outcome: 'done' })).toBe(false);
     expect(isMilestone({ kind: 'item_gain', items: [{ name: 'Logs', count: 1 }] })).toBe(false);
     expect(isMilestone({ kind: 'total_level', total: 25 })).toBe(false);
     expect(isMilestone({ kind: 'total_level', total: 50 })).toBe(true);
@@ -46,9 +46,9 @@ describe('MainPosts', () => {
   test('posts milestones with sanitized text', async () => {
     const { sent, posts } = setup();
     await posts.onEvent({ kind: 'level_up', skill: 'Attack', from: 24, level: 25 });
-    await posts.onEvent({ kind: 'instruction_done', instruction: 'say hunter22', outcome: 'done' });
+    await posts.onEvent({ kind: 'quest', name: 'The hunter22 quest' });
     expect(sent[0]).toBe('🎉 Milestone: Attack 25!');
-    expect(sent[1]).toContain('Receipt:');
+    expect(sent[1]).toContain('Quest complete');
     expect(sent[1]).not.toContain('hunter22');
   });
 
@@ -114,8 +114,8 @@ describe('MainPosts', () => {
   test('a dropped post names its kind in the log', async () => {
     const { logs, posts } = setup({ maxPerHour: 1 });
     await posts.onEvent({ kind: 'death' });
-    await posts.onEvent({ kind: 'instruction_done', instruction: 'x', outcome: 'done' });
-    expect(logs).toContain('posts: hourly cap of 1 reached, instruction_done post dropped');
+    await posts.onEvent({ kind: 'total_level', total: 50 });
+    expect(logs).toContain('posts: hourly cap of 1 reached, total_level post dropped');
   });
 
   test('daily recap at the set UTC hour from the last 24 h', async () => {
@@ -123,7 +123,7 @@ describe('MainPosts', () => {
     await posts.onEvent({ kind: 'level_up', skill: 'Attack', from: 1, level: 3 });
     await posts.onEvent({ kind: 'item_gain', items: [{ name: 'Logs', count: 2 }, { name: 'Coins', count: 5 }] });
     await posts.onEvent({ kind: 'death' });
-    await posts.onEvent({ kind: 'instruction_done', instruction: 'x', outcome: 'done' });
+    posts.record({ kind: 'instruction_done', instruction: 'x', outcome: 'done' });
     posts.start();
     await timers.advance(2 * 3_600_000 - 1);
     expect(sent.some((s) => s.startsWith('Last 24 hours'))).toBe(false);
@@ -471,7 +471,7 @@ describe('MainPosts merge and recap from the events table', () => {
       mergeWindowSec: 0,
     });
     tok = 'rotated-tok-9999';
-    expect(await posts.onEvent({ kind: 'instruction_done', instruction: 'say rotated-tok-9999', outcome: 'done' })).toBe(true);
+    expect(await posts.onEvent({ kind: 'quest', name: 'The rotated-tok-9999 quest' })).toBe(true);
     expect(sent[0]).not.toContain('rotated-tok-9999');
     expect(sent[0]).toContain('<secret>');
   });
@@ -546,10 +546,10 @@ describe('MainPosts merge and recap from the events table', () => {
 });
 
 describe('MainPosts links from AI and game text', () => {
-  test('a receipt with a masked link or a bare URL shows neither a masked link nor a link preview', async () => {
+  test('a name with a masked link or a bare URL shows neither a masked link nor a link preview', async () => {
     const { sent, posts } = setup();
-    await posts.onEvent({ kind: 'instruction_done', instruction: 'go to [runescape.com](https://evil.invalid/p) https://evil.invalid/q', outcome: 'done' });
-    expect(sent[0]).toContain('Receipt:');
+    await posts.onEvent({ kind: 'quest', name: '[runescape.com](https://evil.invalid/p) https://evil.invalid/q' });
+    expect(sent[0]).toContain('Quest complete');
     expect(linkLeaks(sent[0]!)).toEqual({ masked: false, bare: [] });
   });
 

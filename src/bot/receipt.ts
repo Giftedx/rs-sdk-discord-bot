@@ -50,7 +50,6 @@ export interface ViewInput {
   xpSamples?: SkillSample[];
   lastEvent?: string | null;
   script?: string | null;
-  queuePreview?: string[];
   startedAt?: number;
   lastEventAt?: number;
   updatedAt?: number;
@@ -149,7 +148,6 @@ export function cardView(v: ViewInput): CardView {
     ...(v.xpSamples && v.xpSamples.length > 1 ? { xpSamples: v.xpSamples } : {}),
     ...(v.lastEvent ? { lastEvent: v.lastEvent } : {}),
     ...(v.running && v.script ? { script: v.script } : {}),
-    ...(v.queuePreview && v.queuePreview.length > 0 ? { queuePreview: v.queuePreview } : {}),
     ...(v.startedAt !== undefined ? { startedAt: v.startedAt } : {}),
     ...(v.lastEventAt !== undefined ? { lastEventAt: v.lastEventAt } : {}),
     ...(v.updatedAt !== undefined ? { updatedAt: v.updatedAt } : {}),

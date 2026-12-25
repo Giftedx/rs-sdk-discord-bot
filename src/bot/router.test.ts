@@ -19,7 +19,7 @@ import { loadBotConfig } from './config';
 import { bankSeen, geSeen, INFO_KINDS, shopSeen, tradeSeen } from './info-cards';
 import { createQuestBook } from './quests';
 import type { GuildContext } from './guild-context';
-import { rowDisplayText } from './executor';
+import { rowDisplayText } from './work-message';
 import { ANSWER_BTN_PREFIX, ANSWER_MODAL_PREFIX, BOARD_BTN_ID, STOP_BTN_PREFIX } from './next-moves';
 import { createItemIdBook } from './receipt';
 import { drawInspection, inspectionArt, nearbyPoints } from './inspection-art';

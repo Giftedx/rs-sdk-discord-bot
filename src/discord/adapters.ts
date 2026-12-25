@@ -16,7 +16,6 @@ import {
   type ThreadChannel,
   type User,
 } from 'discord.js';
-import { createRateLimit } from '../shared/concurrency';
 import { asBuffer } from '../shared/runtime';
 import type { LogThread, LogThreadHost } from './adventure-log';
 import type { PostChannel } from './posts';
@@ -184,28 +183,22 @@ export function postChannel(channel: TextChannel): PostChannel {
   };
 }
 
-const defaultReactionLimiter = createRateLimit(5, 10_000, Date.now, 512);
-
 export interface ReactionInputOptions {
-  shouldCheckUser?: (messageId: string, emoji: string | null) => boolean;
-  allowUser?: (userId: string) => boolean;
+  shouldCheckUser: (messageId: string, emoji: string | null) => boolean;
+  allowUser: (userId: string) => boolean;
 }
 
 /** Maps a messageReactionAdd event to the input of QueueVotes.onReaction without fetching the message. */
 export async function reactionInput(
   reaction: MessageReaction | PartialMessageReaction,
   user: User | PartialUser,
-  shouldCheckUserOrOpts?: ((messageId: string, emoji: string | null) => boolean) | ReactionInputOptions,
+  { shouldCheckUser, allowUser }: ReactionInputOptions,
 ): Promise<ReactionInput | null> {
   try {
     const messageId = reaction.message.id;
     const emoji = reaction.emoji.name;
-    const opts = typeof shouldCheckUserOrOpts === 'function'
-      ? { shouldCheckUser: shouldCheckUserOrOpts }
-      : (shouldCheckUserOrOpts ?? {});
-    if (opts.shouldCheckUser && !opts.shouldCheckUser(messageId, emoji)) return null;
-    const allow = opts.allowUser ?? defaultReactionLimiter;
-    if (typeof user.id === 'string' && user.id.length > 0 && !allow(user.id)) return null;
+    if (!shouldCheckUser(messageId, emoji)) return null;
+    if (typeof user.id === 'string' && user.id.length > 0 && !allowUser(user.id)) return null;
     const u = user.partial ? await user.fetch() : user;
     return { messageId, userId: u.id, userIsBot: u.bot, emoji };
   } catch {

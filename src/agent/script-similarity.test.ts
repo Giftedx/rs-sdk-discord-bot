@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { coordinates, findSimilarScripts, inferCategory, literalNames, scriptSimilarity, wordTokens } from './script-similarity';
+import { coordinates, findSimilarScripts, inferCategory, literalNames, wordTokens } from './script-similarity';
 
 describe('script similarity', () => {
   test('tokens drop stop words and plural s; coordinates and literal names come from code', () => {
@@ -12,7 +12,7 @@ describe('script similarity', () => {
     const a = { name: 'thief-bench', description: 'Pickpocket knights of Ardougne near the bench', code: 'await bot.walkTo(2669, 3310);\nsdk.findNearbyNpc(/knight of ardougne/i);' };
     const b = { name: 'thief-bench2', description: 'Pickpocket knights, Ardougne bench, args.target', code: 'await bot.walkTo(2668, 3311);\nsdk.findNearbyNpc(/knight of ardougne/i);' };
     const c = { name: 'walk-to', description: 'Walk to a named place', code: 'await bot.walkTo(3210, 3424);' };
-    const ab = scriptSimilarity(a, b);
+    const ab = findSimilarScripts(a, [b])[0]!;
     expect(ab.score).toBeGreaterThan(0.5);
     expect(ab.reasons).toEqual([
       'name shares thief, bench',
@@ -20,7 +20,6 @@ describe('script similarity', () => {
       'same coordinates (2669, 3310)',
       'same names in code: knight, ardougne',
     ]);
-    expect(scriptSimilarity(a, c).score).toBeLessThan(0.3);
     expect(findSimilarScripts(b, [a, b, c]).map(s => s.name)).toEqual(['thief-bench']);
   });
 

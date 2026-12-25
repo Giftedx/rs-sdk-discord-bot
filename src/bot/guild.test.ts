@@ -2859,7 +2859,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     db.close();
   });
 
-  test('F-018: cleans secrets and account names before slicing at queuePreview (~40), confirmDestructive (~140), and Working on/Done (~250)', async () => {
+  test('F-018: cleans secrets and account names before slicing at the queue lines of the card (~40), confirmDestructive (~140), and Working on/Done (~250)', async () => {
     const secret = 'sk-secret-boundary-token';
     const account = 'hero42acct';
     const { sh, gCfg, db, discord, channelSent, channelEdits } = makeFixture({
@@ -2902,7 +2902,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     expect(confirmText).not.toContain('sk-secret');
     expect(confirmText).not.toContain('hero42');
 
-    // 2. queuePreview boundary around char 40 when votes > 0.
+    // 2. The boundary of a queue line around char 40 when votes > 0.
     guild.setPaused(true);
     const q1 = db.enqueueInstruction(gCfg.name, 'alice', `${'q'.repeat(34)}${secret}`, 'instruction', { userId: 'u1' });
     const q2 = db.enqueueInstruction(gCfg.name, 'bob', `${'r'.repeat(35)}😀${account}`, 'instruction', { userId: 'u2' });
@@ -3329,7 +3329,12 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
 
   test('createAdmission checks text, cooldown, queue length, and per-user waiting limit', () => {
     let t = 0;
-    const admit = createAdmission({ max: 5, userCooldownMs: 1_000, now: () => t, maxPerUser: 2 });
+    const { check, commit } = createAdmission({ max: 5, userCooldownMs: 1_000, now: () => t, maxPerUser: 2 });
+    const admit = (user: string, text: string, waiting: number, own?: number) => {
+      const result = check(user, text, waiting, own);
+      if (result.ok) commit(user);
+      return result;
+    };
     expect(admit('u', '  ', 0)).toEqual({ ok: false, reason: 'empty' });
     expect(admit('u', 'x'.repeat(MAX_INSTRUCTION_CHARS + 1), 0)).toEqual({ ok: false, reason: 'too_long' });
     expect(admit('u', ' chop ', 0, 0)).toEqual({ ok: true, text: 'chop' });
@@ -3471,7 +3476,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
   });
 
   test('F-027: attach checks fetchArchived when active threads miss log/gallery threads', async () => {
-    const { sh, gCfg, db, discord, channelSent } = makeFixture({
+    const { sh, gCfg, db, discord } = makeFixture({
       fetchActiveThreads: () => [],
       fetchArchivedThreads: () => [
         { id: 'arch-log', name: 'adventure-log', parentId: gCfg.channelId, url: 'https://discord.com/channels/g/arch-log' },
@@ -4071,7 +4076,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
   });
 
   test('F-037: attach() resolves archived threads beyond page 1 via logThreadHost', async () => {
-    const { sh, gCfg, db, discord, channel, channelSent } = makeFixture();
+    const { sh, gCfg, db, discord, channel } = makeFixture();
     (channel.threads as unknown as { fetchArchived: (opts?: { before?: unknown }) => Promise<unknown> }).fetchArchived = async opts => {
       const isPage1 = !opts?.before;
       const list = isPage1
@@ -4484,7 +4489,6 @@ describe('operator control of AI timers', () => {
       timers.map(t => `Cancel timer (${new Date(t.due).toISOString().slice(11, 16)} UTC): ${t.note}`),
     );
     expect(timerButtons.map(b => b.custom_id)).toEqual(timers.map(t => `${CANCEL_TIMER_BTN_PREFIX}${t.id}`));
-    const last = timers.at(-1)!;
     const dropId = timerButtons.at(-1)!.custom_id!;
 
     const refused: Payload[] = [];

@@ -24,8 +24,6 @@ export interface ActionPolicy { check(action: unknown, ctx: PolicyContext): Verd
 
 // The logout button of the client. Only gamelink logs the account out (game-tab.ts), never a job.
 export const LOGOUT_COMPONENT = 2458;
-// Wire p2 / LocType.idx g2 bound (LocType.numDefinitions is loaded dynamically from the game server).
-export const MAX_LOC_ID = 0xffff;
 const INVENTORY_INTERFACE_ID = 3214;
 const MAX_DIALOG_PAGE_ID_LEN = 256;
 const MAX_GE_QUERY_LEN = 48;

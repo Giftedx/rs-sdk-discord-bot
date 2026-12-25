@@ -169,12 +169,6 @@ const NORMALIZED_DESTINATIONS = new Map<string, HelperPoint>(
   Object.entries(SAFE_DESTINATIONS).map(([k, v]) => [normalizeDestKey(k), v]),
 );
 
-let worldOverride: WorldKnowledge | null = null;
-/** Replaces the knowledge/world reader (tests only). Pass null to restore the committed data. */
-export function setWorldKnowledgeForTests(wk: WorldKnowledge | null): void {
-  worldOverride = wk;
-}
-const world = (): WorldKnowledge => worldOverride ?? worldKnowledge();
 
 export interface ResolvedDestination extends HelperPoint {
   plane: number;
@@ -205,7 +199,7 @@ export function resolvePlace(name: string, sdk?: Pick<HelperSdk, 'getState'> & P
   const safeKey = SAFE_DESTINATIONS[name.trim().toLowerCase()] ? name.trim().toLowerCase() : key;
   const safe = SAFE_DESTINATIONS[name.trim().toLowerCase()] ?? NORMALIZED_DESTINATIONS.get(key);
   if (safe) return { x: safe.x, z: safe.z, plane: 0, label: safeKey, from: `safe:${safeKey}` };
-  const place = resolvePlaceName(world(), name);
+  const place = resolvePlaceName(worldKnowledge(), name);
   return place ? { x: place.x, z: place.z, plane: place.p, label: place.label, from: place.from } : null;
 }
 
@@ -238,7 +232,7 @@ function islandAt(
 
 /** The island id ('karamja', 'entrana', ...) of a surface tile, or 'mainland'. */
 export function islandOf(x: number, z: number): string {
-  const areas = world().areas();
+  const areas = worldKnowledge().areas();
   return islandAt(areas, areaByIdMap(areas), x, z);
 }
 
@@ -349,7 +343,7 @@ export function nearestSites(
   const from = opts.from ?? (p ? { x: p.worldX, z: p.worldZ, plane: p.level ?? 0 } : null);
   if (!from) return [];
   const fromPlane = from.plane ?? 0;
-  const wk = world();
+  const wk = worldKnowledge();
   const areas = wk.areas();
   const areasById = areaByIdMap(areas);
   const q = parseSiteQuery(kind);
@@ -440,7 +434,7 @@ export function nearestBank(
     const b = nearestBankCoord(from.x, from.z, plane);
     return { ...b, cost: b.distance, toll: false, id: `regions:${b.name}` };
   }
-  const wk = world();
+  const wk = worldKnowledge();
   const areas = wk.areas();
   const areasById = areaByIdMap(areas);
   const ctx = { skill: skillOf(sdk), coins: coinCount(sdk) };
@@ -474,7 +468,7 @@ export function nearestBank(
 export function findBank(name: string): WorldBankResult | null {
   const key = normalizeDestKey(name).replace(/ bank$/, '');
   if (!key) return null;
-  const b = world().banks().find(bank => normalizeDestKey(bank.name).replace(/ bank$/, '') === key);
+  const b = worldKnowledge().banks().find(bank => normalizeDestKey(bank.name).replace(/ bank$/, '') === key);
   return b ? { name: b.name.replace(/ bank$/i, ''), x: b.x, z: b.z, plane: b.p, distance: 0, cost: 0, toll: false, id: b.id } : null;
 }
 
@@ -488,7 +482,7 @@ export async function crossTollGate(
   sdk: Pick<HelperSdk, 'getState'> & Partial<HelperSdk>,
   opts: { deadline?: number; signal?: AbortSignal; log?: (line: string) => void } = {},
 ): Promise<{ ok: boolean; paid: boolean; message: string }> {
-  const data = world().crossings().find(c => /al kharid toll/i.test(c.label));
+  const data = worldKnowledge().crossings().find(c => /al kharid toll/i.test(c.label));
   const fee = data?.coins ?? 10;
   const answers = (data?.choices.length ? data.choices : ['Yes, ok.']).map(c => normalizeDestKey(c));
   const toll = AL_KHARID_TOLL;
@@ -1488,7 +1482,7 @@ export async function ensureBank(
 ): Promise<{ ok: boolean; bank: NearestBankResult | null; message: string }> {
   const named = opts.bank?.trim() ? findBank(opts.bank) : null;
   if (opts.bank?.trim() && !named) {
-    return { ok: false, bank: null, message: `unknown bank "${opts.bank}": known banks are ${world().banks().map(b => b.name).join(', ')}` };
+    return { ok: false, bank: null, message: `unknown bank "${opts.bank}": known banks are ${worldKnowledge().banks().map(b => b.name).join(', ')}` };
   }
   const bank = named ?? nearestBank(sdk);
   if (sdk.isBankOpen?.() || sdk.getState()?.bank?.isOpen) {

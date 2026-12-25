@@ -85,6 +85,9 @@ export function sliceCodePoints(text: string, max: number): string {
   return Array.from(well).slice(0, max).join('');
 }
 
+/** The text on one line, cut at `max` code points. */
+export const oneLine = (text: string, max: number): string => capCodePoints(text.replace(/\s+/g, ' ').trim(), max);
+
 /** Caps `text` to at most `max` Unicode code points, appending `ellipsis` when truncated. */
 export function capCodePoints(text: string, max: number, ellipsis = '…'): string {
   if (max <= 0) return '';
