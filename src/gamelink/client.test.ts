@@ -828,12 +828,14 @@ describe('gamelink client', () => {
     let stateSeq = 1;
     const stateAt = 1_000;
     let stateGets = 0;
+    let statesHeld = 0; // the client asks for the status again only after it stored the last state
     let payload = { tick: 1 };
     const srv = Bun.serve({
       unix: sock,
       fetch(req) {
         const path = new URL(req.url).pathname;
         if (path.endsWith('/status')) {
+          statesHeld = stateGets;
           return Response.json({
             account: 'abc', serverHost: 'h1', proxyPort: 7790, bootToken: 'bt',
             tab: 'in_game', tabReason: null, actionsInFlight: 0,
@@ -871,7 +873,7 @@ describe('gamelink client', () => {
       // Same-ms update (stateAt identical, stateSeq incremented): must fetch GET /state again.
       stateSeq = 2;
       payload = { tick: 2 };
-      for (let i = 0; i < 200 && stateGets < 2; i++) await Bun.sleep(10); // exits at the first refetch; the slack covers a loaded machine
+      for (let i = 0; i < 200 && statesHeld < 2; i++) await Bun.sleep(10); // exits at the first refetch; the slack covers a loaded machine
       expect(stateGets).toBe(2);
       expect(stateParseCount).toBe(0);
 
