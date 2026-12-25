@@ -54,6 +54,7 @@ const REFUSAL_REPLIES_PER_GUILD_MINUTE = 10;
 // gets one notice per window instead of silence (2026-11-28: 23 messages dropped with no reply).
 const SORT_FAILED_NOTICE_MS = 30 * 60_000;
 export const SORT_FAILED_NOTICE = 'I could not read that message, so I may have missed a request. React 🤖 to it or mention me to send it for sure, or try again in a few minutes.';
+const SORT_NEEDS_OPERATOR_NOTICE = 'I cannot read messages right now, so I may have missed a request. The operator has to fix my AI access first.';
 // The author of a message that the bot did not take can react 🤖 to send it as a mention, once,
 // within this window (2026-12-03: "get all the items you need for goblin diplomacy" sorted as chat).
 export const PROMOTE_WINDOW_MS = 10 * 60_000;
@@ -1000,7 +1001,7 @@ export function createGuildRouter(ctx: GuildContext) {
     if (!addr.toBot) {
       remember();
       // Only an API error: a reply that could not be parsed is often a one-off on chat between people.
-      if (addr.apiError && sortFailedNoticeLimit(guildCfg.name)) await reply(SORT_FAILED_NOTICE);
+      if (addr.apiError && sortFailedNoticeLimit(guildCfg.name)) await reply(addr.needsOperator ? SORT_NEEDS_OPERATOR_NOTICE : SORT_FAILED_NOTICE);
       return;
     }
     // Only a message for the bot gets the one-time welcome: chat between people stays quiet.
@@ -1008,7 +1009,7 @@ export function createGuildRouter(ctx: GuildContext) {
 
     if (addr.failed) {
       if (!isPlainStop(text)) {
-        await tooSoon('Sorry, I cannot understand messages right now. Try again in a minute.');
+        await tooSoon(`Sorry, I cannot understand messages right now. ${addr.needsOperator ? 'The operator has to fix my AI access first.' : 'Try again in a minute.'}`);
         return;
       }
       addr.kind = 'stop';

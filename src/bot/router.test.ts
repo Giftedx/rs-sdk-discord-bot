@@ -884,9 +884,12 @@ describe('createGuildRouter', () => {
     fx.db.close();
   });
 
-  test('a plain message that cannot be sorted gets one notice per window, not silence', async () => {
+  test.each([
+    ['400 You have reached your specified API usage limits.', 'The operator has to fix my AI access first.'],
+    ['529 Overloaded', SORT_FAILED_NOTICE],
+  ])('a plain message that cannot be sorted gets one notice per window, not silence: %s', async (error, notice) => {
     const fx = makeRouterFixture({
-      anthropicCreate: async () => { throw new Error('400 You have reached your specified API usage limits.'); },
+      anthropicCreate: async () => { throw new Error(error); },
     });
     const replies: string[] = [];
     const mkMsg = (id: string, uid: string) => ({
@@ -900,7 +903,8 @@ describe('createGuildRouter', () => {
 
     await fx.router.onMessage(mkMsg('m1', 'u1'), 'chop some oak logs', false, async () => [], 'bot');
     await fx.router.onMessage(mkMsg('m2', 'u2'), 'and bank them', false, async () => [], 'bot');
-    expect(replies).toEqual([SORT_FAILED_NOTICE]);
+    expect(replies).toHaveLength(1);
+    expect(replies[0]).toEndWith(notice);
     expect(fx.db.countWaiting(fx.ctx.guildCfg.name)).toBe(0);
     fx.db.close();
   });

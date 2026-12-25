@@ -3,6 +3,7 @@
 // model reads the message with the recent lines before it and answers in JSON.
 import { capCodePoints, wrapXmlData } from '../shared/sanitize';
 import { INFO_KINDS, type InfoKind } from './info-cards';
+import { needsOperator } from './model-watch';
 
 export type MessageKind = 'instruction' | 'question' | 'stop' | 'none';
 
@@ -15,6 +16,8 @@ export interface Addressee {
   failed?: true;
   // The model call threw (API error or limit), not a reply that could not be parsed.
   apiError?: true;
+  // Only the operator can end the error: the key, its limit or the model.
+  needsOperator?: true;
 }
 
 // A message that starts with a plain stop word. When the model call fails or hits rate limit, a direct
@@ -192,6 +195,6 @@ export async function classifyMessageWithSystem(
     }
   } catch (err) {
     log?.(`message sort failed: ${err instanceof Error ? err.message : String(err)}`);
-    return { ...parseAddressee('', input.direct), failed: true, apiError: true };
+    return { ...parseAddressee('', input.direct), failed: true, apiError: true, ...(needsOperator(err) ? { needsOperator: true as const } : {}) };
   }
 }

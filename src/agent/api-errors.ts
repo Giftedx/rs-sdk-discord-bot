@@ -161,7 +161,8 @@ export function sanitizeApiErrorSummary(err: unknown): string {
   const status = extractApiStatus(err);
   if (status === 429) return 'The AI service is temporarily rate-limited. Please try again shortly.';
   if (status === 529) return 'The AI service is temporarily overloaded. Please try again shortly.';
-  if (status === 401 || status === 403) return 'AI authentication failed. Check the server API key configuration.';
+  if (status === 401 || status === 403) return 'The AI service refused my key. The operator has to fix that first.';
+  if (status === 404) return 'The AI service does not know the model in my settings. The operator has to fix that first.';
   if (status === 400) return 'The AI request was rejected (invalid input or context limit).';
   if (status !== null && status >= 500) return 'The AI service had a temporary server error. Please try again.';
   return 'The AI call failed due to an unexpected error.';
