@@ -269,10 +269,14 @@ export function observeBank(bank: BankObservations | undefined, state: InfoState
     }
   }
   if (isOpen) bank.opened = true;
-  if (!counts) return;
+  if (!counts) {
+    // The first counts come from a visit during the work then.
+    if (start) bank.before = false;
+    return;
+  }
   if (!bank.first) {
     bank.first = counts;
-    bank.before = start || !isOpen;
+    bank.before ??= start || !isOpen;
   }
   const same = bank.last?.size === counts.size && [...counts].every(([name, n]) => bank.last!.get(name) === n);
   // The bot looks every few seconds. New counts at a closed bank mean that a visit ended since the last look.

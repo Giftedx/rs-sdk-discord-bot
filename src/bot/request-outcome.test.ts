@@ -129,6 +129,9 @@ describe('checkCompletion proves the short requests that players write', () => {
     expect(run('bank 20 oak logs', { bank: late }, empty)?.finishStatus).toBe('unverified');
     expect(run('bank 20 oak logs', {}, empty, 0, addStepProgress(undefined, { bank: late }))?.finishStatus).toBe('unverified');
     expect(run('bank 12 oak logs', { bank: late }, empty)).toBeNull();
+    // After a login the bot does not know the bank. It sees the deposit only when the account opens the bank again.
+    const again = looks([false, {}, { 'Oak logs': 20 }], [false, { 'Oak logs': 20 }, {}], [true, { 'Oak logs': 20 }, {}]);
+    expect(run('bank 20 oak logs', { bank: again }, empty)?.finishStatus).toBe('unverified');
   });
 
   test('an empty backpack from before the deposit proves nothing', () => {
