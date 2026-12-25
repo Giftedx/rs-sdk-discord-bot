@@ -80,7 +80,7 @@ All requests came from one player. These parts have tests but no live record yet
 
 ## How it works
 
-1. The [router](src/bot/router.ts) checks who may ask. A question gets an answer. An instruction enters the shared queue.
+1. The [router](src/bot/router.ts) checks who may ask. A question gets an answer. A request enters the shared queue.
 2. The [agent](src/agent/loop.ts) searches [game guides](knowledge/), writes TypeScript or reuses a [saved script](src/agent/store.ts). The box runs its jobs under a separate Unix user.
 3. In split mode, [gamelink](src/gamelink/link.ts) alone holds the game password. Its [proxy](src/gamelink/policy.ts) refuses actions aimed at other players, such as a trade or an attack, and limits chat.
 4. The bot [detects changes](src/events/diff.ts), compares them with the request and posts the [receipt](src/bot/receipt.ts).

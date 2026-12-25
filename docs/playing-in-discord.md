@@ -13,7 +13,7 @@ If your guild needs the bot, ask the person who runs it to [review the hosting r
 
 1. Use `/help` or choose **How to Play** on the status card. Some examples match the account’s levels, even while it rests.
 2. Use `/status` to check the current work and queue.
-3. Mention the bot and say `Chop trees near Lumbridge and bank the logs`. A new account can do this. Oak logs need level 15 Woodcutting. You can also use the **instruction** option of `/queue`.
+3. Mention the bot and say `Chop trees near Lumbridge and bank the logs`. A new account can do this. Oak logs need level 15 Woodcutting. You can also use the **request** option of `/queue`.
 4. Watch for **Working on**. The bot edits that message as it plays. If the request has to wait, check `/queue`.
 5. Read the [receipt](cards.md#follow-a-request). **The game shows** lists what the bot checked in the game.
 6. Choose a button under the result, or **What next?** for more ideas.
@@ -44,6 +44,7 @@ A short request turns **Working on** into the result. When the end comes two min
 | **Done** or **Request complete** | Compare the reported result with your request. Check `/goal` separately for a shared goal. |
 | **Unsuccessful** | The bot tried and fell short. Check what happened. Then choose **Try again** or change the plan. |
 | **Unverified** | You get the report, but the bot could not check all of it in the game. Look at the account first. The button for this request sends the whole request again. |
+| **Not started** | The game, or a used-up budget, kept the bot from starting. The message says why. Choose **Try again** when the status card says **Ready**. |
 | **Stopped** or **Failed** (receipt shows **Request stopped** or **Request failed**) | Check for changes that took place before the interruption or error. |
 
 ### What the game shows
