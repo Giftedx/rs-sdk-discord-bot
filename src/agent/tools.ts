@@ -159,7 +159,7 @@ function baseTools(maxS = maxJobS(undefined)): Anthropic.Beta.BetaTool[] {
     },
     {
       name: 'find_source',
-      description: 'Find where to get a rev-289 item: shops selling it, ground spawns, NPC drops with their odds, and shared drop tables (herbs, gems, rare drop table), sorted nearest-first when position is known.',
+      description: 'Find where to get a rev-289 item: shops selling it, ground spawns, NPC drops with their odds, and shared drop tables (herbs, gems, rare drop table, clue scrolls), sorted nearest-first when position is known. It does not list gathering spots (rocks, trees, fishing, picking): use lookup_game_data with kind "site" for them.',
       input_schema: obj({ item: { type: 'string' } }, ['item']),
     },
     {
