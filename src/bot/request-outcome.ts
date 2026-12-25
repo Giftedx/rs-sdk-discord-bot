@@ -545,7 +545,9 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
     }
   }
 
-  const slayer = slayerTask(text, f);
+  // "Get a Slayer task, then finish it."
+  const isIt = /^(?:finish|complete|do) (?:it|(?:the|this|that) (?:task|assignment))$/.test(text) && /^get .*\bslayer (?:task|assignment)$/.test(parts[i - 1] ?? '');
+  const slayer = slayerTask(isIt ? 'finish the slayer task' : text, f);
   if (slayer) return slayer;
 
   const buy = /^buy ((?:(?! for | and |,).)+) for (?:up to |at most |no more than )?(\d+) (?:coins?|gp)$/.exec(text);

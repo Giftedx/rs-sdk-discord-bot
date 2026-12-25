@@ -155,6 +155,12 @@ describe('checkCompletion proves the short requests that players write', () => {
     expect(run('get a slayer task, then finish the slayer task', { slayer: ['done', 'assigned', 'done'] }, null)).toBeNull();
     // The task that ended was the old one.
     expect(run('get a slayer task, then finish the slayer task', { slayer: ['done', 'assigned'] }, null)?.finishStatus).toBe('unverified');
+    for (const request of ['get a slayer task, then finish it', 'get a new slayer task. go do it', 'get a slayer task, then complete the task']) {
+      expect([request, run(request, { slayer: ['assigned', 'done'] }, null)]).toEqual([request, null]);
+      expect([request, run(request, { slayer: ['done', 'assigned'] }, null)?.finishStatus]).toEqual([request, 'unverified']);
+    }
+    // Here "it" is no new Slayer task.
+    for (const request of ['get 10 mining, then finish it', 'do a slayer task, then finish it']) expect(proofOf(request, { slayer: ['assigned', 'done'] }, at(0, 0)).at(-1)).toBe('unknown: I could not check "finish it" in the game.');
   });
 
   test('"more", "another" and "the" quest use the quest messages of the request', () => {
