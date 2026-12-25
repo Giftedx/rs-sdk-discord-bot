@@ -417,6 +417,7 @@ describe('a request as players type it, and what the bot saw', () => {
     const chop = { bag: { ...axe, 'Oak logs': 10 }, xp: { Woodcutting: 375 } };
     const bag = { bag: { ...axe, 'Oak logs': 27 }, xp: { Woodcutting: 1012 } };
     const bank = { bag: axe, bank: { 'Oak logs': 10 }, at: V };
+    const cook = { "cook's assistant": 'done', 'sheep shearer': 'done' } as const;
     check([
       ['chop 10 oak logs, bank them, then chop 10 more oak logs', 'done', ['+ Oak logs +20', '+ Bank: Oak logs +10', '+ Oak logs +20'], [{ bag: axe }, chop, bank, chop]],
       ['chop 10 oak logs, bank them, then chop 10 more oak logs', 'unverified', ['+ Oak logs +10', '+ Bank: Oak logs +10', '? I only observed 10 of the requested 20 items gained.'], [{ bag: axe }, chop, bank]],
@@ -428,6 +429,11 @@ describe('a request as players type it, and what the bot saw', () => {
       ['kill a rat then kill a giant rat', 'done', ['+ 2 rats fell', '+ 1 giant rat fell'], [{}], { felled: { Rat: 1, 'Giant rat': 1 } }],
       ['complete a quest then complete another quest', 'done', ['+ 2 quests complete', '+ 2 quests complete'], [{}], { quests: 2 }],
       ['complete a quest then complete another quest', 'unverified', ['+ 1 quest complete', '? I could verify 1 of 2 requested quests.'], [{}], { quests: 1 }],
+      ["do cook's assistant, then do another quest", 'done', ["+ Quest list: cook's assistant finished", '+ 2 quests complete'], [{}], { quests: 2, list: cook }],
+      ["do cook's assistant, then do another quest", 'unverified', ["+ Quest list: cook's assistant finished", '? I could verify 1 of 2 requested quests.'], [{}], { quests: 1, list: cook }],
+      ["do a quest, then do cook's assistant", 'unverified', ['+ 1 quest complete', '? I could verify 1 of 2 requested quests.'], [{}], { quests: 1, list: cook }],
+      // The list names both, so it does not matter when the account did them.
+      ["do cook's assistant, then do sheep shearer", 'done', ["+ Quest list: cook's assistant finished", '+ Quest list: sheep shearer finished'], [{}], { quests: 1, list: cook }],
       ['bank 10 coal, mine 10 coal, then bank 10 coal', 'unsuccessful', ['+ Bank: coal +10', '+ Coal +10', 'x The observed bank increase was 10 of 20 requested.'], [{ bag: { ...pick, Coal: 10 } }, { bag: pick, bank: { Coal: 10 } }, { bag: { ...pick, Coal: 10 }, xp: { Mining: 500 } }]],
       ['talk to doric, mine 5 clay, then talk to doric again', 'unverified', ['+ Doric spoke with us', '+ Clay +5', '? I could not check that Doric spoke with us one more time.'], [{ bag: pick }, { bag: { ...pick, Clay: 5 }, xp: { Mining: 25 } }], { talked: ['Doric'] }],
       ['kill 5 men', 'done', ['+ 5 men fell'], [{}], { felled: { Man: 5 } }],

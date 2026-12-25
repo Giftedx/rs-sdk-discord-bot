@@ -369,7 +369,14 @@ function questsByName(text: string, f: Facts): Finding | null {
   const names = f.quests.state(namedQuest[1]!) ? [namedQuest[1]!] : namedQuest[1]!.split(/, | and /);
   const states = names.map(name => f.quests.state(name));
   const recorded = (name: string) => f.questCompletions.some(q => normalize(q) === name);
-  if (states.every((s, i) => s === 'done' || recorded(names[i]!))) return yes('Quest list: ' + names.join(' and ') + ' finished');
+  if (states.every((s, i) => s === 'done' || recorded(names[i]!))) {
+    // "Do a quest, then do Cook's Assistant": one finished quest is not both.
+    const count = f.quests.count();
+    const others = f.taken.quests.get('quest') ?? 0;
+    if (others && count < others + names.length) return unknown('I could verify ' + count + ' of ' + (others + names.length) + ' requested quests.');
+    if (count) for (const name of names) f.taken.quests.set(name, 1);
+    return yes('Quest list: ' + names.join(' and ') + ' finished');
+  }
   const open = states.findIndex(s => s === 'new' || s === 'started');
   if (open < 0 || !states.every(Boolean)) return null;
   return no('The quest list of the game shows that ' + (names.length > 1 ? names[open] : 'this quest') + ' is ' + (states[open] === 'new' ? 'not started.' : 'started, but not finished.'));
