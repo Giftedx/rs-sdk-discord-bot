@@ -638,6 +638,13 @@ describe('a request as players type it, and what the bot saw', () => {
       ['chop 5 logs from the trees', 'done', ['+ Logs +5'], [{ bag: axe, at: F }, cut]],
       ['buy a pot from the shop', 'done', ['+ Pot +1'], [{ bag: { Coins: 9 }, at: F }, { bag: { Coins: 8, Pot: 1 } }]],
       ['buy a pot from the general store', 'done', ['+ Pot +1', '? I did not check "from the general store".'], [{ bag: { Coins: 9 }, at: F }, { bag: { Coins: 8, Pot: 1 } }]],
+      // Nobody saw if Bob got them, or what they cost. The XP of the work and a quest are only reasons for it.
+      ['get 5 logs for bob', 'done', ['+ Logs +5', '? I did not check "for bob".'], [{ bag: axe }, cut]],
+      ['chop 5 logs near lumbridge for bob', 'done', ['+ Logs +5', '? I did not check "for bob".'], [{ bag: axe }, cut]],
+      ['get a bronze axe for free', 'done', ['+ Bronze axe +1', '? I did not check "for free".'], [{ bag: { Coins: 90 } }, { bag: { ...axe, Coins: 74 } }]],
+      ['chop 5 logs for xp', 'done', ['+ Logs +5'], [{ bag: axe }, cut]],
+      ['chop 5 logs for firemaking', 'done', ['+ Logs +5'], [{ bag: axe }, cut]],
+      ["get 5 logs for doric's quest", 'done', ['+ Logs +5'], [{ bag: axe }, cut], { list: { "doric's quest": 'started' } }],
       ['chop 5 logs in 5 minutes', 'unverified', ['+ Logs +5', '? I could not check "in 5 minutes".'], [{ bag: axe }, cut]],
       ['chop 5 logs in one trip', 'unverified', ['+ Logs +5', '? I could not check "in one trip".'], [{ bag: axe }, cut]],
       ['train fishing for 2h', 'unverified', ['+ Fishing +40 xp', '? I could not check "for 2h".'], [{}, { xp: { Fishing: 40 } }]],
@@ -686,7 +693,7 @@ describe('a request as players type it, and what the bot saw', () => {
         for (const next of ['kill 5 chickens', 'sell them', 'go to falador', 'smith a sword', 'dance', 'do it again', 'use the furnace']) ask(verb + ' ' + what + join + next, looks, rest);
       }
       // The bot cannot see any of this.
-      for (const way of ['in full rune', 'by hand', 'with magic', 'at full health', 'at night', 'in 5 minutes', 'all day', 'twice', '3 times', 'without dying', 'but keep the axe', 'before noon', 'only if it is safe', 'like last time', 'at the old farm', 'and stay there']) {
+      for (const way of ['in full rune', 'by hand', 'with magic', 'at full health', 'at night', 'in 5 minutes', 'all day', 'twice', '3 times', 'without dying', 'but keep the axe', 'before noon', 'only if it is safe', 'like last time', 'at the old farm', 'for bob', 'for free', 'and stay there']) {
         ask(verb + ' ' + what + ' ' + way, looks, rest);
       }
     }

@@ -93,6 +93,7 @@ describe('the words of a request', () => {
     for (const [step, ...places] of [
       ['chop 5 logs near draynor', 'near draynor'], ['kill 5 cows in full rune near lumbridge', 'in full rune', 'near lumbridge'], ['mine near (3285, 3365)', 'near (3285, 3365)'],
       ['fish at draynor next to the river', 'next to the river', 'at draynor'], ['cook them on the range', 'on the range'], ['wear the hat'], ['put on the hat'],
+      ['get 5 logs for bob', 'for bob'], ['fish for shrimps near draynor for bob', 'near draynor', 'for bob'], ['chop 5 logs for my firemaking training'],
     ] as const) expect([step, ...placesIn(step)]).toEqual([step, ...places]);
   });
 

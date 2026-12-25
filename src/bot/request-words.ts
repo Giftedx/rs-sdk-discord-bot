@@ -154,16 +154,19 @@ const TILE = / (?:near|at|by|around) \(?\d{4}, ?\d{4,5}\)?$/;
 /** Twice, for "at Draynor next to the river". */
 const withoutPlace = (item: string, cut = (_words: string) => ''): string => item.replace(TILE, cut).replace(PLACE_WORDS, cut).replace(PLACE_WORDS, cut);
 const PURPOSE = new RegExp(` for ${PLAIN}$`);
+const FOR_NOTHING = new RegExp(`^for ${NO_ITEM}`);
 /** A step without its time, its place and its purpose ("for Doric's quest"). A rule must know each word that is left. */
 export const bare = (step: string): string => withoutPlace(step.replace(UNSEEN, '').trimEnd()).replace(PURPOSE, '');
-/** The words that bare() takes for a place, for the check of the place: "near draynor", and also "in full rune". */
+/** The words that bare() leaves out, for the check of the place: "near draynor", and also "in full rune" and "for bob". */
 export function placesIn(step: string): string[] {
   const places: string[] = [];
-  withoutPlace(step.replace(UNSEEN, '').trimEnd(), words => {
-    places.push(...words.trim().split(/ (?=(?:near|at|in|from|by|around|outside|inside|on) )/));
+  const cut = (words: string) => {
+    places.push(...words.trim().split(/ (?=(?:near|at|in|from|by|around|outside|inside|on|for) )/));
     return '';
-  });
-  return places;
+  };
+  // "Fish for shrimps" names the items. "For xp" and "for the quest" ask for nothing more.
+  withoutPlace(step.replace(UNSEEN, '').trimEnd().replace(/^([a-z]+) for /, '$1 '), cut).replace(PURPOSE, cut);
+  return places.filter(words => !FOR_NOTHING.test(words));
 }
 const IN_BANK = / (?:in|into|to|at|inside) (?:(?:the|my|your|our|nearest|closest) )*bank$/;
 

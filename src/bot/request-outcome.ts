@@ -656,7 +656,12 @@ function checkPlaces(part: string, f: Facts): Finding[] {
   // The rule for a trip looked at the place, and the rule for money knows "in a safe way".
   if (!trail.length || TRIP.test(part) || INCOME.test(part)) return [];
   return [...new Set(placesIn(part))].flatMap(phrase => {
-    const asked = phrase.replace(/^(?:near|at|in|on|from|by|around|outside|inside|close to|next to|[a-z-]+ of) (?:(?:the|an?|our|my|your|nearest|closest) )*/, '').replace(/ for .+$/, '');
+    if (phrase.startsWith('for ')) {
+      // forItems() looked at the cowhides of "kill cows for cowhides". A quest or a skill is only the reason for the work.
+      if (!FOR_ITEMS.test(part) && !f.quests.state(phrase.slice(4)) && !skillName(phrase.slice(4))) f.unchecked.push(phrase);
+      return [];
+    }
+    const asked = phrase.replace(/^(?:near|at|in|on|from|by|around|outside|inside|close to|next to|[a-z-]+ of) (?:(?:the|an?|our|my|your|nearest|closest) )*/, '');
     // "Without dying" is a limit, "get level 20 in mining" has no place, and "bank everything in the bag" needed an open bank.
     if (/^without /.test(phrase) || skillName(asked) || IN_BACKPACK.test(asked) || asked === 'bank' && bankMove(part) || WORKPLACE[part.split(' ')[0]!]?.test(asked)) return [];
     // "Get 20 feathers from chickens."
