@@ -3,6 +3,7 @@ import type { CardDataMap, CardKind, InstructionReceiptCard, LiveStatusState, Re
 import type { CardSubject } from '../discord/posts';
 import type { CardButton, CardView } from '../discord/status-card';
 import { held, totalLevel, type CompactState as EventState, type GameEvent } from '../events/diff';
+import type { WakeBlock } from '../orchestrator/budget';
 import { formatPlace } from '../shared/regions';
 import type { WakeKind } from '../shared/runtime';
 import { cutAtWord, hasVisible, sanitizeDiscordText, type SecretSource } from '../shared/sanitize';
@@ -40,7 +41,8 @@ export interface ViewInput {
   opponent?: CardView['opponent'];
   queueLength: number;
   spend: { usedUsd: number; capUsd: number };
-  budgetNote: string | null;
+  /** What the budget allows now (BudgetStatus), and when its period starts again. */
+  budget?: { blocked: WakeBlock | null; routineOnly: boolean; resetsAt: number };
   tabStatus: string;
   /** Why the tab is out of the game, for example the login message of the server. */
   tabReason?: string | null;
@@ -88,6 +90,16 @@ export function friendlyTabNote(status: string, reason?: string | null): string 
   return status === 'starting' ? 'Logging in to the game...' : 'Reconnecting to the game...';
 }
 
+/** What the budget means for the players, without amounts: the card is public. */
+function budgetNote(b: NonNullable<ViewInput['budget']>): string | undefined {
+  if (b.blocked === 'month_cap') {
+    const day = new Date(b.resetsAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' });
+    return `My budget is used up. I play again from ${day}.`;
+  }
+  if (b.blocked === 'day_allowance') return 'I save my budget for the rest of the day and make no checks of my own. Your requests still work.';
+  return b.routineOnly ? 'My budget runs low, so I play with my smaller model.' : undefined;
+}
+
 export function cardView(v: ViewInput): CardView {
   // The game tab can be in game before the first Hitpoints update.
   const hp = v.hp && Number.isInteger(v.hp.hp) && v.hp.hp >= 0 && v.hp.hp <= 255
@@ -111,9 +123,10 @@ export function cardView(v: ViewInput): CardView {
     note = 'Paused by an operator. New requests wait in the queue.';
     noteTone = 'warn';
   } else {
-    stateKind = v.running !== null ? 'live' : 'idle';
-    note = v.budgetNote ?? undefined;
-    if (note) noteTone = note.toLowerCase().includes('cap') ? 'error' : 'warn';
+    // Without a budget nothing starts, so the card must not say "Ready".
+    stateKind = v.running !== null ? 'live' : v.budget?.blocked === 'month_cap' ? 'paused' : 'idle';
+    note = v.budget && budgetNote(v.budget);
+    if (note) noteTone = 'warn';
   }
   return {
     goal: v.goal ?? '',

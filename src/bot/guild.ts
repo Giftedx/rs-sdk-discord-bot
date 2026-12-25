@@ -23,7 +23,7 @@ import { realTimers } from '../discord/types';
 import { eventText, isRealSkill, type GameEvent } from '../events/diff';
 import type { SlayerTask } from '../events/slayer';
 import { WAIT_IDLE_CAP_MS, type GameLink } from '../gamelink/link';
-import { createBudget } from '../orchestrator/budget';
+import { createBudget, periodBounds } from '../orchestrator/budget';
 import type { OrchestratorDb } from '../orchestrator/db';
 import type { CompactState as WakeState, WakeCoordinator } from '../orchestrator/wakes';
 import { createSemaphore, retryBackoff, type createKeyedLock } from '../shared/concurrency';
@@ -550,7 +550,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       ...(combatLevel !== undefined ? { combatLevel } : {}),
       spend: { usedUsd: b.periodSpentUsd, capUsd: b.monthlyCapUsd },
       showSpend: cfg.showSpend,
-      budgetNote: b.reason ?? (b.routineOnly ? 'budget low: small model only' : null),
+      budget: { blocked: b.blocked, routineOnly: b.routineOnly, resetsAt: periodBounds(new Date(), cfg.spendResetDay).end },
       tabStatus,
       tabReason,
       frame,

@@ -158,5 +158,6 @@ After the account arrives, choose **Bank** again.
 - **Confirmation prompt.** In open channels, the bot can ask for confirmation before it queues a potentially destructive request. Choose **Confirm** or **Cancel** within 60 seconds.
 - **Resting.** The account is logged out because nobody played for a while. The next request logs it back in. A status check leaves the account at rest.
 - **Offline.** The account logs in after a restart, or it lost the game. Your request keeps its place in the queue and starts when the account is back. After 15 minutes without the game, the bot tells you that the request did not start.
+- **No budget.** The operator sets a monthly budget for the AI. When it is used up, the bot takes no requests until the date on the status card.
 
 See [bot settings](running-the-bot.md#settings-reference) or return to the [documentation index](README.md).

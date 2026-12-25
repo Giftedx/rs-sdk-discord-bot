@@ -25,7 +25,7 @@ test('the items of a closed bank give the counts from before and after a visit t
 });
 
 describe('cardView', () => {
-  const base = { goal: null, running: null, step: null, hp: null, queueLength: 0, spend: { usedUsd: 1, capUsd: 30 }, budgetNote: null, tabStatus: 'in_game', frame: null };
+  const base = { goal: null, running: null, step: null, hp: null, queueLength: 0, spend: { usedUsd: 1, capUsd: 30 }, tabStatus: 'in_game', frame: null };
   test('live meters use known prayer flags and distinguish empty resources from missing ones', () => {
     const prayers = { prayerLevel: 87, prayerPoints: 23, activePrayers: Array.from({ length: 16 }, (_, i) => i === 7 || i >= 14) };
     const live = cardView({ ...base, runEnergy: 0, prayers });
@@ -58,11 +58,25 @@ describe('cardView', () => {
   });
   test('running, with the tab status before the budget note', () => {
     const png = new Uint8Array([1]);
-    const v = cardView({ ...base, running: 'chop', by: 'Robin', step: 'job 1', tabStatus: 'reloading', budgetNote: 'daily allowance used', frame: png });
+    const v = cardView({ ...base, running: 'chop', by: 'Robin', step: 'job 1', tabStatus: 'reloading', budget: { blocked: 'day_allowance', routineOnly: false, resetsAt: 0 }, frame: png });
     expect(v).toMatchObject({ goal: '', request: 'chop', by: 'Robin' });
     expect(v.step).toBe('job 1');
     expect(v.note).toBe('Reconnecting to the game...');
     expect(v.frame).toBe(png);
+  });
+  test('the budget shows as what it means for the players, with no amounts', () => {
+    const budget = { blocked: null, routineOnly: false, resetsAt: Date.UTC(2027, 0, 1) };
+    expect(cardView({ ...base, budget })).toMatchObject({ stateKind: 'idle' });
+    expect(cardView({ ...base, budget }).note).toBeUndefined();
+    // Nothing starts without a budget, so the card is not "Ready".
+    const out = { ...budget, blocked: 'month_cap' as const, routineOnly: true };
+    expect(cardView({ ...base, budget: out })).toMatchObject({ stateKind: 'paused', note: 'My budget is used up. I play again from 1 January.' });
+    expect(cardView({ ...base, budget: out, running: 'chop' })).toMatchObject({ stateKind: 'live', note: 'My budget is used up. I play again from 1 January.' });
+    expect(cardView({ ...base, budget: out, paused: true }).note).toStartWith('Paused by an operator.');
+    expect(cardView({ ...base, budget: { ...budget, blocked: 'day_allowance' } })).toMatchObject({
+      stateKind: 'idle', noteTone: 'warn', note: 'I save my budget for the rest of the day and make no checks of my own. Your requests still work.',
+    });
+    expect(cardView({ ...base, budget: { ...budget, routineOnly: true } }).note).toBe('My budget runs low, so I play with my smaller model.');
   });
   test('the reason of the tab, the inventory, xp samples, the last event and the script', () => {
     const samples = [{ time: 0, skills: {} }, { time: 60_000, skills: {} }];
