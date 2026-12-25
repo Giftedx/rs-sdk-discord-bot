@@ -154,6 +154,7 @@ function share(all: Counts, taken: Map<string, number>, match: (item: string) =>
 const GROUPS: [RegExp, RegExp][] = [
   [/^logs?$/, /(?:^| )logs$/], [/^ores?$/, / ore$/], [/^bars?$/, / bar$/], [/^bones$/, /(?:^| )bones$/], [/^hides?$/, /hide$/],
   [/^fish(?:es)?$/, /^raw (?!beef|chicken|rabbit|.*meat)/], [/^axes?$/, / axe$/], [/^pickaxes?$/, / pickaxe$/], [/^arrows?$/, / arrow$/], [/^runes?$/, / rune$/],
+  [/^(?:gp|cash|money|gold (?:coins?|pieces?))$/, /^coins$/],
 ];
 const groupOf = (name: string): RegExp | undefined => GROUPS.find(([words]) => words.test(name))?.[1];
 // "Iron" can mean the ore or the bar, and "lobsters" the raw ones. The fact shows the real name.
@@ -167,10 +168,12 @@ function itemsLike(items: Counts, name: string): string[] {
   const exact = all.filter(key => sameName(joined(key), joined(name)));
   if (exact.length) return exact;
   const words = name.split(' ');
-  return all.filter(key => {
+  const kinds = all.filter(key => {
     const have = normalize(key).split(' ');
     return words.every(x => have.some(w => sameName(w, x))) && have.every(w => KIND.test(w) || words.some(x => sameName(w, x)));
   });
+  // Without gold ore and gold bars "the gold" is the coins.
+  return kinds.length || name !== 'gold' ? kinds : all.filter(key => normalize(key) === 'coins');
 }
 /** Is the NPC one that the player asked for? A "Giant rat" is a rat. A baby dragon is no dragon. */
 const sameNpc = (npc: string, name: string): boolean => sameName(npc, name) ||
@@ -465,14 +468,13 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
     const names = own.length ? own : !pronoun ? itemsLike(moved, asked) : moved.length === 1 ? [moved[0]![0]] : [];
     const sum = (items: Counts) => total(items, item => names.some(name => normalize(name) === item));
     const { n: delta, need: target } = share(moved, f.taken.banked, item => names.some(name => normalize(name) === item), count);
-    // "Withdraw some food" names no item.
-    if (some && !names.length) return null;
+    // "Withdraw some food" names no item. When only other items moved, the player can have another word for them.
+    const held = () => [did.gained, before?.inventory, after?.inventory].some(items => itemsLike(Object.entries(items ?? {}), asked).length > 0);
+    if (!names.length && (some || moved.length > 0 && (pronoun || !held()))) return null;
     if (delta < target) {
       if (movedBack(parts, move)) return unknown('Your request moves ' + asked + ' both ways, so the bank count does not show this step.');
       const why = 'The observed bank ' + (withdraw ? 'decrease' : 'increase') + ' was ' + delta + ' of ' + target + ' requested.';
-      // Other items moved, and none has this name: the player can have another word for them.
-      const held = [f.did.gained, before?.inventory, after?.inventory].some(items => itemsLike(Object.entries(items ?? {}), asked).length > 0);
-      return some || did.partial || did.bankLate || pronoun || (!names.length && moved.length > 0 && !held) ? unknown(why) : no(why);
+      return some || did.partial || did.bankLate || pronoun ? unknown(why) : no(why);
     }
     const item = names.length === 1 && quantity([[names[0]!, 1]], asked) === 0 ? names[0]! : pronoun ? names[0]! : asked;
     // Items leave the bank only to the backpack, and the next step can use them.

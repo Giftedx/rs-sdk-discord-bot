@@ -320,8 +320,10 @@ describe('checkCompletion proves the short requests that players write', () => {
     for (const [request, name, n] of [
       ['deposit 20 oak logs into the bank', 'Oak logs', 20], ['deposit 1000 coins in our bank', 'Coins', 1000], ['bank 20 of the oak logs', 'Oak logs', 20],
       ['bank 20 more oak logs', 'Oak logs', 20], ['bank 20 iron', 'Iron ore', 20], ['bank 20 lobsters', 'Raw lobster', 20], ['bank 20 logs', 'Oak logs', 20],
+      ['deposit 1000 gp', 'Coins', 1000], ['bank 1k gold', 'Coins', 1000], ['bank my money', 'Coins', 1000], ['bank the gold', 'Gold ore', 20],
     ] as const) expect([request, run(request, banked(name, n), empty)]).toEqual([request, null]);
-    expect(run('bank 20 shiny things', banked('Oak logs', 20), empty)?.finishStatus).toBe('unverified');
+    // The bank got 20 items. "0 of 20" would be untrue.
+    expect(run('bank 20 shiny things', banked('Oak logs', 20), empty)).toEqual({ finishStatus: 'unverified', summary: 'I did it.\nI could not check this in the game.' });
     expect(run('bank 20 oak logs', banked('Oak logs', 12), empty)?.finishStatus).toBe('unsuccessful');
   });
 
