@@ -10,8 +10,8 @@ import { errText } from '../shared/runtime';
 import { capCodePoints } from '../shared/sanitize';
 import type { GuildContext } from './guild-context';
 import type { resultRow } from './next-moves';
-import { buttonNow, linkResult, promiseNow, resultText } from './next-steps';
-import { RECEIPT_LABELS, wakeLabel, type Ended } from './receipt';
+import { buttonNow, endOf, linkResult, promiseNow, resultText } from './next-steps';
+import { RECEIPT_LABELS, wakeLabel } from './receipt';
 
 type Ctx = Pick<GuildContext, 'db' | 'budget' | 'guildCfg' | 'channel' | 'stopping' | 'log' | 'clean' | 'cleanUntrusted'>;
 
@@ -95,11 +95,10 @@ export function resultShown(ctx: Ctx, row: number, shown: string): void {
 
 /** The result of an ended row as plain text, from what the database keeps. */
 export function savedResult(ctx: Ctx, row: InstructionRow): ResultMessage {
-  // Only player requests keep their outcome.
-  const ended = (ctx.db.requestOutcome(row.id) ?? (row.status === 'stopped' ? 'stopped' : 'unverified')) as Ended;
-  const promise = ended === 'continuing' && promiseNow(ctx, row);
+  const ended = endOf(ctx, row);
+  const report = [requestHead(ctx, RECEIPT_LABELS[ended], row), row.summary].filter(Boolean).join('\n');
   return {
-    content: resultText(ctx, [requestHead(ctx, RECEIPT_LABELS[ended], row), row.summary].filter(Boolean).join('\n'), promise || ''),
+    content: resultText(ctx, report, ended === 'continuing' ? promiseNow(ctx, row) : ''),
     components: buttonNow(ctx, row),
     files: [],
     allowedMentions: { parse: [] },

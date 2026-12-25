@@ -59,12 +59,20 @@ export function promiseNow(ctx: Db, row: InstructionRow): string {
   return ctx.db.requestOutcome(row.id) === 'stopped' ? '-# The next step was cancelled.' : `${PROMISE}this request goes on below.`;
 }
 
+/** How a request ended, in the words of this version: after an update that was undone, the database can have another one. */
+export function endOf({ db }: Pick<GuildContext, 'db'>, row: InstructionRow): Ended {
+  // Only player requests keep it.
+  const saved = db.requestOutcome(row.id);
+  if (saved !== null && Object.hasOwn(RECEIPT_LABELS, saved)) return saved as Ended;
+  return row.status === 'stopped' ? 'stopped' : 'unverified';
+}
+
 /** The button for the request of a result as it fits now: a next step, a newer request, a stop or the time can have changed it. */
 export function buttonNow(ctx: Db, row: InstructionRow): ReturnType<typeof resultRow> {
   if (promisedStep(ctx, row)) return resultRow(row.id, 'continuing', false);
   // The same request gets the same refusal, so it has no button from the start.
-  const target = row.summary === REFUSED_SUMMARY ? null : ctx.db.resumeTarget(ctx.guildCfg.name, row.id);
-  return target ? resultRow(row.id, target.outcome as Ended, false) : [];
+  const further = row.summary !== REFUSED_SUMMARY && ctx.db.resumeTarget(ctx.guildCfg.name, row.id);
+  return further ? resultRow(row.id, endOf(ctx, row), false) : [];
 }
 
 /** Brings an older result up to date: it keeps only the button and the promise that fit now. A failure is only logged. */
