@@ -711,8 +711,9 @@ const WORK = new RegExp(`^(?:${[...Object.keys(VERB_SKILL), ...Object.keys(GAIN_
 /**
  * "Chop 5 logs in Varrock", and the account was never near it. Only a tile or a place that the map has by this very name can tell.
  * "At the old farm" and "in full rune" go to the list of the words that nobody checked.
+ * `ofTrip`: the place comes from the trip before this bank step. When it has no bank, any bank will do.
  */
-function checkPlaces(part: string, f: Facts): Finding[] {
+function checkPlaces(part: string, f: Facts, ofTrip = false): Finding[] {
   const { trail: walked, felled, talked } = f.did.deeds;
   // The rule for a trip looked at the place, and the rule for money knows "in a safe way".
   if (!walked.length || TRIP.test(part) || INCOME.test(part)) return [];
@@ -734,7 +735,7 @@ function checkPlaces(part: string, f: Facts): Finding[] {
     const [, x, z] = /^\(?(\d{4}), ?(\d{4,5})\)?$/.exec(asked) ?? [];
     const has = (name: string) => { const have = stems(name); return words.length > 0 && words.every(w => have.includes(w)); };
     // "Bank them in Varrock" needs a bank there. The account can start in Varrock and use the bank of Draynor.
-    const areas = x ? [{ name: `(${x}, ${z})`, rects: [[Number(x), Number(z), Number(x), Number(z)]] as const }]
+    const areas = x && !ofTrip ? [{ name: `(${x}, ${z})`, rects: [[Number(x), Number(z), Number(x), Number(z)]] as const }]
       : move ? BANKS.filter(b => has(b.name)).map(b => ({ name: b.name, rects: [[b.x, b.z, b.x, b.z]] as const })) : worldKnowledge().areas().filter(a => has(a.name));
     const within = (tiles: number) => trail.filter(s => areas.some(a => a.rects.some(([x1, z1, x2, z2]) =>
       s.x >= x1 - tiles && s.x <= x2 + tiles && up(s.z) >= up(z1) - tiles && up(s.z) <= up(z2) + tiles)));
@@ -752,7 +753,7 @@ function checkPlaces(part: string, f: Facts): Finding[] {
     const place = [...areas.map(a => a.name), ...areas.flatMap(a => shortNames(a.name))].find(name => x || same(name));
     // A full trail has lost its first places.
     if (place && !stock && !f.did.partial && walked.length < TRAIL_MAX && (move || !close.length)) return [unknown('I did not see the account ' + (move ? 'at the bank: ' : work ? 'at work near ' : 'near ') + place + '.')];
-    f.unchecked.push(phrase);
+    if (!ofTrip) f.unchecked.push(phrase);
     return [];
   });
 }
@@ -772,7 +773,9 @@ function findingsFor(text: string, f: Facts): Finding[] {
     // The time of a timer is what the timer itself knows.
     const unseen = /\b(?:timers?|remind)\b/.test(part) ? undefined : UNSEEN.exec(part)?.[0];
     const rest = unseen === FILLED ? filled(part, i === parts.length - 1, f) : unseen ? [unknown('I could not check "' + unseen + '".')] : forItems(part, f);
-    return [found, ...rest, ...(found.text ? checkPlaces(part, f) : [])];
+    // "Go to Varrock and bank them" means a bank of Varrock, if it has one.
+    const trip = bankMove(part) && !placesIn(part).length ? TRIP.exec(parts[i - 1] ?? '')?.[1] : undefined;
+    return [found, ...rest, ...(!found.text ? [] : trip ? checkPlaces(part + ' at ' + trip, f, true) : checkPlaces(part, f))];
   }) : [unknown(NOT_CHECKED)];
 }
 

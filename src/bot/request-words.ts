@@ -149,8 +149,9 @@ export function requestSteps(text: string): string[] {
   const steps: string[] = [];
   for (const words of requestParts(text)) {
     const before = steps.at(-1) ?? '';
-    // "Go to Varrock and chop 5 logs there": the rule for the trip looks at the place.
-    const part = steps.some(step => TRIP.test(step)) ? words.replace(/^(?!(?:go|walk|run|head|travel|stay|wait|stop)\b)(.+) there$/, '$1') : words;
+    // "Go to Varrock and chop 5 logs there" asks for logs in Varrock.
+    const place = steps.map(step => TRIP.exec(step)?.[1]).findLast(Boolean);
+    const part = place && !/^(?:go|walk|run|head|travel|stay|wait|stop)\b/.test(words) ? words.replace(/(?<=.) there(?= (?:until|till|for) |$)/, () => ' at ' + place) : words;
     const verb = /^(?:\d|(?:some|another|a few|several)\b)/.test(part) && LISTED.exec(before)?.[1];
     // "Open it" after a walk to the bank means the bank, and "then 5 goblins" after "kill 5 cows" has the same verb.
     const whole = verb ? verb + ' ' + part : part === 'open it' && /\bbank$/.test(before) ? 'open the bank' : part;

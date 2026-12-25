@@ -667,7 +667,9 @@ describe('a request as players type it, and what the bot saw', () => {
       ['go bank and collect 5 bones', 'done', ['+ Bank: Logs +1', '+ Bones +5'], [{ bag: { Logs: 1 } }, { bag: {}, bank: { Logs: 1 }, at: V }, { bag: { Bones: 5 } }]],
       ['go to lumbridge and kill 5 goblins there', 'done', ['+ At Lumbridge', '+ 5 goblins fell'], [{}], goblins],
       ['go to draynor and fish there', 'done', ['+ At Draynor Village', '+ Fishing +40 xp'], [{}, { at: [3092, 3243], xp: { Fishing: 40 } }]],
-      ['go to falador and kill 5 goblins there', 'unverified', ['? The account ended at Lumbridge (3222, 3218). That is not the requested place.', '+ 5 goblins fell'], [{}], goblins],
+      ['go to falador and kill 5 goblins there', 'unverified', ['? The account ended at Lumbridge (3222, 3218). That is not the requested place.', '+ 5 goblins fell', '? I did not see the account at work near Falador.'], [{}], goblins],
+      // The account started in Falador. That proves the trip and not the fight.
+      ['go to falador and kill 5 goblins there', 'unverified', ['+ At Falador', '+ 5 goblins fell', '? I did not see the account at work near Falador.'], [{ at: [2965, 3380] }, { at: [3258, 3240], xp: { Attack: 100 } }], goblins],
       // Five goblins fell, so "I saw 0 of 5" would be untrue.
       ['kill 5 goblins there', 'unverified', [], [{}], goblins],
       ['kill a goblin and bring me the bones', 'unverified', ['+ 5 goblins fell', '? I could not check "bring me the bones" in the game.'], [{}], goblins],
@@ -754,6 +756,10 @@ describe('a request as players type it, and what the bot saw', () => {
       ['chop 5 logs and bank them in varrock', 'unverified', ['+ Logs +5', '+ Bank: Logs +5', '? I did not see the account at the bank: Varrock.'], [{ bag: axe }, { ...cut, at: nearV }, { bag: axe, bank: { Logs: 5 }, at: D }]],
       // The account started at the bank of Varrock and used another one.
       ['chop 5 logs and bank them in varrock', 'unverified', ['+ Logs +5', '+ Bank: Logs +5', '? I did not see the account at the bank: Varrock.'], [{ bag: axe, at: V }, { ...cut, at: D }, { bag: axe, bank: { Logs: 5 }, at: D }]],
+      // The bank after a trip is the one at its end. Lumbridge has none, so there the nearest one will do.
+      ['chop 5 logs, go to varrock and bank them', 'done', ['+ Logs +5', '+ At Varrock West', '+ Bank: Logs +5'], [{ bag: axe }, { ...cut, at: D }, { bag: axe, bank: { Logs: 5 }, at: V }]],
+      ['chop 5 logs, go to varrock and bank them', 'unverified', ['+ Logs +5', '+ At Varrock West', '+ Bank: Logs +5', '? I did not see the account at the bank: Varrock.'], [{ bag: axe, at: V }, { ...cut, at: D }, { bag: axe, bank: { Logs: 5 }, at: D }]],
+      ['go to lumbridge and bank everything', 'done', ['+ At Lumbridge', '+ Bank: Logs +5'], [{ bag: { Logs: 5 }, at: F }, { at: L }, { bag: {}, bank: { Logs: 5 }, at: D }]],
       ['chop 5 logs and bank them at varrock east', 'unverified', ['+ Logs +5', '+ Bank: Logs +5', '? I did not see the account at the bank: Varrock East.'], [{ bag: axe }, cut, { bag: axe, bank: { Logs: 5 }, at: V }]],
       ['chop 5 logs and bank them in lumbridge', 'done', ['+ Logs +5', '+ Bank: Logs +5', '? I did not check "in lumbridge".'], [{ bag: axe, at: L }, cut, { bag: axe, bank: { Logs: 5 }, at: D }]],
       ['chop 5 logs near varrock and bank them', 'done', ['+ Logs +5', '+ Bank: Logs +5'], [{ bag: axe }, { ...cut, at: nearV }, { bag: axe, bank: { Logs: 5 }, at: D }]],
