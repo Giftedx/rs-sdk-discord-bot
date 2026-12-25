@@ -248,8 +248,20 @@ describe('checkCompletion proves the short requests that players write', () => {
     const unsure = { ...done, summary: 'I walked there.\nI could not check this in the game.', finishStatus: 'unverified' } as InstructionResult;
     const ask = (request: string, r = unsure) => judgeRequest(request, { gainedItems: {}, bank: {} } as unknown as RunningInstruction, null, at(3185, 3440), noQuests, r);
     expect(ask('go to the bank').correction).toEqual({ finishStatus: 'done', summary: 'I walked there.' });
-    expect(ask('go to the bank and look around').correction).toBeNull();
+    expect(ask('go to the bank and look around').correction).toEqual({ finishStatus: 'unverified', summary: 'I walked there.\nThe rest is my own report.' });
     expect(ask('look around').correction).toBeNull();
+  });
+
+  test('a success that the AI did not look at gets the words of the game, not "I could not check this"', () => {
+    const ask = (request: string, summary: string) => judgeRequest(request, { gainedItems: { Logs: 1 }, bank: {} } as unknown as RunningInstruction, null, at(3237, 9860), noQuests,
+      { ...done, summary, finishStatus: 'unverified' }).correction;
+    const unseen = '\nI could not check this in the game.';
+    expect(ask('chop 2 logs', 'I chopped 2 logs.' + unseen)).toEqual({ finishStatus: 'unverified', summary: 'I chopped 2 logs.\nI saw 1 of 2 new logs.' });
+    expect(ask('leave the dungeon', 'I left the dungeon.' + unseen)).toEqual({ finishStatus: 'unsuccessful', summary: 'The account is still underground.' });
+    // The AI says itself what it did not see, so its words stay.
+    expect(ask('chop 2 logs', 'I am not sure that I got both logs.')).toBeNull();
+    expect(ask('leave the dungeon', 'I climbed a ladder, but I do not know where I am.'))
+      .toEqual({ finishStatus: 'unsuccessful', summary: 'I climbed a ladder, but I do not know where I am.\nThe account is still underground.' });
   });
 
   test('one step never proves the steps after it', () => {

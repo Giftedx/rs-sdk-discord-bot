@@ -845,7 +845,7 @@ function findingsFor(text: string, f: Facts): Finding[] {
 
 /**
  * Compares the request with the game. A "done" of the AI falls when a part is missing or cannot be checked.
- * An "unverified" of the AI becomes done when the game proves every part.
+ * An "unverified" of the AI becomes done when the game proves every part, and unsuccessful when it shows the opposite.
  */
 export function judgeRequest(
   request: string, cur: RunningInstruction, before: CompactState | null, after: CompactState | null,
@@ -876,18 +876,19 @@ export function judgeRequest(
   const shown = proof.filter(p => p.text && p.text !== NOT_CHECKED);
   // The findings say what happened, not what the account left alone or how it got there.
   const limits = answer !== undefined || hasLimit(text);
-  const limited = limits || unchecked.length > 0;
   if (shown.length && proof.some(p => p.state === 'yes' && !p.text)) shown.push(unknown('The rest is my own report.'));
   if (shown.length) shown.push(...[...new Set(unchecked)].map(words => unknown('I did not check "' + words + '".')));
   if (limits && shown.length) shown.push(unknown(answer ? 'I did not check your answer.' : 'I did not check the limits in your request.'));
-  if (result.finishStatus === 'unverified') {
-    if (bad || limited || !proof.every(p => p.text)) return { correction: null, proof: shown };
-    return { correction: { finishStatus: 'done', summary: result.summary.replace('\n' + NOT_CHECKED, '') }, proof: shown };
-  }
-  if (!bad) return { correction: null, proof: shown };
-  // The report of the AI stays when the bot could not check it. It falls when the game shows the opposite.
-  const report = result.summary.trim();
-  const bare = /^(?:all )?(?:done|finished|success|completed?)?[.!\s]*$/i.test(report);
-  const summary = bad.state === 'no' || bare ? bad.text : report + '\n' + bad.text;
-  return { correction: { finishStatus: bad.state === 'no' ? 'unsuccessful' : 'unverified', summary }, proof: shown };
+  // The agent loop adds NOT_CHECKED to a success that the AI did not look at. What the game shows is a better answer.
+  const report = result.summary.replace('\n' + NOT_CHECKED, '').trim();
+  const unverified = result.finishStatus === 'unverified';
+  const doubt = bad ?? (unverified ? shown.find(p => p.state === 'unknown') : undefined);
+  if (!doubt) return { correction: unverified && shown.length ? { finishStatus: 'done', summary: report } : null, proof: shown };
+  // Here the AI said itself what it could not see.
+  const honest = unverified && report === result.summary.trim();
+  if (honest && doubt.state === 'unknown') return { correction: null, proof: shown };
+  // The report of the AI stays when the bot could not check it. A success falls when the game shows the opposite.
+  const bare = !!bad && /^(?:all )?(?:done|finished|success|completed?)?[.!\s]*$/i.test(report);
+  const summary = bare || (doubt.state === 'no' && !honest) ? doubt.text : report + '\n' + doubt.text;
+  return { correction: { finishStatus: doubt.state === 'no' ? 'unsuccessful' : 'unverified', summary }, proof: shown };
 }
