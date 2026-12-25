@@ -3,7 +3,7 @@ import type { InstructionResult } from '../agent/loop';
 import type { RunningInstruction } from './guild-context';
 import type { CompactState } from '../events/compact';
 import { diffStates } from '../events/diff';
-import { TRAIL_MAX } from './deeds';
+import { TRAIL_MAX, type Deeds } from './deeds';
 import { observeBank, type BankObservations } from './receipt';
 import { addStepProgress, judgeRequest, type StepProgress } from './request-outcome';
 
@@ -388,7 +388,7 @@ describe('a request as players type it, and what the bot saw', () => {
 
   /** Plays the looks through the code that watches a live game. The AI says "done" at the end of each story. */
   const play = (request: string, looks: Look[], { felled = {}, hit = felled, talked = [], quests = 0, list = {} }: Rest = {}) => {
-    const cur = { gainedItems: {} as Items, bank: {}, deeds: { trail: [] as { x: number; z: number; plane: number }[], talked, hit, felled } };
+    const cur = { gainedItems: {} as Items, bank: {}, deeds: { trail: [] as Deeds['trail'], talked, hit, felled } };
     let now: Required<Look> = { bag: {}, bank: {}, worn: {}, at: [3222, 3218], xp: {}, level: {} };
     let [before, last]: (CompactState | null)[] = [null, null];
     const look = (seen: Look, open: boolean) => {
@@ -399,7 +399,10 @@ describe('a request as players type it, and what the bot saw', () => {
       // A bank always holds something here: an empty list means that the bot does not know the bank yet.
       observeBank(cur.bank, { bank: { isOpen: open, items: slots({ 'Old boot': 1, ...now.bank }) }, inventory: slots(now.bag) } as never, !last);
       for (const e of diffStates(last, state)) if (e.kind === 'item_gain') for (const { name, count } of e.items) cur.gainedItems[name] = (cur.gainedItems[name] ?? 0) + count;
-      cur.deeds.trail.push({ x, z, plane: 0 });
+      // A story about a fight has no XP in it. The fight is then at each of its tiles.
+      const xpOf = (s: CompactState | null) => Object.values(s?.skills ?? {}).reduce((n, k) => n + k.xp, 0);
+      const worked = last && xpOf(state) > xpOf(last) || Object.keys(felled).length > 0 && !looks.some(l => l.xp);
+      cur.deeds.trail.push({ x, z, plane: 0, ...(worked ? { worked: true } : {}) });
       before ??= state;
       last = state;
     };
@@ -693,10 +696,10 @@ describe('a request as players type it, and what the bot saw', () => {
     const xp = { Fishing: 40, Mining: 40, Firemaking: 40, Attack: 40 };
     check([
       ['fish at draynor', 'done', ['+ Fishing +40 xp'], [{ at: D }, { xp }]],
-      ['fish at draynor', 'unverified', ['+ Fishing +40 xp', '? I did not see the account near Draynor Village.'], [{}, { at: [2965, 3380], xp }]],
+      ['fish at draynor', 'unverified', ['+ Fishing +40 xp', '? I did not see the account at work near Draynor Village.'], [{}, { at: [2965, 3380], xp }]],
       ['fish at draynor', 'unverified', ['? I saw no new Fishing XP.'], [{ at: D }]],
       ['mine for 10 minutes', 'unverified', ['+ Mining +40 xp', '? I could not check "for 10 minutes".'], [{}, { xp }]],
-      ['mine near (3285, 3365)', 'unverified', ['+ Mining +40 xp', '? I did not see the account near (3285, 3365).'], [{}, { xp }]],
+      ['mine near (3285, 3365)', 'unverified', ['+ Mining +40 xp', '? I did not see the account at work near (3285, 3365).'], [{}, { xp }]],
       ['chop 5 logs near (3230, 3240)', 'done', ['+ Logs +5'], [{ bag: axe }, { bag: { ...axe, Logs: 5 }, xp: { Woodcutting: 125 } }]],
       ['fish until lvl 40', 'done', ['+ Fishing is level 40'], [{}, { xp, level: { Fishing: 40 } }]],
       ['fish until lvl 40', 'unsuccessful', ['x Fishing is level 39. The requested level was 40.'], [{}, { xp, level: { Fishing: 39 } }]],
@@ -725,17 +728,22 @@ describe('a request as players type it, and what the bot saw', () => {
     const smelted: Look[] = [{ bag: { 'Copper ore': 5, 'Tin ore': 5 }, at: [3275, 3186] }, { bag: { 'Bronze bar': 5 }, xp: { Smithing: 31 } }];
     check([
       ['chop 5 logs in varrock', 'done', ['+ Logs +5'], [{ bag: axe }, { ...cut, at: V }, { at: L }]],
-      ['chop 5 logs in varrock', 'unverified', ['+ Logs +5', '? I did not see the account near Varrock.'], [{ bag: axe }, cut]],
+      ['chop 5 logs in varrock', 'unverified', ['+ Logs +5', '? I did not see the account at work near Varrock.'], [{ bag: axe }, cut]],
+      // The account can start in a place and do the work elsewhere, or work there and use another bank.
+      ['chop 5 logs in varrock', 'unverified', ['+ Logs +5', '? I did not see the account at work near Varrock.'], [{ bag: axe, at: V }, { ...cut, at: L }]],
+      ['kill 5 cows near falador', 'unverified', ['+ 5 cows fell', '? I did not see the account at work near Falador.'], [{ at: F }, { at: L, xp: { Attack: 150 } }], { felled: { Cow: 5 } }],
+      ['chop 5 logs in varrock and bank them', 'done', ['+ Logs +5', '+ Bank: Logs +5'], [{ bag: axe, at: V }, cut, { bag: axe, bank: { Logs: 5 }, at: D }]],
+      ['get 5 feathers in varrock', 'done', ['+ Feathers +5'], [{ at: V }, { bag: { Feather: 5 }, at: L }]],
       // The furnace of Al Kharid is near Lumbridge and not in it. The map says so, and the bot does not call it a failure.
       ['smelt 5 bronze bars in al kharid', 'done', ['+ Bronze bars +5'], smelted],
       ['smelt 5 bronze bars in lumbridge', 'done', ['+ Bronze bars +5', '? I did not check "in lumbridge".'], smelted],
       ['smelt 5 bronze bars near lumbridge', 'done', ['+ Bronze bars +5'], smelted],
-      ['smelt 5 bronze bars in falador', 'unverified', ['+ Bronze bars +5', '? I did not see the account near Falador.'], smelted],
-      ['kill 5 goblins near lumbridge', 'unverified', ['+ 5 goblins fell', '? I did not see the account near Lumbridge.'], [{ at: F }], { felled: { Goblin: 5 } }],
+      ['smelt 5 bronze bars in falador', 'unverified', ['+ Bronze bars +5', '? I did not see the account at work near Falador.'], smelted],
+      ['kill 5 goblins near lumbridge', 'unverified', ['+ 5 goblins fell', '? I did not see the account at work near Lumbridge.'], [{ at: F }], { felled: { Goblin: 5 } }],
       ['visit falador', 'done', ['+ At Falador'], [{}, { at: F }]],
       ['visit falador', 'unverified', ['? The account ended at Lumbridge (3222, 3218). That is not the requested place.'], [{ at: F }, { at: L }]],
       // The map has more than one place with this word in its name, and the account was at none of them.
-      ['chop 5 logs near ardougne', 'unverified', ['+ Logs +5', '? I did not see the account near Ardougne.'], [{ bag: axe }, cut]],
+      ['chop 5 logs near ardougne', 'unverified', ['+ Logs +5', '? I did not see the account at work near Ardougne.'], [{ bag: axe }, cut]],
       ['chop 5 logs near ardougne', 'done', ['+ Logs +5'], [{ bag: axe, at: [2620, 3300] }, cut]],
       ...['withdraw 5 logs from the varrock bank', 'get 5 logs from the bank in varrock'].flatMap((request): Row[] => [
         [request, 'done', ['+ Bank: logs \u22125'], [{ bank: { Logs: 9 } }, { bag: { Logs: 5 }, bank: { Logs: 4 }, at: V }]],
@@ -755,7 +763,7 @@ describe('a request as players type it, and what the bot saw', () => {
       ...['south-east of', 'south east of', 'south of', 'outside'].map((way): Row => [`mine 5 copper ${way} varrock`, 'done', ['+ Copper +5'], eastMine]),
       ...['north of', 'south-west of'].map((way): Row => [`mine 5 copper ${way} varrock`, 'done', ['+ Copper +5', `? I did not check "${way} varrock".`], eastMine]),
       ...['south of', 'outside'].map((way): Row => [`chop 5 logs ${way} varrock`, 'done', ['+ Logs +5', `? I did not check "${way} varrock".`], [{ bag: axe, at: V }, cut]]),
-      ['mine 5 copper south of falador', 'unverified', ['+ Copper +5', '? I did not see the account near Falador.'], eastMine],
+      ['mine 5 copper south of falador', 'unverified', ['+ Copper +5', '? I did not see the account at work near Falador.'], eastMine],
       // A name that the map does not have can be anywhere. The receipt gets no seal then.
       ['kill 5 chickens at the old farm', 'done', ['+ 5 chickens fell', '? I did not check "at the old farm".'], [{ at: F }], { felled: { Chicken: 5 } }],
       ['kill 5 goblins in full rune near lumbridge', 'done', ['+ 5 goblins fell', '? I did not check "in full rune".'], [{}], { felled: { Goblin: 5 } }],
@@ -797,7 +805,7 @@ describe('a request as players type it, and what the bot saw', () => {
   });
 
   test('a full list of places has lost its first ones, so it can prove a visit and nothing else', () => {
-    const trail = [{ x: V[0], z: V[1], plane: 0 }, ...Array.from({ length: TRAIL_MAX - 1 }, () => ({ x: 2965, z: 3380, plane: 0 }))];
+    const trail = [{ x: V[0], z: V[1], plane: 0, worked: true }, ...Array.from({ length: TRAIL_MAX - 1 }, () => ({ x: 2965, z: 3380, plane: 0 }))];
     const ask = (request: string) => judgeRequest(request, { gainedItems: { Logs: 5 }, bank: {}, deeds: { trail, talked: [], hit: {}, felled: {} } } as unknown as RunningInstruction, null, null, noQuests, done);
     const logs = { state: 'yes' as const, text: 'Logs +5' };
     expect(ask('chop 5 logs in varrock')).toEqual({ correction: null, proof: [logs] });

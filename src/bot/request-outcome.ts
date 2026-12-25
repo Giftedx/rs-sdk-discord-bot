@@ -704,14 +704,18 @@ function beside(s: Spot, [x1, z1, x2, z2]: Rect, way: string): boolean {
 const IN_BACKPACK = new RegExp(`^${BACKPACK}$`);
 /** Places that the work itself shows: the XP of "chop 5 logs from the trees", the payment of "buy a pot from the shop". */
 const WORKPLACE: Record<string, RegExp> = { chop: /^trees?$/, mine: /^(?:rocks?|mine)$/, smelt: /^furnace$/, smith: /^anvil$/, spin: /^spinning wheel$/, buy: /^(?:shop|store)$/ };
+/** This work gives XP, and the XP shows where it was: the account can start in Falador and kill the cows of Lumbridge. */
+const WORK = new RegExp(`^(?:${[...Object.keys(VERB_SKILL), ...Object.keys(GAIN_SKILL)].join('|')}|cut|kill|slay|defeat|beat|fight|attack|train|practi[cs]e)\\b`);
 /**
  * "Chop 5 logs in Varrock", and the account was never near it. Only a tile or a place that the map has by this very name can tell.
  * "At the old farm" and "in full rune" go to the list of the words that nobody checked.
  */
 function checkPlaces(part: string, f: Facts): Finding[] {
-  const { trail, felled, talked } = f.did.deeds;
+  const { trail: walked, felled, talked } = f.did.deeds;
   // The rule for a trip looked at the place, and the rule for money knows "in a safe way".
-  if (!trail.length || TRIP.test(part) || INCOME.test(part)) return [];
+  if (!walked.length || TRIP.test(part) || INCOME.test(part)) return [];
+  const work = WORK.test(part);
+  const trail = work ? walked.filter(s => s.worked) : walked;
   return [...new Set(placesIn(part))].flatMap(phrase => {
     if (phrase.startsWith('for ')) {
       // forItems() looked at the cowhides of "kill cows for cowhides". A quest or a skill is only the reason for the work.
@@ -745,7 +749,7 @@ function checkPlaces(part: string, f: Facts): Finding[] {
     if (!stock && there) return [];
     const place = [...areas.map(a => a.name), ...areas.flatMap(a => shortNames(a.name))].find(name => x || same(name));
     // A full trail has lost its first places.
-    if (place && !stock && !f.did.partial && trail.length < TRAIL_MAX && (move || !close.length)) return [unknown('I did not see the account ' + (move ? 'at the bank: ' : 'near ') + place + '.')];
+    if (place && !stock && !f.did.partial && walked.length < TRAIL_MAX && (move || !close.length)) return [unknown('I did not see the account ' + (move ? 'at the bank: ' : work ? 'at work near ' : 'near ') + place + '.')];
     f.unchecked.push(phrase);
     return [];
   });

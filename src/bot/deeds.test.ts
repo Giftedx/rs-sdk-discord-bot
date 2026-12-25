@@ -72,6 +72,17 @@ describe('createDeedsWatcher', () => {
     expect(run.deeds!.trail[1]!.x - run.deeds!.trail[0]!.x).toBe(4);
   });
 
+  test('the trail marks the tiles where XP came in during the request', () => {
+    const w = createDeedsWatcher();
+    const run: { deeds?: Deeds } = {};
+    const at = (x: number, ...xp: number[]): State => ({ ...state({ x }), skills: xp.map(experience => ({ name: 'Mining', level: 1, baseLevel: 1, experience })) });
+    w.observe(at(3000, 1, 10), null);
+    // This XP came in before the request, and the first look after a login knows no skill, or only one.
+    w.observe(at(3000, 5, 10), null);
+    for (const look of [at(3000, 5, 10), at(3010, 5, 10), at(3011, 6, 10), at(3020), at(3030, 6), at(3040, 6, 10), at(3050, 6, 11)]) w.observe(look, run);
+    expect(run.deeds!.trail.map(s => [s.x, s.worked])).toEqual([[3000, undefined], [3010, true], [3020, undefined], [3030, undefined], [3040, undefined], [3050, true]]);
+  });
+
   test('an NPC name is never read as an object property', () => {
     expect(addDeeds({ trail: [], talked: [], hit: {}, felled: {} }, { trail: [], talked: [], hit: { constructor: 1 }, felled: {} }).hit.constructor as unknown).toBe(1);
   });
