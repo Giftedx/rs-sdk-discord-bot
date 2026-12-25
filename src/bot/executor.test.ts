@@ -1216,6 +1216,29 @@ describe('continue mode', () => {
     }
   });
 
+  test('a request that a restart cut gets no fixed plan, because that plan crafts all of it again', async () => {
+    const planned: boolean[] = [];
+    const { ctx, db } = makeContext(async p => {
+      planned.push((p as { tools: { name: string }[] }).tools.some(t => t.name === 'run_steps'));
+      return finishReply({ summary: 'Done.' });
+    });
+    const executor = createGuildExecutor(ctx);
+    const text = 'craft 2 leather gloves';
+    try {
+      db.enqueueInstruction(ctx.guildCfg.name, 'alice', text);
+      executor.runNext();
+      await settle(db, ctx);
+      db.startInstruction(db.enqueueInstruction(ctx.guildCfg.name, 'alice', text));
+      db.recoverAfterRestart();
+      executor.runNext();
+      await settle(db, ctx);
+      expect(planned).toEqual([true, false]);
+    } finally {
+      await executor.stopRunning();
+      db.close();
+    }
+  });
+
   test('every continuation receives the complete instruction, even past the preview limit', async () => {
     for (const length of [599, 600, 601, 615, 751, 893, 1000]) {
       const text = 'Collect logs. '.padEnd(length - 15, 'x') + ' Stop after 10.';

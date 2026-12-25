@@ -1096,7 +1096,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       ctx.instructionHistory?.delete(row.id);
       const result: InstructionResult = wake === 'continue' && !validRoot
         ? { summary: 'I cannot recover the original limits. Please send the full request again.', turns: 0, usd: 0, model: models.model, escalated: false, stopReason: 'finished', finishStatus: 'blocked', lastFrame: null }
-        : await runInstruction(makeDeps(onProgress, models, usdCap), chainIn ? continuationText(chainIn) : row.text, row.user, abort.signal, wake, { escalateFromStart: wake === 'trigger_urgent', ...(recentChat?.length ? { recentChat } : {}) })
+        : await runInstruction(makeDeps(onProgress, models, usdCap), chainIn ? continuationText(chainIn) : row.text, row.user, abort.signal, wake, { escalateFromStart: wake === 'trigger_urgent', restarted: row.startedAt !== null, ...(recentChat?.length ? { recentChat } : {}) })
         .catch(err => {
           log(`instruction ${row.id} errored: ${errText(err)}`);
           return { summary: FRIENDLY_ERROR_SUMMARY, turns: 0, usd: 0, model: models.model, escalated: false, stopReason: 'error' as const, lastFrame: null };
