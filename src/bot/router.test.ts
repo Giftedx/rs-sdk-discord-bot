@@ -2777,8 +2777,8 @@ describe('nobody talks to a wall', () => {
       await t.say('mia', 'try again');
       t.ctx.anthropic.messages.create = model;
       at(120);
-      await t.say('mia', 'try again');
-      expect([t.queue(), lost.reacts]).toEqual([['Mia: cook my fish'], ['\u2705']]);
+      const again = await t.say('mia', 'try again');
+      expect([t.queue(), lost.reacts, again.reacts]).toEqual([['Mia: cook my fish'], ['\u2705'], ['\u2705']]);
 
       // A result that came after the message is newer.
       const early = await t.say('mia', 'buy a net');

@@ -317,6 +317,8 @@ export function createGuildRouter(ctx: GuildContext) {
   /** Names the role that a member lacks. The ID comes from the settings. Not for `clean()`: that breaks the mention. */
   const needsRole = (what: string): string => `You need the <@&${guildCfg.allowedRoleId}> role to ${what}.`;
   const requestsNeedRole = `${needsRole('send requests')} You can watch the status card, the Adventure Log and the Gallery.`;
+  /** The mark on a message whose request the bot took. */
+  const takenMark = (started: boolean): string => (db.isPaused(guildCfg.name) ? '⏸️' : started ? '✅' : '⏳');
   /** Goes behind a "Queued": else its player waits for nothing. */
   const pausedNote = (): string => db.isPaused(guildCfg.name) ? `\n${PAUSED_NOTE}` : '';
 
@@ -1079,6 +1081,9 @@ export function createGuildRouter(ctx: GuildContext) {
     if (again) {
       promotable.delete(again.message.id);
       await onMessage(again.message, again.text, true, again.loadHistory, again.botName, member);
+      // The mark on that message can be far above, so these words get it too.
+      const row = db.rowByMessage(guildCfg.name, again.message.id);
+      if (row) await message.react(takenMark(row.status !== 'waiting')).catch(() => {});
       return;
     }
     // Right after an offer, "go on" takes the offer.
@@ -1122,7 +1127,7 @@ export function createGuildRouter(ctx: GuildContext) {
     } else if (taken.kind === 'confirm') {
       await message.reply({ ...taken.prompt, allowedMentions: { parse: [], repliedUser: false } }).catch(() => {});
     } else {
-      await message.react(db.isPaused(guildCfg.name) ? '⏸️' : taken.started ? '✅' : '⏳').catch(() => {});
+      await message.react(takenMark(taken.started)).catch(() => {});
     }
   }
 
