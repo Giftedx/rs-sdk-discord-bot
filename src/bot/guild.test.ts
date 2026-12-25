@@ -1035,13 +1035,13 @@ describe('guild statusText and runOne', () => {
     await new Promise(r => setTimeout(r, 20));
 
     expect(edits).toHaveLength(1);
-    expect(edits[0]!.content).toBe('**Stopped** (from alice): chop oak trees\nStopped before start.');
+    expect(edits[0]!.content).toBe('**Stopped** (from alice): chop oak trees\nStopped by alice before I started.');
 
     const row = db.listQueue(gCfg.name).find(r => r.id === rowId);
     expect(row).toBeUndefined();
     const finished = db.getInstruction(rowId);
     expect(finished?.status).toBe('stopped');
-    expect(finished?.summary).toBe('Stopped before start.');
+    expect(finished?.summary).toBe('Stopped by alice before I started.');
 
     await guild.stop();
     db.close();
@@ -4029,7 +4029,7 @@ describe('a user Stop that lands before a shutdown', () => {
 
     const row = db.getInstruction(rowId);
     expect(row?.status).toBe('stopped');
-    expect(row?.summary).toBe('Stopped before start.');
+    expect(row?.summary).toBe('Stopped by bob before I started.');
     db.close();
   });
 
@@ -4057,7 +4057,7 @@ describe('a user Stop that lands before a shutdown', () => {
 
     const row = db.getInstruction(rowId);
     expect(row?.status).toBe('stopped');
-    expect(row?.summary).toBe('Stopped by a user.');
+    expect(row?.summary).toBe('Stopped by a player.');
     expect(logs.some(l => l.includes(`instruction ${rowId} runs again after the restart`))).toBe(false);
     db.close();
   });
@@ -4085,7 +4085,7 @@ describe('a user Stop that lands before a shutdown', () => {
 
     const row = db.getInstruction(rowId);
     expect(row?.status).toBe('stopped');
-    expect(row?.summary).toBe('Stopped by a user.');
+    expect(row?.summary).toBe('Stopped by a player.');
     expect(logs.some(l => l.includes('it runs again after the restart'))).toBe(false);
 
     failModel();
@@ -5646,13 +5646,13 @@ describe('idle logout and the login before work', () => {
     try {
       guild.tick();
       await waitFor(() => tab.calls.length > 0, 'the login request');
-      setSystemTime(new Date(Date.now() + 91_000));
+      setSystemTime(new Date(Date.now() + OUT_WAIT_MS + 1_000));
       guild.tick();
       await waitFor(() => fx.db.getInstruction(step)!.status === 'stopped' && edits.length > 0, 'the end of the step');
     } finally {
       setSystemTime();
     }
-    const why = 'The game did not log in within 90 s, so this did not start. Try again in a few minutes.';
+    const why = 'I have been out of the game for 15 minutes, so this did not start. Ask again when the status card says Ready.';
     expect(fx.channelSent.filter(m => m.content.startsWith('**Not started**')).map(m => m.content))
       .toEqual([`**Not started** (continuing for alice): chop 100 oak logs (step 1 of 6)\n${why}`]);
     expect(edits.map(e => e.content)).toEqual([`**Stopped** (from alice): chop 100 oak logs\nHalf done.\n-# ${why}`]);
