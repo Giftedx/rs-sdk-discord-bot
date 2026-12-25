@@ -380,9 +380,7 @@ describe('player conversations across restarts', () => {
       expect(calls[0]).toContain('the west gate');
       expect(calls[0]).toContain('blocked: Which gate?');
       expect(calls[0]).not.toContain('Danced.');
-      expect(b.db.resumeCandidates(g, { target: 'receipt1' })).toEqual([]);
-      expect(b.db.resumeCandidates(g, { target: 'receipt3' })).toEqual([]);
-      expect(b.db.resumeCandidates(g, { userId: 'b' })).toMatchObject([{ userId: 'b' }]);
+      expect([1, 2, 3].map(id => b.db.resumeTarget(g, id)?.userId)).toEqual([undefined, 'b', undefined]);
     } finally { await guild.stop(); b.db.close(); }
   });
 
@@ -408,7 +406,8 @@ describe('player conversations across restarts', () => {
       expect(receipt.content).toContain('failed twice');
       expect(receipt.content).toContain('Which NPC');
       expect(fx.db.finishedQuests(g)).toEqual([]);
-      expect(fx.db.resumeCandidates(g, { target: receipt.id })).toMatchObject([{ id, userId: 'original', outcome: 'blocked' }]);
+      expect(fx.db.newestResult(g, { target: receipt.id })?.id).toBe(id);
+      expect(fx.db.resumeTarget(g, id)).toMatchObject({ id, userId: 'original', outcome: 'blocked' });
       expect(fx.db.isReceipt('another-guild', receipt.id)).toBe(false);
       expect(fx.db.listQueue(g)).toEqual([]);
     } finally { await guild.stop(); fx.db.close(); }

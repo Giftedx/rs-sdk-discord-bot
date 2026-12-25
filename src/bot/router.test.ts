@@ -2270,7 +2270,7 @@ describe('a question of the bot, and "continue"', () => {
       const { replies, reacts } = await t.say('robin', text, { to: receipt, kind });
       expect([replies, reacts]).toEqual([[], ['\u2705']]);
       expect(t.queue()).toEqual([`${REQUEST}\nPlayer clarification: ${answer}`]);
-      expect(t.db.resumeCandidates(t.guild, { target: receipt })).toEqual([]);
+      expect(t.db.resumeTarget(t.guild, t.db.newestResult(t.guild, { target: receipt })!.id)).toBeNull();
       t.db.close();
     }
   });

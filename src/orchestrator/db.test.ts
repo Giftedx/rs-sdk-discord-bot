@@ -152,14 +152,16 @@ describe('orchestrator db', () => {
       const b = step('complete 3 quests', 'continuing');
       const c = step(`Continue request #${b} (step 1 of 6): complete 3 quests\nLast step: One.`, 'continuing', 'continue', b);
       const next = db.enqueueInstruction('g1', 'alice', `Continue request #${b} (step 2 of 6): complete 3 quests\nLast step: Two.`, 'continue', { userId: 'u1' });
-      expect(db.resumeCandidates('g1', { userId: 'u1' })).toEqual([]);
+      expect(db.newestResult('g1', { userId: 'u1' })?.id).toBe(c);
+      expect(db.resumeTarget('g1', c)).toBeNull();
       // Another request of the player ends in between. The one that ends last is still the one that loses its step.
       step('chop logs', 'done');
       expect(db.newestResult('g1', { userId: 'u1' })?.text).toBe('chop logs');
       end(next);
       expect(db.getInstruction(next)!.status).toBe('stopped');
       expect([b, c].map(id => db.requestOutcome(id))).toEqual(['continuing', 'stopped']);
-      expect(db.resumeCandidates('g1', { userId: 'u1' })).toMatchObject([{ id: c, request: 'complete 3 quests' }]);
+      expect(db.newestResult('g1', { userId: 'u1' })?.id).toBe(c);
+      expect(db.resumeTarget('g1', c)).toMatchObject({ id: c, request: 'complete 3 quests' });
     }
   });
 
@@ -179,9 +181,9 @@ describe('orchestrator db', () => {
     step('dance', 'done');
     for (const target of ['asked', `result-${a}`, `result-${b}`]) {
       expect(db.newestResult('g1', { target })?.id).toBe(b);
-      expect(db.resumeCandidates('g1', { target })).toMatchObject([{ id: b, request: 'complete 3 quests' }]);
       expect(db.newestResult('g2', { target })).toBeNull();
     }
+    expect(db.resumeTarget('g1', b)).toMatchObject({ id: b, request: 'complete 3 quests' });
     expect(db.newestResult('g1', { userId: 'u1' })?.text).toBe('dance');
     expect(db.newestResult('g1', { userId: 'u2' })).toBeNull();
     db.close();
@@ -1243,10 +1245,10 @@ describe('the item ledger and the finished quests', () => {
     expect(d.resumeTarget('g2', ids.blocked!)).toBeNull();
     // "Continue" with no reply means the last result of the player, and an answer to a question is no result.
     step('reply');
-    expect(d.resumeCandidates('g1', { userId: 'u1' }).map(r => r.id)).toEqual([ids.stopped!]);
-    step('done');
-    expect(d.resumeCandidates('g1', { userId: 'u1' })).toEqual([]);
-    expect(d.resumeCandidates('g1', { userId: 'u2' })).toEqual([]);
+    expect(d.newestResult('g1', { userId: 'u1' })?.id).toBe(ids.stopped!);
+    const last = step('done');
+    expect(d.newestResult('g1', { userId: 'u1' })?.id).toBe(last);
+    expect(d.newestResult('g1', { userId: 'u2' })).toBeNull();
     d.markResumed(ids.blocked!, ids.done!);
     expect(d.resumeTarget('g1', ids.blocked!)).toBeNull();
     now += 86_400_001;

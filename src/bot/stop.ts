@@ -28,7 +28,7 @@ const answer = (e: Ended | null): string =>
 const NOT_STARTED = 'Okay, I will not start what you just sent me.';
 
 /** What a player asked for and that has no row yet. */
-export interface NoRowYet {
+interface NoRowYet {
   /** Ends every open "Shall I ...?". */
   endOffers(): void;
   /** Takes back a message of this player that can still become a request. False: it cannot. */

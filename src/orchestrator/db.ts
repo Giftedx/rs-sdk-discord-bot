@@ -632,11 +632,6 @@ export function openDb(path: string, now: () => number = Date.now) {
       return row?.outcome as string ?? null;
     },
     newestResult,
-    /** The newest result as a message can take it further, or nothing. */
-    resumeCandidates(guild: string, by: { target: string } | { userId: string }): ResumeTarget[] {
-      const newest = newestResult(guild, by);
-      return newest ? db.query(`${RESUME_SQL} AND step.id = ?`).all(guild, now() - DAY_MS, newest.id) as ResumeTarget[] : [];
-    },
     /** One result by the ID of its step, or null when it is done, too old or already resumed. */
     resumeTarget(guild: string, id: number): ResumeTarget | null {
       return db.query(`${RESUME_SQL} AND step.id = ?`).get(guild, now() - DAY_MS, id) as ResumeTarget | null;
