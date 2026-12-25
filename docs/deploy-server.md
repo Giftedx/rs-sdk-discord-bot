@@ -618,7 +618,7 @@ Run these commands from the root of your local clone with the target commit on `
    ssh <user>@<server> 'sudo systemctl start rs-backup.service && sudo ls /var/backups/rs-discord-bot | tail -n 1'
    ```
 
-   That archive is the way back. The new build can migrate `bot.sqlite` to a newer schema, and an older build then refuses to open it. To go back, deploy the old version with steps 2 to 5 and [restore](#restore-a-backup) that archive.
+   That archive is the way back. The new build can migrate `bot.sqlite` to a newer schema, and an older build then refuses to open it. To go back, deploy the old version with steps 2 to 5 and [restore](#restore-a-backup) that archive. Add `--force` to the `git push` of step 2: git refuses an older commit without it.
 
    For a full restart with `rs-boxd`, install its copy again (step 2 of [Optional: socket-activated `rs-boxd`](#optional-socket-activated-rs-boxd), with `main` as `<branch>`) and restart it:
 

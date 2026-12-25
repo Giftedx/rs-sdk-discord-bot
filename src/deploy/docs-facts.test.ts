@@ -1103,7 +1103,8 @@ describe('deploy-server.md and the deploy scripts', () => {
     // systemctl waits for a oneshot unit and fails with it, so the command tells whether the backup worked.
     expect(read('deploy/systemd/rs-backup.service')).toMatch(/^Type=oneshot$/m);
     const step6 = update.slice(update.indexOf('\n6. '), update.indexOf('\n7. '));
-    for (const words of ['Go on only if this command succeeds', 'an older build then refuses to open it', '[restore](#restore-a-backup) that archive']) {
+    // An older commit is no fast-forward, so git refuses the plain push of step 2.
+    for (const words of ['Go on only if this command succeeds', 'an older build then refuses to open it', '[restore](#restore-a-backup) that archive', 'Add `--force` to the `git push` of step 2']) {
       expect({ words, named: step6.includes(words) }).toEqual({ words, named: true });
     }
   });
