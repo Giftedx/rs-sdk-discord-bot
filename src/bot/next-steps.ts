@@ -114,6 +114,14 @@ export function linkResult(ctx: Ctx, id: number, shown: string): void {
   if (db.receiptOf(id)) void refreshResult(ctx, db.resultBefore(guildCfg.name, id));
 }
 
+/** Takes a row out of the queue. The result that it was to take further gets its button back. */
+export function cancelWaiting(ctx: Ctx, id: number, summary?: string): boolean {
+  const before = ctx.db.resumedFrom(id)?.id;
+  if (!ctx.db.cancelWaiting(id, summary)) return false;
+  void refreshResult(ctx, before);
+  return true;
+}
+
 /**
  * Cancels the waiting next step of one request, or of every request. `summary` goes into the queue row.
  * `why` takes the place of the promise in the last result of the request, so players read it.

@@ -2098,6 +2098,25 @@ describe('stop and cancel', () => {
     other.t.db.close();
   });
 
+  test('a cancelled press of Continue gives the older result its button back', async () => {
+    const t = talk();
+    await t.say('robin', 'chop 100 logs');
+    const { row, receipt } = t.finish('incomplete');
+    await t.say('sam', 'kill 20 cows');
+    try {
+      setSystemTime(new Date(Date.now() + 31_000));
+      await t.press('robin', `next:${row}`, { on: receipt });
+    } finally {
+      setSystemTime();
+    }
+    expect(t.queue()).toEqual(['Sam: kill 20 cows', 'Robin: chop 100 logs']);
+    await t.say('robin', 'cancel');
+    expect(t.queue()).toEqual(['Sam: kill 20 cows']);
+    await Bun.sleep(0);
+    expect(t.shown.get(receipt)!.components.map(c => c.custom_id)).toEqual([`next:${row}`]);
+    t.db.close();
+  });
+
   test('a reply "stop" or "cancel" to a request that has ended stops nothing, and says how to end the work that runs', async () => {
     const t = talk();
     const robin = await t.say('robin', 'fish trout');

@@ -35,7 +35,7 @@ import { drawInspection, equippedHead, inspectionFilename } from './inspection-a
 import { progressText } from './progress-text';
 import { playerName, playerOf } from './story';
 import { nextIdeas, resultRow, STOP_BTN_PREFIX } from './next-moves';
-import { endNextSteps, promiseLine, refreshResult, requestOf, resultText } from './next-steps';
+import { cancelWaiting, endNextSteps, promiseLine, refreshResult, requestOf, resultText } from './next-steps';
 import { addStepProgress, judgeRequest, xpBetween, type Finding, type StepProgress } from './request-outcome';
 import {
   buildReceipt, dayName, endedOf, observeBank, receiptChanges, receiptEvent, RECEIPT_LABELS, RECEIPT_LINES_MAX, RECEIPT_SUMMARY_MAX, receiptLines, tabLine, WAKE_LABELS, wakeLabel, type Ended,
@@ -933,7 +933,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     const reached = 'my budget is used up';
     if (ctx.getGoalSpec()?.autopilot) ctx.stopAutopilot(reached);
     const lost = endNextSteps(ctx, { summary: `Stopped: ${reached}.`, why: 'My budget is used up, so I stopped here.' });
-    const ended = db.listQueue(guildCfg.name).filter(r => r.status === 'waiting' && db.cancelWaiting(r.id, `Stopped: ${reached}.`));
+    const ended = db.listQueue(guildCfg.name).filter(r => r.status === 'waiting' && cancelWaiting(ctx, r.id, `Stopped: ${reached}.`));
     if (!lost.length && !ended.length) return;
     void settle();
     void ctx.card?.update();

@@ -7,7 +7,7 @@ import { isCancel, isUnambiguousStop, ownRequestAim } from './addressee';
 import { rowDisplayText } from './work-message';
 import type { GuildContext, RunningInstruction } from './guild-context';
 import { STOP_BTN_PREFIX } from './next-moves';
-import { endNextSteps, requestOf, type LostStep } from './next-steps';
+import { cancelWaiting, endNextSteps, requestOf, type LostStep } from './next-steps';
 
 /** So long a stop waits for the message that it replies to. */
 const FETCH_MS = 3_000;
@@ -93,7 +93,7 @@ export function createStopper(ctx: GuildContext, { endOffers, takeBack, dropConf
     if (!(isRequest(row) && (own || who.operator)) && !(row.wake === 'timer' && who.operator)) return null;
     const request = row.wake === 'continue' ? requestOf(row) : null;
     const lost = request === null ? [] : endNextSteps(ctx, { ...by(who), request });
-    if (!lost.length && !db.cancelWaiting(row.id)) return null;
+    if (!lost.length && !cancelWaiting(ctx, row.id)) return null;
     ctx.instructionHistory?.delete(row.id);
     log(`instruction ${row.id} cancelled by ${own ? 'its player' : 'an operator'}`);
     void ctx.card?.update();
