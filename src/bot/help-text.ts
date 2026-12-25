@@ -71,54 +71,46 @@ export interface HelpInput {
 
 /** The beginner guide of /help and the How to Play button, as one embed within Discord's limits. */
 export function helpEmbed(h: HelpInput): HelpEmbed {
-  const examples = tryExamples(h.state).map(e => `• "${e}"`).join('\n');
   const fields = [
+    { name: '💬 Try saying', value: tryExamples(h.state).map(e => `• "${e}"`).join('\n') },
     {
-      name: '💬 Try saying',
-      value: examples,
-    },
-    {
-      name: '💡 Try your own idea',
+      name: '💡 Your own idea',
       value: [
-        'You can pick the goal, the method or both. I can write a new script to try your idea.',
-        '“Find a way into the building” lets me pick a route. “Try the west door once, then stop” leaves the next move to you.',
-        'If I ask “Shall I try the west door?”, reply to that message with **yes** within two minutes. Only the person who asked can accept my latest offer.',
-        'Reply to your **Unfinished** result with **continue** within 24 hours. For **Needs your input**, try **continue with the west gate**.',
+        'Name a goal, a limit or a way to do it: "Buy a tinderbox for at most 5 coins, then get 20 oak logs and stop." If I have no script for it, I write a new one.',
+        'If I ask "Shall I try the west door?", answer **yes** within two minutes. Only the person who asked can accept.',
       ].join('\n'),
     },
     {
-      name: '🔘 What the buttons do',
+      name: '✅ When I finish',
       value: [
-        '**Status**: private details, and buttons to cancel your requests',
-        '**Our Story**: our latest feats, and the players whose requests made them. `/story` shows it too.',
-        '**Skills · Inventory · Equipment · Bank · Quests**: pictures of our levels, items and quests with their next steps',
-        '**Market (GE)**: the last market offers I saw · **Nearby**: local map, monsters, players and loot',
-        '**Prayer** shows points, active prayers and unlock levels. **Equipment** shows my outfit turning. **Dialogue** shows recent NPC conversations.',
-        '**Adventure Log · Gallery**: a feed of events, and pictures of big moments',
-        '**Stop** (on my work message): stop what I am doing now',
-        'React 👍 on a waiting request to move it up, or ❌ on your own request to cancel it.',
+        '**Proven**: the game shows every part of your request. Without this seal, I could not check it all.',
+        `**Continuing**: the next step is queued. A big goal runs in steps of up to ${h.jobMinutes} minutes.`,
+        '**Unfinished**: I stopped with work left. Press **Continue**, or reply "continue" within 24 hours.',
+        '**Needs your input**: the next move is yours. Press **Answer**, or reply with your choice.',
       ].join('\n'),
     },
     {
-      name: '⏳ Long tasks',
-      value: `Big goals run in ${h.jobMinutes}-minute chunks. For a request like "complete 3 quests", **Continuing** means the next step is queued. **Needs your input** means you get to decide. **Unfinished** means I stopped with work left. Check the status card or \`/goal\` for progress. Say "stop", press **Stop**, or use \`/stop\` at any time.`,
+      name: '🤝 One adventurer for all of us',
+      value: [
+        'I do one request at a time, and the others wait their turn.',
+        'React 👍 to a waiting request to move it up, or ❌ to your own to take it back.',
+        'Say "stop", press **Stop** or use `/stop` at any time. It also stops the request of somebody else.',
+      ].join('\n'),
+    },
+    {
+      name: '👀 Look around',
+      value: [
+        '**What next?** has ideas that fit us now. **Our Story** has our feats and the players who made them.',
+        '**Skills**, **Inventory**, **Bank** and **Quests** show what we have. **More…** has the rest: equipment, nearby, prayer, dialogue, market and the threads.',
+        'The game view on the pinned card shows health, prayer, run energy and free bag slots at its lower edge. A red number is a warning.',
+        'XP raises a skill from level 1 to 99. At 0 health I wake up in Lumbridge without most of what I carried.',
+      ].join('\n'),
     },
     {
       name: '🚫 What I will not do',
       value: [
-        'Trade with or follow other players, go into the Wilderness or fight players, gamble, or spam game chat.',
-        'Why: we all share one account, so one scam or player-killer could lose everybody\'s progress.',
-        'Shops are fine. The Grand Exchange may not be reachable on this server.',
-      ].join('\n'),
-    },
-    {
-      name: '📖 Words on the status card',
-      value: [
-        '**HP**: health. At 0 I die, wake up in Lumbridge and lose most of what I carry.',
-        '**Inventory (🎒 n/28)**: the bag holds 28 slots of items.',
-        '**XP**: experience. Enough XP raises a skill level (1 to 99).',
-        '**xp/h**: XP per hour in the skill that I train now.',
-        '**Queue**: requests that wait their turn. I do one at a time.',
+        'Trade with, follow or fight other players, go into the Wilderness, gamble, or spam the game chat.',
+        'We share one account, so one scam or player-killer could cost everybody the progress. Shops are fine.',
       ].join('\n'),
     },
   ];
@@ -128,7 +120,7 @@ export function helpEmbed(h: HelpInput): HelpEmbed {
   return {
     title: '🗺️ How to Play',
     description: [
-      'We all control **one adventurer** in a 2004-era RuneScape world. Tell me what you want in plain words, and the AI plays it for us, one request at a time. Each level and quest that your request earns goes into **our story** with your name.',
+      'One channel, **one adventurer**. Tell me in plain words what to do in this 2004-style RuneScape world. I play it, the game itself shows what came true, and your name goes into **our story**.',
       talkLine(h.readAll),
     ].join('\n'),
     color: 0xc8a165,
@@ -144,7 +136,7 @@ export function embedLength(e: HelpEmbed): number {
 /** The one-time welcome reply to a member's first message in the channel. */
 export function welcomeText(readAll: boolean): string {
   return [
-    '👋 Welcome! Everybody here shares **one adventurer** in a 2004-era RuneScape world, and an AI plays it for us.',
+    '👋 Welcome! This whole channel plays **one adventurer** in a 2004-style RuneScape world. You say what to do, I play it, and the game itself shows what came true.',
     readAll
       ? 'Tell me what you want in plain words in this channel. I do one request at a time and show progress on the pinned status card.'
       : '@mention me with what you want in plain words. I do one request at a time and show progress on the pinned status card.',

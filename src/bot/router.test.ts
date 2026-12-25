@@ -390,11 +390,10 @@ describe('createGuildRouter', () => {
     expect(replies).toHaveLength(1);
     expect(replies[0]!.flags).toBe(MessageFlags.Ephemeral);
     const help = replies[0]!.embeds[0]!;
-    expect(help.description).toContain('We all control **one adventurer**');
-    expect(help.fields.map(f => f.name)).toEqual(['💬 Try saying', '💡 Try your own idea', '🔘 What the buttons do', '⏳ Long tasks', '🚫 What I will not do', '📖 Words on the status card']);
-    expect(text(help)).toContain('Market (GE)');
+    expect(help.description).toContain('One channel, **one adventurer**');
+    expect(help.fields.map(f => f.name)).toEqual(['💬 Try saying', '💡 Your own idea', '✅ When I finish', '🤝 One adventurer for all of us', '👀 Look around', '🚫 What I will not do']);
     expect(text(help)).toContain('Kill chickens in Lumbridge');
-    expect(text(help)).toContain('15-minute chunks');
+    expect(text(help)).toContain('steps of up to 15 minutes');
     expect(embedLength(help)).toBeLessThanOrEqual(EMBED_LIMITS.total);
     for (const f of help.fields) expect(f.value.length).toBeLessThanOrEqual(EMBED_LIMITS.fieldValue);
 
@@ -414,7 +413,6 @@ describe('createGuildRouter', () => {
     expect(replies).toHaveLength(2);
     expect(replies[1]!.flags).toBe(MessageFlags.Ephemeral);
     expect(text(replies[1]!.embeds[0]!)).toContain('willow');
-    expect(text(replies[1]!.embeds[0]!)).toContain('write a new script');
 
     fx.db.close();
   });
