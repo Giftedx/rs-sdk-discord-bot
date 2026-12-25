@@ -1321,6 +1321,8 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     };
     await untilStop(run.edits());
     showed(row, await deliverResult(msg, ch, done, log));
+    // A stop or a pause that cancelled the next step while the pictures were drawn found no message to change.
+    if (played && db.requestOutcome(row.id) !== ended) await refreshResult(ctx, row.id);
     ctx.emit(receiptEvent(rowDisplayText(row), `${outcome}: ${result.summary}`, clean), true, wake === 'instruction' || wake === 'continue' ? row.user : undefined);
     const endGoal = ctx.goalProgress();
     if (

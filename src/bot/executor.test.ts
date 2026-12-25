@@ -20,6 +20,7 @@ import { createQuestBook } from './quests';
 import { createDeedsWatcher, noDeeds } from './deeds';
 import { createGuildExecutor, formatScriptsCatalog, lastInstructionText, scriptEffect, scriptSnapshot, wakeContextText } from './executor';
 import type { GuildContext } from './guild-context';
+import { endNextSteps } from './next-steps';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 
 const dirs: string[] = [];
@@ -1956,6 +1957,23 @@ describe('continue mode', () => {
       expect(step!.text).toStartWith('**Unsuccessful** (continuing for alice): do 9 quests (step 1 of 6)');
       // Only the newest result offers ideas.
       expect(step!.buttons).toEqual(['Try again', expect.any(String), expect.any(String), 'What next?']);
+    } finally {
+      await executor.stopRunning();
+      db.close();
+    }
+  });
+
+  test('a next step that is cancelled while the pictures are drawn leaves no promise in the result', async () => {
+    const { ctx, db } = stepContext(async () => finishReply({ summary: 'I cut 40 logs.', status: 'more' }));
+    const { shown } = liveChannel(ctx);
+    // The result has no message yet that the stop could change.
+    ctx.link.frame = async () => { endNextSteps(ctx, { summary: 'Stopped by a player.', why: 'Stopped by Sam.' }); return null; };
+    const executor = createGuildExecutor(ctx);
+    db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'cut 100 logs', 'instruction', { userId: 'u-alice' });
+    try {
+      executor.runNext();
+      await settle(db, ctx);
+      expect([...shown.values()]).toEqual([{ text: '**Stopped** (from alice): cut 100 logs\nI cut 40 logs.\n-# The next step was cancelled.', buttons: ['Continue'] }]);
     } finally {
       await executor.stopRunning();
       db.close();
