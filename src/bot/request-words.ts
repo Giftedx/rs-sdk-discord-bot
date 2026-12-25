@@ -40,10 +40,11 @@ const AFTER = "(?:then|after that|afterwards|also|finally|lastly|later|followed 
 const NEXT = new RegExp(`\\s*(?:[;.]\\s+(?:(?:and|${AFTER}),? )*|,?\\s*\\b(?:and )?${AFTER}\\b,?\\s+|,\\s*(?:and )?(?=(?:${VERBS})\\b)|\\s+(?:and|than)\\s+(?=(?:${VERBS})\\b))`);
 // "Go kill 5 cows" and "and please go and bank": the walk is not a step of its own, and polite words are none.
 const GO = new RegExp(`(^|[,;.] |\\b(?:and|then),? )(?:(?:${ASK}|go|come|i|you|u|we),? )+(?=(?:${VERBS})\\b)`, 'g');
+const FIRST_WORD = '(?:^|[,;.] |\\b(?:and|then) )';
 // "Fight and kill 5 cows" and "mine and collect 5 ore": one step, because both verbs count the same thing.
-const ONE_STEP = /\b(?:find|hunt|fight|attack) and (?=(?:kill|slay|defeat)\b)|(?<=\b(?:mine|chop|cut|catch|pick|fish)(?: down| up)?) and (?:collect|gather)\b/g;
+const ONE_STEP = new RegExp(`(?<=${FIRST_WORD})(?:find|hunt|fight|attack) and (?=(?:kill|slay|defeat)\\b)|(?<=${FIRST_WORD}(?:mine|chop|cut|catch|pick|fish)(?: down| up)?) and (?:collect|gather)\\b`, 'g');
 // "Chop and bank logs" has two verbs for the logs. "Bank and collect logs" has not: the bank comes first. In "go to the bank and look around" the first word is a place.
-const TWO_VERBS = new RegExp(`(?<=^|[,;.] |\\b(?:and|then) )(?!(?:bank|deposit|store) )(${VERBS}) and (?!prep|(?:walk|go|run|head|travel|return|teleport|visit|climb|come)\\b)(${VERBS}) (?!to\\b)((?:(?!\\b(?:and|then)\\b)[^,;.])+)`, 'g');
+const TWO_VERBS = new RegExp(`(?<=${FIRST_WORD})(?!(?:bank|deposit|store) )(${VERBS}) and (?!prep|(?:walk|go|run|head|travel|return|teleport|visit|climb|come)\\b)(${VERBS}) (?!to\\b)((?:(?!\\b(?:and|then)\\b)[^,;.])+)`, 'g');
 
 const LIMIT = /\b(?:do not|don't|dont|never|without|avoid|only|except|unless|at most|no more than|max(?:imum)?|exactly|keep|no (?!one\b)\w+)\b/;
 const NO_LIMIT = /for (?:up to|at most|no more than) \d+ (?:coins?|gp)|(?:don't|dont) forget/g;

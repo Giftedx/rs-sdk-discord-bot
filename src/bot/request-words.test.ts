@@ -79,6 +79,9 @@ describe('the words of a request', () => {
       ['cook all of them', 'cook all of them'],
       ['hunt and kill 5 cows', 'kill 5 cows'],
       ['chop down and collect 5 logs', 'chop 5 logs'],
+      // A skill and a place are no verbs.
+      ['train attack and kill goblins', 'train attack', 'kill goblins'],
+      ['go to the mine and collect 5 coal', 'go to the mine', 'collect 5 coal'],
       ['bank and get 5 eggs', 'bank', 'get 5 eggs'],
       ['kill cows and all the goblins', 'kill cows', 'kill all the goblins'],
       ['make a fire', 'light the fire'],
