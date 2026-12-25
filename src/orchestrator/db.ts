@@ -428,19 +428,7 @@ function isDefaultVisibleExclude(excludeTypes: readonly string[]): boolean {
 }
 
 export function openDb(path: string, now: () => number = Date.now) {
-  const db = new Database(path, { create: true, strict: true });
-  db.exec('PRAGMA busy_timeout = 5000;');
-  if (userVersion(db) === 0) {
-    try { db.exec('PRAGMA auto_vacuum = INCREMENTAL;'); } catch { /* ignore if unsupported */ }
-  }
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA cache_size = -1024; PRAGMA temp_store = FILE;');
-  // A DELETE overwrites the freed bytes, so the Discord text, display names and summaries that
-  // pruning removes are not left in the file (or in its backups). ON, not FAST: FAST leaves the
-  // overflow pages of a long row on the freelist unchanged, and a bot.sqlite created before
-  // auto_vacuum keeps its freelist. The setting is per connection, so every open sets it.
-  db.exec('PRAGMA secure_delete = ON;');
-  migrate(db);
-  ensurePerformanceIndexes(db);
+  const db = openFile(path);
 
   const saveOutcome = (id: number, root: number, outcome: string): void => {
     db.query(
@@ -483,8 +471,6 @@ export function openDb(path: string, now: () => number = Date.now) {
       : db.query('SELECT * FROM instructions WHERE id = (SELECT MAX(instruction_id) FROM request_results WHERE root_id = ?)').get(root) as Raw | null;
     return r && toInstruction(before ?? r);
   };
-
-  chmodDbFiles(path);
 
   let spendVer = 0;
   const pausedCache = new Map<string, boolean>();
@@ -1108,6 +1094,30 @@ export function openDb(path: string, now: () => number = Date.now) {
 }
 
 export type OrchestratorDb = ReturnType<typeof openDb>;
+
+/** Opens the file and brings it to the schema of this program. A file that cannot be used is closed again. */
+function openFile(path: string): Database {
+  const db = new Database(path, { create: true, strict: true });
+  try {
+    db.exec('PRAGMA busy_timeout = 5000;');
+    if (userVersion(db) === 0) {
+      try { db.exec('PRAGMA auto_vacuum = INCREMENTAL;'); } catch { /* ignore if unsupported */ }
+    }
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA cache_size = -1024; PRAGMA temp_store = FILE;');
+    // A DELETE overwrites the freed bytes, so the Discord text, display names and summaries that
+    // pruning removes are not left in the file (or in its backups). ON, not FAST: FAST leaves the
+    // overflow pages of a long row on the freelist unchanged, and a bot.sqlite created before
+    // auto_vacuum keeps its freelist. The setting is per connection, so every open sets it.
+    db.exec('PRAGMA secure_delete = ON;');
+    migrate(db);
+    ensurePerformanceIndexes(db);
+    chmodDbFiles(path);
+    return db;
+  } catch (err) {
+    db.close();
+    throw err;
+  }
+}
 
 function userVersion(db: Database): number {
   return (db.query('PRAGMA user_version').get() as { user_version: number }).user_version;

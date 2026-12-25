@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { existsSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { ACTIVE_WAKE_SQL, chmodDbFiles, openDb, SCHEMA_VERSION } from './db';
 
 const tmpFile = () => join(mkdtempSync(join(tmpdir(), 'orch-db-')), 'bot.sqlite');
@@ -91,12 +91,27 @@ describe('orchestrator db', () => {
     b.close();
   });
 
-  test('refuses a file from a newer program', () => {
+  test.each<[string, RegExp, (file: string) => void]>([
+    ['is not a database', /not a database/, file => writeFileSync(file, 'not a database, '.repeat(300))],
+    ['is cut off', /malformed/, file => {
+      openDb(file).close();
+      writeFileSync(file, readFileSync(file).subarray(0, 12_000));
+    }],
+    ['is from a newer program', /newer/, file => {
+      const raw = new Database(file, { create: true });
+      raw.exec(`PRAGMA user_version = ${SCHEMA_VERSION + 1}`);
+      raw.close();
+    }],
+  ])('a file that %s is refused and closed again', (_what, why, spoil) => {
     const file = tmpFile();
-    const raw = new Database(file, { create: true });
-    raw.exec(`PRAGMA user_version = ${SCHEMA_VERSION + 1}`);
-    raw.close();
-    expect(() => openDb(file)).toThrow(/newer/);
+    spoil(file);
+    expect(() => openDb(file)).toThrow(why);
+    // Windows does not delete a file that is open. Linux does, so there the test looks for an open file.
+    if (process.platform === 'linux') {
+      const open = readdirSync('/proc/self/fd').map(fd => { try { return readlinkSync(`/proc/self/fd/${fd}`); } catch { return ''; } });
+      expect(open.filter(path => path.startsWith(file))).toEqual([]);
+    }
+    rmSync(dirname(file), { recursive: true });
   });
 
   test('queue: waiting -> running -> done, per guild, in order', () => {
