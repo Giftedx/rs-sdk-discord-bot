@@ -598,6 +598,11 @@ export function openDb(path: string, now: () => number = Date.now) {
     linkReceipt(id: number, messageId: string): void {
       db.query('UPDATE request_results SET receipt_id = ? WHERE instruction_id = ?').run(messageId, id);
     },
+    /** The message that shows the result of this row, or null. */
+    receiptOf(id: number): string | null {
+      const r = db.query('SELECT receipt_id AS receipt FROM request_results WHERE instruction_id = ?').get(id) as { receipt: string | null } | null;
+      return r?.receipt ?? null;
+    },
     isReceipt(guild: string, messageId: string): boolean {
       return !!db.query(`SELECT 1 FROM request_results r JOIN instructions i ON i.id = r.instruction_id
         WHERE r.receipt_id = ? AND i.guild = ?`).get(messageId, guild);
@@ -735,9 +740,9 @@ export function openDb(path: string, now: () => number = Date.now) {
     startInstruction(id: number): boolean {
       return db.query('UPDATE instructions SET status = \'running\', started_at = ? WHERE id = ? AND status = \'waiting\'').run(now(), id).changes === 1;
     },
-    finishInstruction(id: number, status: 'done' | 'stopped', summary: string, usd: number): void {
-      // Only a running row: a row that already ended keeps its result.
-      db.query('UPDATE instructions SET status = ?, ended_at = ?, summary = ?, usd = ? WHERE id = ? AND status = \'running\'').run(status, now(), summary, usd, id);
+    /** Returns false when the row does not run: a row that already ended keeps its result. */
+    finishInstruction(id: number, status: 'done' | 'stopped', summary: string, usd: number): boolean {
+      return db.query('UPDATE instructions SET status = ?, ended_at = ?, summary = ?, usd = ? WHERE id = ? AND status = \'running\'').run(status, now(), summary, usd, id).changes === 1;
     },
     /** Stops one waiting instruction. Returns false when it is not waiting. */
     cancelWaiting(id: number, summary = 'Removed from the queue.'): boolean {

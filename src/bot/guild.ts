@@ -709,6 +709,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       });
       ctx.posts.start();
       ctx.channel = ch;
+      await executor.repair();
       executor.runNext();
     },
 

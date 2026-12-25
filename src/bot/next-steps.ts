@@ -2,11 +2,11 @@
 // in the queue as a row with the wake "continue". Whoever ends a waiting step early (a stop, the pause, the
 // monthly cap) does it here: the promise leaves the message, and the player gets a Continue button instead.
 import type { InstructionRow } from '../orchestrator/db';
-import { parseContinuation } from '../shared/continuation';
+import { parseContinuation, type ContinuationChain } from '../shared/continuation';
 import { errText } from '../shared/runtime';
 import type { GuildContext } from './guild-context';
 import { resultRow } from './next-moves';
-import { RECEIPT_LABELS } from './receipt';
+import { RECEIPT_LABELS, type Ended } from './receipt';
 
 /** The player request that a row belongs to: its own id, or the root id of a next step. Null for other wakes. */
 export function requestOf(row: InstructionRow | null): number | null {
@@ -25,6 +25,24 @@ export interface LostStep {
 }
 
 type Ctx = Pick<GuildContext, 'db' | 'guildCfg' | 'channel' | 'log' | 'cleanUntrusted'>;
+type Db = Pick<GuildContext, 'db' | 'guildCfg'>;
+
+/** The promise under a result whose next step waits in the queue. withdrawPromise() finds it by its first words. */
+export const promiseLine = (next: Pick<ContinuationChain, 'step' | 'maxSteps'>): string =>
+  `-# More to do: I go on with step ${next.step} of ${next.maxSteps}. Say stop to end it.`;
+
+/** The next step of the request of this row, when it waits in the queue. */
+export function waitingStep({ db, guildCfg }: Db, row: InstructionRow): ContinuationChain | null {
+  const request = requestOf(row);
+  const steps = db.listQueue(guildCfg.name).filter(r => r.status === 'waiting' && r.wake === 'continue');
+  return steps.map(r => parseContinuation(r.text)).find(step => step?.rootId === request) ?? null;
+}
+
+/** The button for the request of a result, as it fits now: a newer result, a stop or the time can have changed it. */
+export function buttonNow({ db, guildCfg }: Db, id: number): ReturnType<typeof resultRow> {
+  const target = db.resumeTarget(guildCfg.name, id);
+  return target ? resultRow(id, target.outcome as Ended, false) : [];
+}
 
 /**
  * Cancels the waiting next step of one request, or of every request. `summary` goes into the queue row.

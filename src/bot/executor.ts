@@ -10,7 +10,6 @@ import { renderRouteMap } from '../cards/route-map';
 import { isCardFrame } from '../cards/schema';
 import { pictureFile } from '../discord/adapters';
 import type { CardSubject } from '../discord/posts';
-import { cardIsGone } from '../discord/status-card';
 import { compactState as eventState } from '../events/diff';
 import type { SlayerTask } from '../events/slayer';
 import { NPC_PAGES, openPage } from '../events/speech';
@@ -36,19 +35,21 @@ import { drawInspection, equippedHead, inspectionFilename } from './inspection-a
 import { progressText } from './progress-text';
 import { playerOf } from './story';
 import { nextIdeas, resultRow, STOP_BTN_PREFIX } from './next-moves';
-import { endNextSteps } from './next-steps';
+import { endNextSteps, promiseLine, requestOf } from './next-steps';
 import { addStepProgress, judgeRequest, xpBetween, type Finding, type StepProgress } from './request-outcome';
 import {
-  buildReceipt, endedOf, observeBank, receiptChanges, receiptEvent, RECEIPT_LABELS, RECEIPT_LINES_MAX, RECEIPT_SUMMARY_MAX, receiptLines, tabLine, WAKE_LABELS, wakeLabel,
+  buildReceipt, endedOf, observeBank, receiptChanges, receiptEvent, RECEIPT_LABELS, RECEIPT_LINES_MAX, RECEIPT_SUMMARY_MAX, receiptLines, tabLine, WAKE_LABELS, type Ended,
 } from './receipt';
+import { deliverResult, keepWorkMessage, keptWorkMessage, requestHead, resultShown, rowDisplayText, savedResult, settleWorkMessage } from './work-message';
 
+export { rowDisplayText };
 export type { RunningInstruction };
 
 const TURN_TIMEOUT_MS = 5 * 60_000;
 const TIME_CAP_GRACE_MS = 5 * 60_000;
 const STOP_WAIT_MS = 8_000;
+const REPAIR_WAIT_MS = 10_000;
 const PROOF_MARK = { yes: '✅', no: '❌', unknown: '❔' } as const;
-const HEADER_TEXT_MAX = 250;
 const FRIENDLY_ERROR_SUMMARY = 'I ran into a hiccup trying that — feel free to try again.';
 
 /** The most AI timers a guild may hold pending at once. */
@@ -71,9 +72,6 @@ const REPLY_LINK_AFTER_MS = 60_000;
 
 /** The most requests whose step progress one guild keeps in memory. */
 const MAX_CHAIN_PROGRESS = 50;
-
-const capHeaderText = (s: string, max = HEADER_TEXT_MAX): string =>
-  capCodePoints(s.replace(/\s+/g, ' ').trim(), max);
 
 const totalSkillXp = (s: BotWorldState | null): number | null => {
   if (!s?.skills || s.skills.length === 0) return null;
@@ -132,36 +130,7 @@ export function jobSignal(instruction: AbortSignal): JobSignal {
   };
 }
 
-async function deliverDoneMessage(
-  msg: Awaited<ReturnType<TextChannel['send']>> | null,
-  ch: TextChannel,
-  done: { content: string; components: ReturnType<typeof resultRow>; files: AttachmentBuilder[]; allowedMentions: { parse: [] } },
-  log: (line: string) => void,
-): Promise<string | undefined> {
-  const sendFallback = () =>
-    ch.send(done).catch(() => (done.files.length > 0 ? ch.send({ ...done, files: [] }).catch(() => {}) : Promise.resolve()));
-  if (!msg) return (await sendFallback())?.id;
-  return msg.edit({ ...done, attachments: [] }).then(() => msg.id, async err => {
-    if (cardIsGone(err)) return (await sendFallback())?.id;
-    log(`edit failed: ${errText(err)}`);
-    if (done.files.length > 0) {
-      const editedWithoutFiles = await msg.edit({ ...done, files: [], attachments: [] }).then(() => true, () => false);
-      if (editedWithoutFiles) return msg.id;
-    }
-    return (await sendFallback())?.id;
-  });
-}
-
 const oneLine = (s: string, max: number): string => capCodePoints(s.replace(/\s+/g, ' ').trim(), max);
-
-/**
- * The text of a row that players read: for a continuation, its request and step. The chain text also
- * holds the last summary of the AI, which is for the next step only.
- */
-export function rowDisplayText(row: { wake?: string; text: string }): string {
-  const c = row.wake === 'continue' ? parseContinuation(row.text) : null;
-  return c ? `${c.request} (step ${c.step} of ${c.maxSteps})` : row.text;
-}
 
 /** The "Last instruction" part of the wake context: what a player asked last, and how it ended. */
 export function lastInstructionText(row: { wake?: string; text: string; summary: string | null; status: string; outcome?: string } | null): string | null {
@@ -315,6 +284,28 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
   let inFlight: Promise<void> | null = null;
   let lastCelebratedGoalStartedAt: number | null = null;
   const settledByShutdown = new WeakSet<RunningInstruction>();
+
+  const shutdown = new AbortController();
+  /** A stop does not wait for a picture: this ends at once when the bot stops, without a value. */
+  async function untilStop<T>(work: Promise<T>): Promise<T | undefined> {
+    let onStop = () => {};
+    try {
+      return await Promise.race([work, new Promise<undefined>(resolve => {
+        onStop = () => resolve(undefined);
+        if (shutdown.signal.aborted) onStop(); else shutdown.signal.addEventListener('abort', onStop);
+      })]);
+    } finally {
+      shutdown.signal.removeEventListener('abort', onStop);
+    }
+  }
+
+  // One after the other, so that two ends never write the same result twice. The message is read at once,
+  // because the next request keeps its own message in the same place.
+  let settling: Promise<void> = Promise.resolve();
+  const settle = (work = keptWorkMessage(ctx)): Promise<void> => {
+    if (work) settling = settling.then(() => settleWorkMessage(ctx, work));
+    return settling;
+  };
 
   const telemetryStore: Store = {
     ...ctx.store,
@@ -683,6 +674,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     if (msg && !(await msg.edit(working).then(() => true, () => false))) msg = null;
     if (!msg) msg = await ch.send(working).catch(err => { log(`send failed: ${errText(err)}`); return null; });
     autopilotMsg = msg;
+    keepWorkMessage(ctx, row.id, msg?.id);
 
     ctx.step = `Autopilot run ${runNo} of ${ap0.script}`;
     log(`instruction ${row.id} started (autopilot run ${runNo}, ${ap0.script})`);
@@ -760,16 +752,12 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     const summary = `Autopilot run ${runNo} of ${ap0.script}: ${how}. Goal ${goalProgressText(p)}. ${tail}`;
     finish(status, summary);
     log(`instruction ${row.id} ended: autopilot ${how}`);
-    if (ctx.stopping) return;
     const fresh = ctx.freshState();
     if (fresh) ctx.rememberSeen(fresh);
     const done = { content: cleanUntrusted(`**Autopilot** run ${runNo} (\`${ap0.script}\`): ${how}.\n-# Goal ${goalProgressText(p)}. ${tail}`), components: [], allowedMentions: { parse: [] as [] } };
-    if (msg) {
-      const edited = await msg.edit(done).then(() => true, () => false);
-      if (!edited) autopilotMsg = await ch.send(done).catch(() => null);
-    } else {
-      autopilotMsg = await ch.send(done).catch(() => null);
-    }
+    const edited = msg !== null && await msg.edit(done).then(() => true, () => false);
+    if (!edited) autopilotMsg = await ch.send(done).catch(() => null);
+    if (autopilotMsg?.id) resultShown(ctx, row.id, autopilotMsg.id);
   }
 
   /**
@@ -803,7 +791,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
 
   /** The line under a receipt that says if the request goes on. */
   const continuationNote = (d: ContinueDecision): string | null => (d.next
-    ? `-# More to do: I go on with step ${d.next.step} of ${d.next.maxSteps}. Say stop to end it.`
+    ? promiseLine(d.next)
     : d.why ? `-# More is left, but I stop here: ${d.why}. Say "continue" to go on.` : null);
 
   function runNext(budgetSnap?: BudgetStatus, paused?: boolean): void {
@@ -823,11 +811,22 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       .catch(err => {
         log(`instruction ${row.id} failed: ${errText(err)}`);
         if (!ctx.stopping) {
-          try { db.finishInstruction(row.id, 'stopped', FRIENDLY_ERROR_SUMMARY, 0); } catch { /* db is gone */ }
+          try { endRun(row, FRIENDLY_ERROR_SUMMARY, 'failed'); } catch { /* db is gone */ }
         }
       })
+      // Whatever ended the run, its message must not say that the work goes on.
+      .then(() => settle())
       .finally(() => { if (inFlight === p) inFlight = null; });
     inFlight = p;
+  }
+
+  /** Ends a run that has no result of its own. A player request keeps the outcome, so a button can take it further. */
+  function endRun(row: InstructionRow, summary: string, outcome: Ended): void {
+    db.raw.transaction(() => {
+      if (!db.finishInstruction(row.id, 'stopped', summary, 0)) return;
+      const request = requestOf(row);
+      if (request !== null) db.saveRequestOutcome(row.id, request, outcome);
+    })();
   }
 
   async function runOne(row: InstructionRow, ch: TextChannel): Promise<void> {
@@ -870,9 +869,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       autopilotMsg = null;
 
       const lines: string[] = [];
-      const from = wakeLabel(wake, row.user);
-      const safeRowText = capHeaderText(clean(rowDisplayText(row)));
-      const header = `**Working on** (${from}): ${safeRowText}`;
+      const header = requestHead(ctx, 'Working on', { ...row, wake });
       const body = () => cleanUntrusted(`${header}\n${lines.slice(-8).map(l => `- ${ctx.art?.progress(l) ?? l}`).join('\n')}`);
       const stopComponents = [
         new ActionRowBuilder<ButtonBuilder>().addComponents(
@@ -889,6 +886,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         ? null
         : await ch.send({ content: body(), components: stopComponents, allowedMentions: { parse: [], repliedUser: false }, ...replyTo })
             .catch(err => { log(`send failed: ${errText(err)}`); return null; });
+      keepWorkMessage(ctx, row.id, msg?.id);
       if (ctx.stopping || abort.signal.aborted) {
         if (settledByShutdown.has(cur)) return;
         if (interruptedOnlyByShutdown(cur)) {
@@ -898,14 +896,9 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
             try { db.requeueAfterShutdown(row.id); } catch { /* recovery requeues it */ }
           }
         } else {
-          db.finishInstruction(row.id, 'stopped', 'Stopped before start.', 0);
-          if (msg) {
-            await msg.edit({
-              content: cleanUntrusted(`**Stopped** (${from}): ${safeRowText}\nStopped before start.`),
-              components: [],
-              allowedMentions: { parse: [] },
-            }).catch(() => {});
-          }
+          endRun(row, 'Stopped before start.', 'stopped');
+          const receipt = await deliverResult(msg, ch, savedResult(ctx, db.getInstruction(row.id)!), log);
+          if (receipt) resultShown(ctx, row.id, receipt);
         }
         return;
       }
@@ -1053,7 +1046,6 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         if (wake === 'instruction' && !['reply', 'failed', 'stopped'].includes(ended)) db.addFeat(guildCfg.name, { kind: 'request' }, playerOf(row));
         return { cont, outcome, ended };
       })();
-      if (ctx.stopping) return;
       if (isReview) {
         const snippet = capCodePoints(cleanUntrusted(result.summary).replace(/\s+/g, ' ').trim(), 240);
         ctx.advLog?.add(`📝 ${WAKE_LABELS.review} (${ended}): ${snippet || 'Done.'}`);
@@ -1089,79 +1081,80 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         if (known.length) ctx.lastReceipt.questCompletions = known;
       }
 
-      if (cfg.cards && fresh?.equipment && link.tabStatus() === 'in_game') {
-        const hat = fresh.equipment.find(item => item.slot === 0);
-        const head = await bounded(equippedHead(ctx, hat?.id), 750);
-        if (head) ctx.lastReceipt.chathead = head;
-      }
-      if (ctx.stopping) return;
+      const drawPictures = async (receiptData: NonNullable<typeof ctx.lastReceipt>): Promise<{ files: AttachmentBuilder[]; onCard: boolean }> => {
+        if (cfg.cards && fresh?.equipment && link.tabStatus() === 'in_game') {
+          const hat = fresh.equipment.find(item => item.slot === 0);
+          const head = await bounded(equippedHead(ctx, hat?.id), 750);
+          if (head) receiptData.chathead = head;
+        }
 
-      // O5 + O6: Stop frame polling before rendering cards; in split mode use frame: 'latest' when fresh
-      // so PNG bytes do not round-trip through the bot process.
-      const files: AttachmentBuilder[] = [];
-      const latest = link.latestFrame();
-      const latestValid = latest && Date.now() - latest.at < FRAME_FRESH_MS && isCardFrame(latest.png) ? latest.png : null;
-      let shot: Uint8Array | null = null;
-      let receiptPng: Uint8Array | null = null;
-      let viewEmbedded = false;
+        // O5 + O6: Stop frame polling before rendering cards; in split mode use frame: 'latest' when fresh
+        // so PNG bytes do not round-trip through the bot process.
+        const files: AttachmentBuilder[] = [];
+        const latest = link.latestFrame();
+        const latestValid = latest && Date.now() - latest.at < FRAME_FRESH_MS && isCardFrame(latest.png) ? latest.png : null;
+        let shot: Uint8Array | null = null;
+        let receiptPng: Uint8Array | null = null;
+        let viewEmbedded = false;
 
-      const receiptSubject: CardSubject = { kind: 'instruction_done', instruction: rowDisplayText(row), outcome: result.summary };
-      if (cfg.cards && ctx.splitMode && latestValid) {
-        cur.framesStopped = true;
-        link.stopFrames();
-        receiptPng = await ctx.draw(receiptSubject, 'latest').catch(err => { log(`receipt card not drawn: ${errText(err)}`); return null; });
-        if (receiptPng) {
-          viewEmbedded = true;
+        const receiptSubject: CardSubject = { kind: 'instruction_done', instruction: rowDisplayText(row), outcome: result.summary };
+        if (cfg.cards && ctx.splitMode && latestValid) {
+          cur.framesStopped = true;
+          link.stopFrames();
+          receiptPng = await ctx.draw(receiptSubject, 'latest').catch(err => { log(`receipt card not drawn: ${errText(err)}`); return null; });
+          if (receiptPng) {
+            viewEmbedded = true;
+          } else {
+            shot = latestValid ?? (await link.frame()) ?? result.lastFrame;
+          }
         } else {
-          shot = latestValid ?? (await link.frame()) ?? result.lastFrame;
+          shot = (await link.frame()) ?? result.lastFrame;
+          cur.framesStopped = true;
+          link.stopFrames();
+          const view = shot && isCardFrame(shot) ? shot : null;
+          if (cfg.cards) {
+            receiptPng = await ctx.draw(receiptSubject, view).catch(err => { log(`receipt card not drawn: ${errText(err)}`); return null; });
+            if (receiptPng && view) viewEmbedded = true;
+          }
         }
-      } else {
-        shot = (await link.frame()) ?? result.lastFrame;
-        cur.framesStopped = true;
-        link.stopFrames();
-        const view = shot && isCardFrame(shot) ? shot : null;
-        if (cfg.cards) {
-          receiptPng = await ctx.draw(receiptSubject, view).catch(err => { log(`receipt card not drawn: ${errText(err)}`); return null; });
-          if (receiptPng && view) viewEmbedded = true;
+
+        if (receiptPng) files.push(pictureFile(receiptPng, 'receipt.png', cleanUntrusted(`Receipt card. ${RECEIPT_LABELS[ended]}: ${rowDisplayText(row)}. ${result.summary}`)));
+        if (!viewEmbedded && shot) files.push(pictureFile(shot, 'frame.png', 'The game view at the end of this request.'));
+
+        const showKind = cfg.cards && wake === 'instruction' && (ended === 'done' || ended === 'reply') ? showCardKind(row.text) : null;
+        const shown = showKind && showKind !== 'frame' ? ctx.infoCard(showKind) : null;
+        if (showKind && showKind !== 'frame' && !shown) log(`${showKind} card: no data to draw`);
+        if (shown) {
+          const infoPng = await drawInspection(ctx, shown);
+          if (infoPng) files.push(pictureFile(infoPng, inspectionFilename(shown.req.kind, infoPng), cleanUntrusted(shown.facts)));
         }
-      }
 
-      if (ctx.stopping) return;
-
-      if (receiptPng) files.push(pictureFile(receiptPng, 'receipt.png', cleanUntrusted(`Receipt card. ${RECEIPT_LABELS[ended]}: ${rowDisplayText(row)}. ${result.summary}`)));
-      if (!viewEmbedded && shot) files.push(pictureFile(shot, 'frame.png', 'The game view at the end of this request.'));
-
-      const showKind = cfg.cards && wake === 'instruction' && (ended === 'done' || ended === 'reply') ? showCardKind(row.text) : null;
-      const shown = showKind && showKind !== 'frame' ? ctx.infoCard(showKind) : null;
-      if (showKind && showKind !== 'frame' && !shown) log(`${showKind} card: no data to draw`);
-      if (shown && !ctx.stopping) {
-        const infoPng = await drawInspection(ctx, shown);
-        if (infoPng) files.push(pictureFile(infoPng, inspectionFilename(shown.req.kind, infoPng), cleanUntrusted(shown.facts)));
-      }
-
-      if (ctx.stopping) return;
-
-      if (cfg.cards && fresh && dialogueStart && (wake === 'instruction' || wake === 'continue') && showKind !== 'dialogue') {
-        const data = dialogueData(fresh, clean, dialogueStart);
-        if (data && !ctx.stopping) {
-          if (ctx.lastReceipt?.chathead) data.chathead = ctx.lastReceipt.chathead;
-          const page = await drawInspection(ctx, { req: { kind: 'dialogue', data }, facts: '' });
-          if (page) files.push(pictureFile(page, inspectionFilename('dialogue', page), 'The words of the NPC in this request.'));
+        if (cfg.cards && fresh && dialogueStart && (wake === 'instruction' || wake === 'continue') && showKind !== 'dialogue') {
+          const data = dialogueData(fresh, clean, dialogueStart);
+          if (data) {
+            if (receiptData.chathead) data.chathead = receiptData.chathead;
+            const page = await drawInspection(ctx, { req: { kind: 'dialogue', data }, facts: '' });
+            if (page) files.push(pictureFile(page, inspectionFilename('dialogue', page), 'The words of the NPC in this request.'));
+          }
         }
-      }
-      if (ctx.stopping) return;
+        return { files, onCard: receiptPng !== null };
+      };
+      // The result is saved. When the bot stops, or a picture fails, the channel gets it as plain text.
+      const drawn = ctx.stopping ? undefined : await untilStop(drawPictures(ctx.lastReceipt)
+        .catch(err => { log(`pictures not drawn: ${errText(err)}`); return undefined; }));
+      const { files, onCard } = drawn ?? { files: [], onCard: false };
       const b = budget.status();
       const period = `$${b.periodSpentUsd.toFixed(2)} of $${b.monthlyCapUsd.toFixed(2)} spent this period`;
       const cleanedSummary = cleanUntrusted(result.summary);
       // A blocked end asks the players something: its summary is in the text, not only on the card.
-      const fullOnCard = receiptPng !== null && (ended === 'done' || ended === 'reply' || ended === 'continuing') && cleanedSummary.length <= RECEIPT_SUMMARY_MAX && receiptLines(cleanedSummary) <= RECEIPT_LINES_MAX;
-      const head = `**${RECEIPT_LABELS[ended]}** (${from}): ${safeRowText}`;
+      const fullOnCard = onCard && (ended === 'done' || ended === 'reply' || ended === 'continuing') && cleanedSummary.length <= RECEIPT_SUMMARY_MAX && receiptLines(cleanedSummary) <= RECEIPT_LINES_MAX;
+      const head = requestHead(ctx, RECEIPT_LABELS[ended], { ...row, wake });
       const contLine = continuationNote(cont);
       const text = (fullOnCard
         ? `${head}\n-# ${period}`
         : `${head}\n${result.summary}\n-# ${result.turns} turns, $${result.usd.toFixed(2)} · ${period}`) + (contLine ? `\n${contLine}` : '');
       // Without a card the facts go in the text.
-      const factLine = !receiptPng && facts.length ? '\n-# ' + facts.map(p => `${PROOF_MARK[p.state]} ${p.text}`).join(' · ') : '';
+      const factLine = !onCard && facts.length ? '\n-# ' + facts.map(p => `${PROOF_MARK[p.state]} ${p.text}`).join(' · ') : '';
       const highlights = ctx.art?.highlights(ctx.lastReceipt);
       const content = cleanUntrusted(text + factLine);
       const extra = highlights ? cleanUntrusted(highlights) : '';
@@ -1181,11 +1174,10 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         content: extra && content.length + extra.length < DISCORD_MAX ? content + '\n' + extra : content,
         components: buttons(true), files, allowedMentions: { parse: [] as [] },
       };
-      await Promise.allSettled([pendingEdit, pendingMap]);
-      if (ctx.stopping) return;
-      const receiptId = await deliverDoneMessage(msg, ch, done, log);
+      await untilStop(Promise.allSettled([pendingEdit, pendingMap]));
+      const receiptId = await deliverResult(msg, ch, done, log);
+      if (receiptId) resultShown(ctx, row.id, receiptId);
       if (receiptId && played) {
-        db.linkReceipt(row.id, receiptId);
         // Only the newest result offers ideas. An older one keeps the button for its own request.
         const older = lastResult;
         lastResult = done.components.length ? { row: row.id, message: receiptId, own: buttons(false) } : null;
@@ -1194,7 +1186,8 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       ctx.emit(receiptEvent(rowDisplayText(row), `${outcome}: ${result.summary}`, clean), true, wake === 'instruction' || wake === 'continue' ? row.user : undefined);
       const endGoal = ctx.goalProgress();
       if (
-        endGoal
+        !ctx.stopping
+        && endGoal
         && endGoal.spec.autopilot === null
         && endGoal.progress?.met
         && endGoal.spec.startedAt !== lastCelebratedGoalStartedAt
@@ -1224,7 +1217,21 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     }
   }
 
+  /** The first thing after a start: what the last process left open in the channel gets its end. */
+  async function repair(): Promise<void> {
+    const ch = ctx.channel;
+    if (!ch) return;
+    const work = keptWorkMessage(ctx);
+    for (const row of db.givenUp(guildCfg.name)) {
+      const receipt = await deliverResult(null, ch, savedResult(ctx, row), log);
+      if (receipt) db.linkReceipt(row.id, receipt);
+      else log(`the end of instruction ${row.id} was not posted`);
+    }
+    await settle(work);
+  }
+
   async function stopRunning(): Promise<void> {
+    shutdown.abort();
     ctx.current?.abort.abort('shutdown');
     const running = inFlight;
     if (!running) return;
@@ -1236,22 +1243,26 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       if (cur?.agent && !interruptedOnlyByShutdown(cur)) {
         log('the stopped instruction did not end in time; it stays stopped');
         settledByShutdown.add(cur);
-        try { db.finishInstruction(cur.row.id, 'stopped', stoppedSummary(cur), 0); } catch { /* db is gone */ }
+        try { endRun(cur.row, stoppedSummary(cur), 'stopped'); } catch { /* db is gone */ }
+        void settle();
       } else if (cur?.agent) {
         log('the instruction did not end in time; it runs again after the restart');
         if (!settledByShutdown.has(cur) && !cur.requeuedByShutdown) {
           settledByShutdown.add(cur);
           cur.requeuedByShutdown = true;
           try { db.requeueAfterShutdown(cur.row.id); } catch { /* recovery requeues it */ }
+          void settle();
         }
       } else {
-        log('the instruction wrap-up did not end in time; its result was already saved');
+        log('the instruction wrap-up did not end in time; the next start brings its message up to date');
       }
     }
   }
 
   return {
     runNext,
+    /** Bounded: a slow Discord must not hold back the start of the bot. */
+    repair: () => bounded(repair().catch(err => log(`old messages not repaired: ${errText(err)}`)), REPAIR_WAIT_MS),
     stopRunning,
     /** The wake context block; exposed for tests of what each wake kind sees. */
     wakeContext,
