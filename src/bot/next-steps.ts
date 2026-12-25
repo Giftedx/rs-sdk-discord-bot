@@ -47,7 +47,7 @@ export function resultText(ctx: Pick<Ctx, 'cleanUntrusted'>, report: string, und
 function promisedStep({ db, guildCfg }: Db, row: InstructionRow): ContinuationChain | null {
   const request = requestOf(row);
   // The step that an older result of the same request promised ran already.
-  if (request === null || db.lastResultOf(request)?.id !== row.id) return null;
+  if (request === null || db.lastResultOf(request) !== row.id) return null;
   const steps = db.listQueue(guildCfg.name).filter(r => r.status === 'waiting' && r.wake === 'continue');
   return steps.map(r => parseContinuation(r.text)).find(step => step?.rootId === request) ?? null;
 }
@@ -127,7 +127,7 @@ export function endNextSteps(ctx: Ctx, opts: { summary: string; why: string; req
     if (opts.request !== undefined && step?.rootId !== opts.request) continue;
     if (!db.cancelWaiting(row.id, opts.summary) || !step) continue;
     lost.push({ request: step.rootId, user: row.user, userId: row.userId, text: step.request });
-    void refreshResult(ctx, db.lastResultOf(step.rootId)?.id, opts.why);
+    void refreshResult(ctx, db.lastResultOf(step.rootId), opts.why);
   }
   if (lost.length) ctx.log(`${opts.summary} Waiting next step of ${lost.map(l => `request ${l.request}`).join(', ')} cancelled`);
   return lost;

@@ -1038,7 +1038,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
             .catch(err => { log(`send failed: ${errText(err)}`); return null; });
       keepMessage(row, msg?.id);
       // The result that this row goes on with has a button that no longer fits: Stop is under this message now.
-      void refreshResult(ctx, chainIn && validRoot ? db.lastResultOf(chainIn.rootId)?.id : db.resumedFrom(row.id)?.id);
+      void refreshResult(ctx, chainIn && validRoot ? db.lastResultOf(chainIn.rootId) : db.resumedFrom(row.id)?.id);
       if (ctx.stopping || abort.signal.aborted) {
         if (settledByShutdown.has(cur)) return;
         if (interruptedOnlyByShutdown(cur)) requeue(cur);
