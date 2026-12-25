@@ -9,7 +9,7 @@ import {
   MAX_RETRY_AFTER_MS, MAX_TRANSIENT_RETRIES, MAX_TURN_TIMEOUT_RETRIES, MONTH_CAP_SUMMARY, parseRetryAfterMs,
   sanitizeApiErrorSummary, TRANSIENT_BASE_MS, turnTimeoutOf,
 } from './api-errors';
-import { compactMessagesForOverflow, pruneOldImages, pruneOldToolResults, stripThinkingBlocks } from './compaction';
+import { compactMessagesForOverflow, pruneOldImages, stripThinkingBlocks, textPruner } from './compaction';
 import { firstMessage, knowledgeBlock, systemPrompt, wakeContextBlock } from './prompt';
 import { usageAttempts } from './spend';
 import { directShopping, orderTool, resolveOrder, reviewData, reviewPrompt, reviewTools } from './shop-order';
@@ -85,6 +85,7 @@ export async function runInstruction(
     : steps ? `Available run_steps plan: ${stepsDescription(steps)}` : '';
   const context = [wakeContextBlock(deps, wake), facts, planHint].filter(Boolean).join('\n\n');
   const messages: MessageParam[] = [{ role: 'user', content: firstMessage(instruction, user, wake, context, options.recentChat) }];
+  const pruneText = textPruner(messages);
   const systemCacheControl: Anthropic.Beta.BetaTextBlockParam['cache_control'] =
     wake === 'review' ? { type: 'ephemeral' } : { type: 'ephemeral', ttl: '1h' };
   const systemBlocks: Anthropic.Beta.BetaTextBlockParam[] = [
@@ -437,7 +438,7 @@ export async function runInstruction(
     // removes every thinking block, so the next request replays no thinking block whose history changed.
     messages.push({ role: 'user', content: results });
     pruneOldImages(messages);
-    pruneOldToolResults(messages);
+    pruneText();
     if (finished !== null) {
       if (repeatedFailure && finishStatus !== 'done' && finishStatus !== 'more') {
         finished = 'That approach failed twice. I stopped to avoid another repeat. ' + finished;

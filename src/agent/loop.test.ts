@@ -807,17 +807,18 @@ describe('screenshot pruning', () => {
     expect(trimmed).toContain('characters trimmed from earlier turn');
     expect(trimmed.length).toBeLessThan(3_000);
 
-    // Many medium (<= 4,000-char) tool results across > keepTurns turns stay under 60k, and newest keepTurns stay intact.
+    // An edit leaves at most 30k here, and the next one comes after 50k more. So many medium (<= 4,000-char) tool
+    // results across > keepTurns turns stay under 80k, and newest keepTurns stay intact.
     const medOutputs = Array.from({ length: 32 }, (_, i) => `${i}:`.padEnd(3_000, i % 2 === 0 ? 'a' : 'b'));
     const medMsgs = await runTurns(medOutputs);
-    expect(totalToolChars(medMsgs)).toBeLessThanOrEqual(60_000);
+    expect(totalToolChars(medMsgs)).toBeLessThanOrEqual(80_000);
     expect(toolText(medMsgs, 30).length).toBeGreaterThanOrEqual(3_000);
     expect(toolText(medMsgs, 31).length).toBeGreaterThanOrEqual(3_000);
 
-    // Even hundreds of small turns fall under 60k via omitted backstop while newest keepTurns remain intact.
+    // Even hundreds of small turns fall under 80k via omitted backstop while newest keepTurns remain intact.
     const smallOutputs = Array.from({ length: 250 }, (_, i) => `${i}:`.padEnd(350, 'c'));
     const manyMsgs = await runTurns(smallOutputs);
-    expect(totalToolChars(manyMsgs)).toBeLessThanOrEqual(60_000);
+    expect(totalToolChars(manyMsgs)).toBeLessThanOrEqual(80_000);
     expect(toolText(manyMsgs, 248).length).toBeGreaterThanOrEqual(350);
     expect(toolText(manyMsgs, 249).length).toBeGreaterThanOrEqual(350);
   });
@@ -1957,6 +1958,23 @@ describe('preserved thinking: the history-editing check', () => {
     expect(logs).toEqual([]);
     expect(r.stopReason).toBe('finished');
     expect(JSON.stringify(requests.at(-1)!.messages)).toContain('characters trimmed from earlier turn');
+  });
+
+  test('25 turns with long jobs edit the history at most 4 times, and between two edits the thinking stays', async () => {
+    const { r, logs, requests } = await run(
+      Array.from({ length: 25 }, (_, i) => ['run_code', { code: `return ${i}`.padEnd(3_000, ' ') }] as Step),
+      { maxTurns: 40, runJob: async () => ({ exitCode: 0, output: 'y'.repeat(6_000), timedOut: false, aborted: false, durationMs: 1 }) },
+      'z'.repeat(16_000),
+    );
+    expect(logs).toEqual([]);
+    expect(r.stopReason).toBe('finished');
+    expect(requests.length).toBe(26);
+    // A request that does not start with all of the last one met a changed history: it pays for the messages again.
+    const edited = requests.slice(1).map((req, i) => !canon(req.messages).startsWith(canon(requests[i]!.messages).slice(0, -1)));
+    expect(edited.filter(Boolean).length).toBeLessThanOrEqual(4);
+    expect(edited.filter(Boolean).length).toBeGreaterThan(1);
+    // The history stays small: 16K of request, what an edit leaves of the turns, and 50K of growth.
+    expect(Math.max(...requests.map(req => canon(req.messages).length))).toBeLessThan(110_000);
   });
 
   test('the final wrap-up turn sends the same tools and still runs only notes_write, diary_append and finish', async () => {

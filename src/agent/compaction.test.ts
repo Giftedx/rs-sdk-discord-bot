@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { compactMessagesForOverflow, pruneOldToolResults, stripThinkingBlocks } from './compaction';
+import { compactMessagesForOverflow, pruneOldToolResults, stripThinkingBlocks, textPruner } from './compaction';
 import type { MessageParam } from './types';
 
 const history = (messages: unknown[]): MessageParam[] => messages as MessageParam[];
@@ -89,5 +89,45 @@ describe('M1: thinking-aware pruning and overflow compaction', () => {
     const t2 = (messages[4]!.content as { content: string }[])[0]!.content;
     expect(t2).not.toBe('(older tool result omitted)');
     expect(t2.length).toBeGreaterThan(1_000);
+  });
+});
+
+describe('textPruner', () => {
+  const turn = (n: number, chars: number): MessageParam[] => history([
+    { role: 'assistant', content: [{ type: 'tool_use', id: `t${n}`, name: 'run_code', input: {} }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: `t${n}`, content: 'r'.repeat(chars) }] },
+  ]);
+  const size = (messages: MessageParam[]) => JSON.stringify(messages).length;
+  /** Adds turns of 10,000 characters until the pruner edits, and returns the size before the edit. */
+  const untilEdit = (messages: MessageParam[], prune: () => boolean): number => {
+    for (let n = 0; ; n++) {
+      messages.push(...turn(n, 10_000));
+      const before = size(messages);
+      if (prune()) return before;
+    }
+  };
+
+  test('the first edit comes at 60K, and the next one only 50K above what it left', () => {
+    const messages = history([{ role: 'user', content: 'go' }]);
+    const prune = textPruner(messages);
+    expect(Math.round(untilEdit(messages, prune) / 10_000)).toBe(6);
+    const left = size(messages);
+    expect(untilEdit(messages, prune) - left).toBeGreaterThan(50_000);
+    // Another run starts at the normal limit: nothing is kept between runs.
+    const other = history([{ role: 'user', content: 'go' }]);
+    expect(Math.round(untilEdit(other, textPruner(other)) / 10_000)).toBe(6);
+  });
+
+  test('a compaction after a context-limit error lowers the size that the next edit counts from', () => {
+    const messages = history([{ role: 'user', content: 'x'.repeat(40_000) }]);
+    const prune = textPruner(messages);
+    untilEdit(messages, prune);
+    const left = size(messages);
+    expect(compactMessagesForOverflow(messages)).toBe(true);
+    const compacted = size(messages);
+    expect(compacted).toBeLessThan(left - 15_000);
+    const next = untilEdit(messages, prune);
+    expect(next).toBeGreaterThan(compacted + 50_000);
+    expect(next).toBeLessThan(left + 50_000);
   });
 });
