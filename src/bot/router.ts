@@ -37,7 +37,7 @@ import {
   ANSWER_BTN_PREFIX, ANSWER_INPUT_ID, ANSWER_MODAL_PREFIX, BOARD_BTN_ID, BOARD_SIZE, boardData, boardText, CONTINUE_BTN_PREFIX, IDEA_BTN_PREFIX, ideaByKey, ideaRow, nextIdeas, STOP_BTN_PREFIX,
 } from './next-moves';
 import { endNextSteps, requestOf } from './next-steps';
-import { friendlyTabNote, restingCardNote, type CardRequest } from './receipt';
+import { friendlyTabNote, RECEIPT_LABELS, restingCardNote, type CardRequest, type Ended } from './receipt';
 import { createAnswerer } from './questions';
 import { createStopper, requestWords, type Who } from './stop';
 import { ADMIT_TEXT, CANCEL_INST_PREFIX, CONFIRM_INST_PREFIX, createSubmitter, MAX_INSTRUCTION_CHARS, type PlayerRequest, type RefusalReason, type Submitted } from './submit';
@@ -534,7 +534,9 @@ export function createGuildRouter(ctx: GuildContext) {
     // clean() breaks every <#id> mention, so it runs on the lines before and after the Threads line,
     // and the bot's own thread mentions are joined after it.
     const slayer = slayerLine(db.getSeen<SlayerTask | null>(guildCfg.name, 'slayer'), Date.now());
-    const lastRequest = lastInstructionText(db.lastFinishedInstruction(guildCfg.name));
+    const lastRow = db.lastFinishedInstruction(guildCfg.name);
+    // The same word as on the result: "Needs your input", not "blocked".
+    const lastRequest = lastInstructionText(lastRow?.outcome ? { ...lastRow, outcome: RECEIPT_LABELS[lastRow.outcome as Ended] } : lastRow);
     const head = clean([
       ...(underPicture && !current ? [] : [`**Now:** ${nowText}${goalText}${pausedText}`]),
       ...(!includeOperatorInfo && !underPicture ? [playerGameLine] : []),

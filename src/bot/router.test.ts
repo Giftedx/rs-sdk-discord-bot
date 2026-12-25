@@ -2555,7 +2555,7 @@ describe('texts that a person can read', () => {
     };
     expect(await status()).toContain('**Queue:** 1. #3: train fletching to 40 (step 1 of 6) — by Robin');
     expect((await status())[0]).toStartWith('**Now:** kill 20 cows — by Sam');
-    expect(await status()).toContain('**Last request:** "train fletching to 40" → continuing: I cut 40 bows.');
+    expect(await status()).toContain('**Last request:** "train fletching to 40" → Continuing: I cut 40 bows.');
     t.finish('done');
     t.ctx.runNext();
     expect((await status())[0]).toStartWith('**Now:** train fletching to 40 (step 1 of 6) — by Robin');
