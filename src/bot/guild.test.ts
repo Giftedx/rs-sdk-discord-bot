@@ -507,6 +507,26 @@ describe('the message of a request across stops and restarts', () => {
     b.db.close();
   });
 
+  test('a typed "continue" takes a request further that three restarts ended', async () => {
+    const a = boot(':memory:', 'a', {
+      betaCreate: endless,
+      anthropicCreate: async () => ({ content: [{ type: 'text', text: '{"to_bot":true,"kind":"instruction"}' }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn', model: 'claude-haiku-5-5' }),
+    });
+    const id = ask(a.db, a.guildName);
+    for (let i = 0; i < 3; i++) {
+      a.db.startInstruction(id);
+      a.db.recoverAfterRestart();
+    }
+    const guild = await a.start();
+    expect(a.db.listQueue(a.guildName)).toEqual([]);
+    await guild.onMessage({
+      id: 'say-1', channel: {}, author: { id: 'u-sam', username: 'sam' }, member: { displayName: 'sam', roles: [] }, react: async () => {}, reply: async () => ({}),
+    } as unknown as Message, 'continue', true, async () => [], 'bot');
+    expect(a.db.listQueue(a.guildName)).toMatchObject([{ text: 'chop 20 oak logs', wake: 'instruction', userId: 'u-sam' }]);
+    await guild.stop();
+    a.db.close();
+  });
+
   test('a start at the monthly cap does not promise that the request goes on', async () => {
     const a = boot(':memory:', 'a', { monthlyCapUsd: 1 });
     const id = ask(a.db, a.guildName);
