@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, setSystemTime, test } from 'bun:test';
 import type Anthropic from '@anthropic-ai/sdk';
-import { ChannelType, MessageFlags, PermissionFlagsBits, type ButtonInteraction, type ChatInputCommandInteraction, type Client, type Message, type TextChannel } from 'discord.js';
+import { ChannelType, MessageFlags, PermissionFlagsBits, PermissionsBitField, type ButtonInteraction, type ChatInputCommandInteraction, type Client, type Message, type PermissionsString, type TextChannel } from 'discord.js';
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,7 +15,7 @@ import { continuationText } from '../shared/continuation';
 import { createKeyedLock } from '../shared/concurrency';
 import { loadBotConfig } from './config';
 import { jobSignal, wakeContextText } from './executor';
-import { itemLedgerSource, startGuild, type Shared } from './guild';
+import { isPermanentDiscordError, itemLedgerSource, startGuild, type Shared } from './guild';
 import type { RunningInstruction } from './guild-context';
 import { isResting } from './idle-logout';
 import { BOARD_BTN_ID, STOP_BTN_PREFIX } from './next-moves';
@@ -1147,6 +1147,51 @@ describe('Wave 2 bot behaviors in guild', () => {
       expect(logs.some(l => l.includes('ALERT the channel cannot be fetched'))).toBe(true);
       await guild.stop();
       db.close();
+    }
+  });
+
+  /** Attaches a guild with one waiting request, in a channel where the bot lacks these permissions. null: discord.js does not know. */
+  async function attachWithout(denied: PermissionsString[] | null) {
+    const fx = makeFixture();
+    // An administrator has every permission, so that one goes too.
+    const granted = denied && new PermissionsBitField(PermissionsBitField.All).remove('Administrator', ...denied);
+    Object.assign(fx.channel, { permissionsFor: () => granted });
+    Object.assign(fx.discord, { user: { id: 'bot-1' } });
+    const guild = await startGuild(fx.sh, fx.gCfg);
+    const id = fx.db.enqueueInstruction(fx.gCfg.name, 'alice', 'chop trees');
+    const fatal: { why: string; err: unknown }[] = [];
+    const warnings: string[] = [];
+    await guild.attach(fx.discord, (why, err) => fatal.push({ why, err }), text => warnings.push(text));
+    for (let i = 0; i < 50 && fatal.length === 0 && fx.db.getInstruction(id)?.status !== 'done'; i++) await Bun.sleep(5);
+    const status = fx.db.getInstruction(id)?.status;
+    await guild.stop();
+    fx.db.close();
+    return { fatal, warnings, status, sent: fx.channelSent.length, logs: fx.logs };
+  }
+
+  test.each<[PermissionsString[], string]>([
+    [['SendMessages'], 'Send Messages'],
+    [['ViewChannel', 'SendMessages', 'AttachFiles'], 'View Channels, Send Messages'],
+  ])('without %j nobody can see an answer: attach fails for good, names what is missing and starts no request', async (denied, names) => {
+    const r = await attachWithout(denied);
+    const why = `the bot lacks permissions in the channel (${names})`;
+    expect(r.fatal).toEqual([{ why, err: { code: 50013 } }]);
+    expect(isPermanentDiscordError(r.fatal[0]!.err)).toBe(true);
+    expect(r.logs.some(l => l.includes(`ALERT ${why}`))).toBe(true);
+    expect({ status: r.status, sent: r.sent, warnings: r.warnings }).toEqual({ status: 'waiting', sent: 0, warnings: [] });
+  });
+
+  test('any other missing permission gives one warning that names it and what stops, and the guild runs', async () => {
+    const r = await attachWithout(['AttachFiles', 'SendMessagesInThreads']);
+    expect(r.warnings).toEqual([
+      'the bot lacks permissions in the channel: Attach Files (no status card and no pictures), Send Messages in Threads (no posts in the adventure log and the gallery). Grant them to the role of the bot, then restart the bot.',
+    ]);
+    expect({ fatal: r.fatal, status: r.status }).toEqual({ fatal: [], status: 'done' });
+  });
+
+  test('all permissions, or a bot member that discord.js does not know yet, give no warning', async () => {
+    for (const r of [await attachWithout([]), await attachWithout(null)]) {
+      expect({ fatal: r.fatal, warnings: r.warnings, status: r.status }).toEqual({ fatal: [], warnings: [], status: 'done' });
     }
   });
 

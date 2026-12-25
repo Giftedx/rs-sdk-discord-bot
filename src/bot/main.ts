@@ -660,8 +660,8 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
     return attempt.result;
   };
 
-  // Problems of the setup that are known before the login. The tick posts them, and tries again
-  // until the operator has them.
+  // Problems of the setup that the start finds. The tick posts them, and tries again until the
+  // operator has them.
   const setupNotices = new Map<string, string>();
 
   // On a full disk the database saves nothing: no request ends, and no new one is taken.
@@ -897,7 +897,11 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       };
       void Promise.all(
         [...guilds].map(g =>
-          g.attach(client, (why: string, err?: unknown) => onFatal(g, why, err)).catch(err => {
+          g.attach(
+            client,
+            (why: string, err?: unknown) => onFatal(g, why, err),
+            text => { setupNotices.set(`permissions:${g.name}`, `[${g.name}] ${text}`); },
+          ).catch(err => {
             log(`[${g.name}] attach failed: ${errText(err)}`);
             onFatal(g, 'attach failed', err);
           }),

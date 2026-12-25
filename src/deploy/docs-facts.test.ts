@@ -791,6 +791,7 @@ describe('the troubleshooting table of running-the-bot.md', () => {
     ['src/bot/main.ts', 'Discord does not accept DISCORD_TOKEN'],
     ['src/bot/main.ts', 'start refused: cannot open the database '],
     ['src/bot/main.ts', 'Discord login failed ('],
+    ['src/bot/guild.ts', 'the bot lacks permissions in the channel'],
     ['src/bot/main.ts', 'The Anthropic API refuses the key'],
     ['src/bot/main.ts', 'The bot has no key for the Anthropic API'],
     ['src/bot/main.ts', 'The Anthropic API does not know the model'],
@@ -1413,7 +1414,10 @@ test('D-318: the invite grants what the bot uses and no Manage Messages, and the
   // D-319: whole entries, so 'Send Messages in Threads' cannot stand in for 'Send Messages'.
   const list = running.match(/Grant these permissions: ([^.]*)\./)![1]!;
   const granted = list.split(/,\s*(?:and\s+)?|\s+and\s+/).map((s) => s.trim()).sort();
-  expect(granted).toEqual(['View Channels', 'Send Messages', 'Read Message History', 'Add Reactions', 'Attach Files', 'Pin Messages', 'Create Public Threads', 'Send Messages in Threads'].sort());
+  // The bot checks this list at each start.
+  const checked = [...read('src/discord/permissions.ts').matchAll(/\{ name: '([^']+)', flag: '/g)].map((m) => m[1]!);
+  expect(granted).toEqual(checked.sort());
+  expect(granted).toContain('Send Messages');
   // F-121: src/bot/config.ts refuses distinct per-guild boxUser values with BOXD_SOCKET.
   expect(read('src/bot/config.ts')).toContain("throw new ConfigError('BOXD_SOCKET runs every job as the BOX_USER of rs-boxd.service: set BOX_USER to it and leave each guild boxUser unset or equal to it')");
   expect(lineWith(running, '| `boxUser` |')).toContain('the bot refuses to start');

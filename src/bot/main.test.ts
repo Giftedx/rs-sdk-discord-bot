@@ -764,7 +764,8 @@ describe('runBot lifecycle, routing, and resilience', () => {
   });
 
   describe('a guild whose channel stays unreachable at attach', () => {
-    const twoGuilds = (attachFor: (name: string, onFatal: (why: string, err?: unknown) => void) => Promise<void>, over: Partial<BotMainDeps> = {}) => {
+    type AttachArgs = Parameters<Guild['attach']>;
+    const twoGuilds = (attachFor: (name: string, onFatal: AttachArgs[1], onWarning: NonNullable<AttachArgs[2]>) => Promise<void>, over: Partial<BotMainDeps> = {}) => {
       const baseDeps = makeDeps().deps;
       const cfgBase = baseDeps.loadConfig!(baseDeps.env!, baseDeps.root!);
       const gBase = cfgBase.guilds[0]!;
@@ -797,7 +798,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
           currentInstruction: () => null,
           tabStatus: () => 'in_game', tabReason: () => null,
           proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
-          attach: async (_c, onFatal) => attachFor(g.name, onFatal),
+          attach: async (_c, onFatal, onWarning) => attachFor(g.name, onFatal, onWarning!),
           tick: () => { ticks.push(g.name); }, allowed: () => true,
           onMessage: async (_m, text) => { seen.push({ guild: g.name, text }); },
           onMessageEdit: async () => {}, onMessageDelete: () => {}, onReaction: async () => {}, onButton: async () => {}, onModal: async () => {}, onCommand: async () => {},
@@ -881,6 +882,21 @@ describe('runBot lifecycle, routing, and resilience', () => {
       expect(t.alerts.some(m => m.includes('[g2] channel fetch failed') && m.includes('detached'))).toBe(true);
       await handle.shutdown(0);
       expect(t.ctx.exits).toEqual([0]);
+    });
+
+    test('a missing permission reaches the operator once: with a detached guild, or as a warning while the guild runs', async () => {
+      const t = twoGuilds(async (name, onFatal, onWarning) => {
+        if (name === 'g1') onWarning('the bot lacks permissions in the channel: Attach Files (no status card and no pictures).');
+        else onFatal('the bot lacks permissions in the channel (Send Messages)', { code: 50013 });
+      });
+      const handle = await runBot(t.ctx.deps);
+      for (let i = 0; i < 3; i++) { handle.tick(); await Bun.sleep(1); }
+      expect({ exits: t.ctx.exits, guilds: handle.guilds.map(g => g.name) }).toEqual({ exits: [], guilds: ['g1'] });
+      expect(t.alerts).toEqual([
+        expect.stringContaining('⚠️ [g2] the bot lacks permissions in the channel (Send Messages): this guild is detached'),
+        '⚠️ [g1] the bot lacks permissions in the channel: Attach Files (no status card and no pictures).',
+      ]);
+      await handle.shutdown(0);
     });
 
     test('in a multi-guild bot, a transient channel fetch failure still exits so that systemd restarts the bot', async () => {
