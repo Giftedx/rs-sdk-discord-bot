@@ -42,14 +42,14 @@ const WATCHDOG_STOP_RE = /watchdog|no progress|no xp/i;
 const RUNTIME_ERROR_RE = /(?:^|\n)(?:── Error ──|[A-Za-z]*Error:)/;
 const SOFT_FAIL_RE = /"__jobOutcome"\s*:\s*"fail"|(?:^|\n)FAIL:/;
 
-// A job can return an SDK ActionResult directly. Only inspect the top-level
-// result, since logs and intermediate attempts can contain recovered failures.
+// A job can return an SDK ActionResult ("success") or a helper result ("ok") directly. Only inspect
+// the top-level result, since logs and intermediate attempts can contain recovered failures.
 function returnedFailure(output: string): string | null {
   const section = output.match(/(?:^|\n)── Result ──\r?\n([\s\S]*?)(?=\n── |$)/)?.[1];
   if (!section) return null;
   try {
     const r = JSON.parse(section);
-    if (r?.success === false || r?.__jobOutcome === 'fail') return String(r.message || r.reason || 'Job returned failure').slice(0, 200);
+    if (r?.success === false || r?.ok === false || r?.__jobOutcome === 'fail') return String(r.message || r.reason || 'Job returned failure').slice(0, 200);
   } catch { /* A plain text result. */ }
   return null;
 }

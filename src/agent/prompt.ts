@@ -475,7 +475,7 @@ Job code format: the body of an async function with \`bot\`, \`sdk\`, \`protecti
   const tree = sdk.findNearbyLoc(/^tree$/i);
   if (!tree) return helpers.fail('no tree near');
   const r = await bot.chopTree(tree);
-  return r.message;
+  return r;
 
 ${COMPACT_RUNTIME_RAILS}
 
