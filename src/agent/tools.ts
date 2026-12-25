@@ -145,7 +145,7 @@ function baseTools(maxS = maxJobS(undefined)): Anthropic.Beta.BetaTool[] {
       }, []),
     },
     { name: 'read_script', description: 'Read one saved script.', input_schema: obj({ name: { type: 'string' } }, ['name']) },
-    { name: 'delete_script', description: 'Delete one saved script.', input_schema: obj({ name: { type: 'string' } }, ['name']) },
+    { name: 'delete_script', description: 'Remove one saved script. A copy stays in the archive: restore_script source "archive" brings it back.', input_schema: obj({ name: { type: 'string' } }, ['name']) },
     { name: 'search_knowledge', description: 'Search the game knowledge pack: rs-sdk learnings (banking, combat, fishing, mining, walking and more) and the wiki (items, NPCs, shops, quests, skills; an item page lists who sells and drops it). Search by name, such as "bronze axe" or "chicken".', input_schema: obj({ query: { type: 'string' } }, ['query']) },
     { name: 'read_knowledge', description: 'Read a full wiki or knowledge page (or one heading section) by its source path (from search_knowledge, e.g. "wiki/skills/crafting.md").', input_schema: obj({ source: { type: 'string' }, section: { type: 'string', description: 'Optional heading text to read a specific section.' } }, ['source']) },
     { name: 'lookup_api', description: 'Look up rs-sdk method details, runtime rails (helpers, protections, Spells, PRAYER_NAMES, FindOptions), and Result/State TypeScript types from the full SDK API reference.', input_schema: obj({ query: { type: 'string' } }, ['query']) },
@@ -779,9 +779,9 @@ export async function executeToolCall(
       break;
     case 'delete_script': {
       const scriptName = str(input.name);
-      deps.store.deleteScript(scriptName);
+      deps.store.archiveScript(scriptName, 'deleted');
       deps.onScriptDeleted?.(scriptName);
-      content = 'Deleted.';
+      content = 'Deleted. restore_script with source "archive" brings it back.';
       break;
     }
     case 'search_knowledge': {

@@ -545,6 +545,24 @@ describe('the item ledger and record_quest tools', () => {
     await expect(executeToolCall('record_quest', { name: '' }, ctx)).rejects.toThrow('The quest name is empty');
   });
 
+  test('delete_script keeps a copy: restore_script brings the script back with its versions', async () => {
+    const gone: string[] = [];
+    const { deps } = makeDeps({ onScriptDeleted: name => gone.push(name) });
+    const ctx = makeCtx(deps);
+    deps.store.saveScript('mine-coal', 'Mine coal', 'return 1;');
+    deps.store.saveScript('mine-coal', 'Mine coal', 'return 2;');
+    const del = await executeToolCall('delete_script', { name: 'mine-coal' }, ctx);
+    expect(String(del.content)).toBe('Deleted. restore_script with source "archive" brings it back.');
+    expect(gone).toEqual(['mine-coal']);
+    expect(deps.store.listScripts()).toEqual([]);
+    expect(deps.store.listArchivedScripts()).toMatchObject([{ name: 'mine-coal', reason: 'deleted' }]);
+    await executeToolCall('restore_script', { name: 'mine-coal', source: 'archive' }, ctx);
+    expect(deps.store.readScript('mine-coal')).toContain('return 2;');
+    await executeToolCall('restore_script', { name: 'mine-coal', source: 'version', version: 1 }, ctx);
+    expect(deps.store.readScript('mine-coal')).toContain('return 1;');
+    await expect(executeToolCall('delete_script', { name: 'no-such' }, ctx)).rejects.toThrow('no script named no-such');
+  });
+
   test('H4/M2: restore_script(archive) runs checkRev289Names and delete_script/archive_script report change evidence', async () => {
     const checked: string[] = [];
     const { deps } = makeDeps({
