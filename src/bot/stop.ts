@@ -23,6 +23,19 @@ export interface Who {
 
 /** `stopping`: the rest of the sentence "I am stopping ...". `said`: the whole answer. */
 export type Ended = { stopping: string } | { said: string };
+const answer = (e: Ended | null): string =>
+  !e ? 'That request already ended.' : 'stopping' in e ? `Okay, I am stopping ${e.stopping}` : e.said;
+const NOT_STARTED = 'Okay, I will not start what you just sent me.';
+
+/** What a player asked for and that has no row yet. */
+export interface NoRowYet {
+  /** Ends every open "Shall I ...?". */
+  endOffers(): void;
+  /** Takes back a message of this player that can still become a request. False: it cannot. */
+  takeBack(messageId: string, userId: string): boolean;
+  /** Takes back the newest request of this player that waits for Confirm. Returns its words. */
+  dropConfirm(userId: string): string | null;
+}
 
 /** The words of a row inside a sentence of the bot: one short line, without the full stop at its end. */
 export function requestWords(ctx: Pick<GuildContext, 'cleanUntrusted'>, row: { wake?: string; text: string }): string {
@@ -30,8 +43,7 @@ export function requestWords(ctx: Pick<GuildContext, 'cleanUntrusted'>, row: { w
   return neutralizeLinks(capCodePoints(ctx.cleanUntrusted(rowDisplayText(row)).replace(/\s+/g, ' ').trim(), 120)).replace(/[\s.]+$/, '');
 }
 
-/** `endOffers` ends every open "Shall I ...?". */
-export function createStopper(ctx: GuildContext, endOffers: () => void) {
+export function createStopper(ctx: GuildContext, { endOffers, takeBack, dropConfirm }: NoRowYet) {
   const { db, guildCfg, cleanUntrusted, log } = ctx;
   const words = (row: { wake?: string; text: string }): string => requestWords(ctx, row);
   const isRequest = (row: InstructionRow): boolean => row.wake === 'instruction' || row.wake === 'continue';
@@ -86,15 +98,36 @@ export function createStopper(ctx: GuildContext, endOffers: () => void) {
     return `Okay, I removed ${what} from the queue: ${words(row)}.`;
   }
 
-  /** Takes back the newest request of a player that waits, also when only its next step waits. Null: none does. */
-  function cancelNewest(who: Who): string | null {
+  /** Takes back what a player just sent and the model still sorts. The bot marks each message with ❌ then. */
+  const unsend = (messageIds: readonly string[], who: Who): boolean => messageIds.filter(id => takeBack(id, who.id)).length > 0;
+
+  /** Ends the requests of messages that got their row in the meantime. Returns the sentences about them, or ''. */
+  const endRowsOf = (messageIds: readonly string[], who: Who): string => messageIds.flatMap(id => {
+    const row = db.rowByMessage(guildCfg.name, id);
+    const ended = row && endRequest(row.id, who);
+    return ended ? [answer(ended).replace('Okay, ', '')] : [];
+  }).join(' ');
+
+  function dropUnconfirmed(who: Who): string | null {
+    const text = dropConfirm(who.id);
+    return text === null ? null : `Okay, I took back your request: ${words({ text })}.`;
+  }
+
+  /**
+   * Takes back the newest request of a player that has not started, also when only its next step waits. Null: there
+   * is none. `justSent`: see `stopAll`.
+   */
+  function cancelNewest(who: Who, justSent: readonly string[]): string | null {
     const age = (r: InstructionRow) => requestOf(r) ?? r.id;
     const newest = db.listQueue(guildCfg.name)
       .filter(r => r.status === 'waiting' && isRequest(r) && isOwn(r, who))
       .sort((a, b) => age(b) - age(a))[0];
-    const removed = removeWaiting(newest ?? null, who);
+    const since = endRowsOf(justSent, who);
+    const removed = unsend(justSent, who) ? NOT_STARTED
+      : since ? `Okay, ${since}`
+      : dropUnconfirmed(who) ?? removeWaiting(newest ?? null, who);
     const cur = ctx.current;
-    if (!removed || !cur?.agent) return removed;
+    if (!removed || !cur?.agent || cur.abort.signal.aborted) return removed;
     const other = isOwn(cur.row, who) ? 'Your other request'
       : cur.row.wake === 'autopilot' ? 'The autopilot'
       : isRequest(cur.row) ? `${cleanUntrusted(cur.row.user)}'s request` : 'My other work';
@@ -128,23 +161,28 @@ export function createStopper(ctx: GuildContext, endOffers: () => void) {
 
   /**
    * A plain stop: it ends the work that runs and every waiting next step, also of other players. `target` is the row
-   * that ran when the stop was sent, read before any await: a late stop never aborts work that started since.
+   * that ran when the stop was sent, read before any await: a late stop never aborts work that started since. Only
+   * `justSent` can have, the messages of the same player that the model still sorted then: the last word counts.
    */
-  function stopAll(who: Who, target: number | null): string {
+  function stopAll(who: Who, target: number | null, justSent: readonly string[]): string {
     endOffers();
     const cur = target === null ? null : running(target);
     // A stop of an autopilot run, or a stop of work that runs no more, also ends the autopilot. A stop of a
     // player's request that came between autopilot runs ends only that request.
     const autopilotOff = (!cur || cur.row.wake === 'autopilot') && ctx.stopAutopilot('stopped by a user');
     const lost = endNextSteps(ctx, by(who));
-    const also = lost.length ? ` ${lostText(lost, who, 'also ')}` : '';
+    const unsent = unsend(justSent, who);
+    const steps = lost.length ? lostText(lost, who, cur || autopilotOff ? 'also ' : '') : '';
+    const rest = [steps, endRowsOf(justSent, who)].filter(Boolean).join(' ');
+    const also = rest && ` ${rest}`;
     if (cur) {
       const now = cur.agent ? `Okay, I am stopping ${abortWork(cur, who)}.` : 'I am wrapping up that request right now.';
       return `${now}${autopilotOff ? ' The autopilot is off.' : ''}${also}`;
     }
     if (autopilotOff) return `Okay, I stopped the autopilot.${also}`;
-    if (lost.length) return `Okay, ${lostText(lost, who)}`;
-    return target === null ? 'I am not doing anything right now.' : 'That request already ended.';
+    if (rest) return `Okay, ${rest}`;
+    if (unsent) return NOT_STARTED;
+    return target === null ? 'I am not doing anything right now.' : answer(null);
   }
 
   /** The row that a message belongs to: the message of the player, a result or the "Working on" message. */
@@ -157,28 +195,27 @@ export function createStopper(ctx: GuildContext, endOffers: () => void) {
     return row ? Number(row) : null;
   }
 
-  /** The answer to a typed stop or cancel. `target`: see `stopAll`. `repliedTo`: the message that it replies to. */
-  async function byMessage(text: string, who: Who, target: number | null, repliedTo?: string): Promise<string> {
-    const say = (e: Ended | null): string =>
-      !e ? 'That request already ended.' : 'stopping' in e ? `Okay, I am stopping ${e.stopping}` : e.said;
+  /** The answer to a typed stop or cancel. `target`, `justSent`: see `stopAll`. `repliedTo`: the message that it replies to. */
+  async function byMessage(text: string, who: Who, target: number | null, justSent: readonly string[], repliedTo?: string): Promise<string> {
     const own = ownRequestAim(text);
+    if (repliedTo && takeBack(repliedTo, who.id)) return NOT_STARTED;
     const replied = repliedTo ? await rowOfMessage(repliedTo) : null;
     if (replied !== null) {
       const ended = endRequest(replied, who);
-      if (ended || (isCancel(text) && !own)) return say(ended);
+      if (ended || (isCancel(text) && !own)) return answer(ended);
     }
     const ran = target === null ? null : db.getInstruction(target);
     const ownRan = ran !== null && isOwn(ran, who);
     // "Cancel" alone takes back an own request before it ends the work of somebody else.
     const bareCancel = isCancel(text) && isUnambiguousStop(text);
     if (own === 'waiting' || ((own === 'running' || bareCancel) && !ownRan)) {
-      const removed = cancelNewest(who);
+      const removed = cancelNewest(who, justSent);
       if (removed) return removed;
     }
-    if (!own) return stopAll(who, target);
+    if (!own) return stopAll(who, target, justSent);
     // "Stop my request" means the one that ran when it was sent. One that waited then can run by now.
     const mine = own === 'running' && ownRan ? ran : ctx.current?.row ?? null;
-    return mine && isOwn(mine, who) ? say(endRequest(mine.id, who)) : noneWaits();
+    return mine && isOwn(mine, who) ? answer(endRequest(mine.id, who)) : noneWaits();
   }
 
   return { byMessage, stopAll, endRequest, abortWork, removeWaiting, cancelNewest, noneWaits };

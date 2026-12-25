@@ -2034,6 +2034,108 @@ describe('stop and cancel', () => {
     }
   });
 
+  test('a stop or cancel takes back what its player sent just before, while the model still sorts it', async () => {
+    const NOT_STARTED = 'Okay, I will not start what you just sent me.';
+    const run = async (word: string, o: { busy?: boolean; reply?: boolean; command?: boolean } = {}) => {
+      const t = talk();
+      if (o.busy) await t.say('sam', 'kill 20 cows');
+      const release = t.hold();
+      const first = t.say('robin', 'sell all my runes');
+      await Bun.sleep(0);
+      const sent = t.lines.findLast(l => l.text === 'sell all my runes')!.id;
+      const { replies } = o.command ? { replies: await t.command('robin', word) } : await t.say('robin', word, { ...(o.reply ? { to: sent } : {}) });
+      release();
+      expect((await first).reacts).toEqual(['\u274c']);
+      const left = { reply: replies[0]!.content, queue: t.queue(), stopped: t.ctx.current?.abort.signal.aborted };
+      t.db.close();
+      return left;
+    };
+    for (const word of ['stop', 'cancel']) {
+      expect([word, await run(word)]).toEqual([word, { reply: NOT_STARTED, queue: [], stopped: undefined }]);
+      expect([word, await run(word, { command: true })]).toEqual([word, { reply: NOT_STARTED, queue: [], stopped: undefined }]);
+    }
+    const goesOn = { reply: `${NOT_STARTED} Sam's request goes on. Say stop to end it.`, queue: ['Sam: kill 20 cows'], stopped: false };
+    expect(await run('cancel', { busy: true })).toEqual(goesOn);
+    expect(await run('cancel', { busy: true, command: true })).toEqual(goesOn);
+    // The last word counts for all of it. The cross on the message says enough, so the answer is as short as ever.
+    expect(await run('stop', { busy: true })).toEqual({ reply: "Okay, I am stopping Sam's request: kill 20 cows.", queue: ['Sam: kill 20 cows'], stopped: true });
+    // A reply means the message above it and no other work.
+    for (const word of ['stop', 'cancel']) {
+      expect([word, await run(word, { busy: true, reply: true })]).toEqual([word, { reply: NOT_STARTED, queue: ['Sam: kill 20 cows'], stopped: false }]);
+    }
+  });
+
+  test('a stop that needs the model still ends the request that its player sent just before', async () => {
+    for (const busy of [false, true]) {
+      const t = talk();
+      if (busy) await t.say('sam', 'kill 20 cows');
+      const releaseFirst = t.hold();
+      const first = t.say('robin', 'sell all my runes');
+      await Bun.sleep(0);
+      const releaseStop = t.hold();
+      const stop = t.say('robin', 'no wait, stop', { kind: 'stop' });
+      await Bun.sleep(0);
+      releaseFirst();
+      await first;
+      expect(t.queue()).toContain('Robin: sell all my runes');
+      releaseStop();
+      expect((await stop).replies[0]!.content).toBe(busy
+        ? "Okay, I am stopping Sam's request: kill 20 cows. I removed your request from the queue: sell all my runes."
+        : 'Okay, I am stopping what I was doing.');
+      expect(t.ctx.current!.abort.signal.aborted).toBe(true);
+      if (busy) expect(t.queue()).toEqual(['Sam: kill 20 cows']);
+      t.db.close();
+    }
+  });
+
+  test('a stop leaves what others sent, and a question of the same player still gets its answer', async () => {
+    const t = talk();
+    const releaseSam = t.hold();
+    const sam = t.say('sam', 'kill cows');
+    await Bun.sleep(0);
+    expect((await t.say('robin', 'stop')).replies[0]!.content).toBe('I am not doing anything right now.');
+    releaseSam();
+    await sam;
+    expect(t.queue()).toEqual(['Sam: kill cows']);
+    const release = t.hold();
+    const question = t.say('robin', 'what is a whip?', { kind: 'question' });
+    await Bun.sleep(0);
+    await t.say('robin', 'stop');
+    release();
+    expect((await question).replies.map(r => r.content)).toEqual(['Fine.']);
+    t.db.close();
+  });
+
+  test('"cancel" while the bot writes an answer means the request that waits', async () => {
+    const t = talk();
+    await t.say('sam', 'kill 20 cows');
+    await t.say('robin', 'chop logs');
+    let write!: () => void;
+    t.script.answers = () => new Promise(r => { write = () => r('{"answer":"Level 40.","action":null}'); });
+    const question = t.say('robin', 'what is my level?', { kind: 'question' });
+    while (!t.script.asked.length) await Bun.sleep(1);
+    expect((await t.say('robin', 'cancel')).replies[0]!.content).toBe("Okay, I removed your request from the queue: chop logs. Sam's request goes on. Say stop to end it.");
+    write();
+    expect((await question).replies[0]!.content).toBe('Level 40.');
+    t.db.close();
+  });
+
+  test('"cancel" takes back the own request that waits for Confirm, and the work of somebody else goes on', async () => {
+    const goesOn = "Okay, I took back your request: drop all my logs. Sam's request goes on. Say stop to end it.";
+    for (const how of ['typed', 'reply', '/cancel', 'cancel my request']) {
+      const t = talk({ confirmDestructive: true });
+      await t.say('sam', 'kill 20 cows');
+      const prompt = (await t.say('robin', 'drop all my logs')).replies[0]!;
+      const { replies } = how === '/cancel' ? { replies: await t.command('robin', 'cancel') }
+        : await t.say('robin', how === 'cancel my request' ? how : 'cancel', { kind: 'stop', ...(how === 'reply' ? { to: prompt.id } : {}) });
+      expect([how, replies[0]!.content]).toEqual([how, goesOn]);
+      expect(t.ctx.current!.abort.signal.aborted).toBe(false);
+      expect((await t.press('robin', prompt.components[0]!.custom_id!)).replies[0]!.content).toBe('That confirmation expired. Send the request again.');
+      expect(t.queue()).toEqual(['Sam: kill 20 cows']);
+      t.db.close();
+    }
+  });
+
   test('a plain stop names the players whose next step it ended', async () => {
     const { t, receipt } = await twoRequests();
     const { replies } = await t.say('sam', 'stop');
