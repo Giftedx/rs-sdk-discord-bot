@@ -1761,6 +1761,33 @@ describe('continue mode', () => {
     }
   });
 
+  test('the check in the game is in words for players who do not see the card: in the description of the picture, else in the text', async () => {
+    for (const cards of [true, false]) {
+      for (const [kills, shows] of [[2, 'Proven. The game shows: ✅ 2 cows fell.'], [1, 'The game shows: ❔ I saw 1 of 2 cows fall.']] as const) {
+        const { ctx, db } = stepContext(async () => finishReply({ summary: 'I fought some cows.', status: 'done' }));
+        const edits: { content: string; files: { description?: string }[] }[] = [];
+        ctx.cfg.cards = cards;
+        ctx.draw = async () => new Uint8Array([1]);
+        ctx.channel = { send: async () => ({ id: 'work', edit: async (p: never) => { edits.push(p); return {}; } }) } as unknown as TextChannel;
+        ctx.runner.run = async () => {
+          ctx.current!.deeds = { ...noDeeds(), felled: { Cow: kills } };
+          return { exitCode: 0, output: 'Fought.', timedOut: false, aborted: false, durationMs: 5 };
+        };
+        const executor = createGuildExecutor(ctx);
+        db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'Kill 2 cows');
+        try {
+          executor.runNext();
+          await settle(db, ctx);
+          const { content, files } = edits.at(-1)!;
+          if (cards) {
+            expect(files[0]!.description).toStartWith(`Receipt card. ${kills === 2 ? 'Done' : 'Unverified'}: Kill 2 cows. ${shows} I fought some cows.`);
+            expect(content).not.toContain('The game shows');
+          } else expect(content).toContain(`\n-# ${shows}`);
+        } finally { await executor.stopRunning(); db.close(); }
+      }
+    }
+  });
+
   test('a log collected then burned is not a net gain or a deposit', async () => {
     const { ctx, db } = stepContext(async () => {
       ctx.current!.gainedItems = { Logs: 1 };

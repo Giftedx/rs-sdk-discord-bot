@@ -193,6 +193,15 @@ export function receiptLines(summary: string): number {
   }, 0);
 }
 
+const PROOF_MARK = { yes: '✅', no: '❌', unknown: '❔' } as const;
+/** What the card shows of the check in the game, for the description of the picture and for a result without a card. */
+export function proofText({ ended, proof = [] }: Pick<Receipt, 'ended' | 'proof'>): string {
+  if (!proof.length) return '';
+  // The renderer draws the seal by the same rule.
+  const proven = !ended && proof.every(p => p.state === 'yes');
+  return `${proven ? 'Proven. ' : ''}The game shows: ${proof.map(p => `${PROOF_MARK[p.state]} ${p.text.replace(/\.$/, '')}`).join(' · ')}.`;
+}
+
 export type Ended = NonNullable<InstructionReceiptCard['ended']>;
 
 export const RECEIPT_LABELS: Record<Ended, string> = {

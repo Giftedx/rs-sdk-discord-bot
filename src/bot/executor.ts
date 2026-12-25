@@ -38,7 +38,7 @@ import { nextIdeas, resultRow, STOP_BTN_PREFIX } from './next-moves';
 import { cancelWaiting, endNextSteps, promiseLine, refreshResult, requestOf, resultText } from './next-steps';
 import { addStepProgress, judgeRequest, xpBetween, type Finding, type StepProgress } from './request-outcome';
 import {
-  buildReceipt, dayName, endedOf, observeBank, receiptChanges, receiptEvent, RECEIPT_LABELS, RECEIPT_LINES_MAX, RECEIPT_SUMMARY_MAX, receiptLines, tabLine, WAKE_LABELS, wakeLabel, type Ended,
+  buildReceipt, dayName, endedOf, observeBank, receiptChanges, receiptEvent, proofText, RECEIPT_LABELS, RECEIPT_LINES_MAX, RECEIPT_SUMMARY_MAX, receiptLines, tabLine, WAKE_LABELS, wakeLabel, type Ended,
 } from './receipt';
 import { callLate, callPlayer, deliverResult, keepWorkMessage, keptWorkMessage, requestHead, resultShown, rowDisplayText, savedResult, settleWorkMessage, type WorkMessage } from './work-message';
 
@@ -52,7 +52,6 @@ const STOP_WAIT_MS = 8_000;
 const REPAIR_WAIT_MS = 10_000;
 /** The most requests that the note about the monthly cap names. */
 const CAP_NOTE_MAX = 10;
-const PROOF_MARK = { yes: '✅', no: '❌', unknown: '❔' } as const;
 const FRIENDLY_ERROR_SUMMARY = 'I ran into a hiccup trying that — feel free to try again.';
 
 /** The most AI timers a guild may hold pending at once. */
@@ -1292,7 +1291,11 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       }
     }
 
-    if (receiptPng) files.push(pictureFile(receiptPng, 'receipt.png', cleanUntrusted(`Receipt card. ${RECEIPT_LABELS[ended]}: ${rowDisplayText(row).replace(/[\s.]+$/, '')}. ${result.summary}`)));
+    if (receiptPng) {
+      const request = capCodePoints(rowDisplayText(row), 250).replace(/[\s.]+$/, '');
+      const alt = [`Receipt card. ${RECEIPT_LABELS[ended]}: ${request}.`, proofText(receiptData), receiptData.summary];
+      files.push(pictureFile(receiptPng, 'receipt.png', cleanUntrusted(alt.filter(Boolean).join(' '))));
+    }
     if (!viewEmbedded && shot) files.push(pictureFile(shot, 'frame.png', 'The game view at the end of this request.'));
 
     const showKind = cfg.cards && wake === 'instruction' && (ended === 'done' || ended === 'reply') ? showCardKind(row.text) : null;
@@ -1359,7 +1362,8 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     const cost = fullOnCard ? '' : `${result.turns} turn${result.turns === 1 ? '' : 's'}, $${result.usd.toFixed(2)} · `;
     const spendLine = cfg.showSpend && `-# ${cost}$${b.periodSpentUsd.toFixed(2)} of $${b.monthlyCapUsd.toFixed(2)} spent this period`;
     // Without a card the facts go in the text.
-    const factLine = !onCard && facts.length > 0 && '-# ' + facts.map(p => `${PROOF_MARK[p.state]} ${p.text}`).join(' · ');
+    const shows = !onCard && proofText(ctx.lastReceipt);
+    const factLine = shows && `-# ${shows}`;
     const highlights = ctx.art?.highlights(ctx.lastReceipt);
     const content = resultText(ctx, [head, !fullOnCard && result.summary].filter(Boolean).join('\n'),
       [spendLine, continuationNote(cont), factLine].filter(Boolean).join('\n'));
