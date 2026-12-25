@@ -526,6 +526,29 @@ describe('the message of a request across stops and restarts', () => {
     a.db.close();
   });
 
+  test('its result does not wait for the next request when the bot did not keep its message', async () => {
+    const a = boot(':memory:', 'a');
+    let full = true;
+    const whenRoom = <A extends unknown[], R>(f: (...args: A) => R) => (...args: A): R => {
+      if (full) throw new Error('database or disk is full');
+      return f(...args);
+    };
+    Object.assign(a.db, { finishInstruction: whenRoom(a.db.finishInstruction.bind(a.db)), setSeen: whenRoom(a.db.setSeen.bind(a.db)) });
+    const id = ask(a.db, a.guildName);
+    const guild = await a.start();
+    await waitFor(() => a.logs.some(l => l.includes('failed: database or disk is full')), 'the failed end');
+    expect(a.said).toHaveLength(1);
+
+    full = false;
+    guild.tick();
+    await waitFor(() => a.said.length === 2, 'the result');
+    expect(a.said[1]!.id).not.toBe(a.said[0]!.id);
+    expect(a.said[1]).toMatchObject({ text: expect.stringMatching(/^\*\*Failed\*\* \(from sam\): chop 20 oak logs\n/), buttons: ['Try again'] });
+    expect(a.db.receiptOf(id)).toBe(a.said[1]!.id);
+    await guild.stop();
+    a.db.close();
+  });
+
   /** The AI ends the first request, and Discord fails from then on until the test says otherwise. */
   function failingDiscord() {
     const discord = { fails: false };

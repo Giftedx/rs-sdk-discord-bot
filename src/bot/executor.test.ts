@@ -1963,6 +1963,32 @@ describe('continue mode', () => {
     }
   });
 
+  test('a result loses its Stop button when the next step starts, also when Discord refuses the message of that step', async () => {
+    const running = Promise.withResolvers<void>();
+    const end = Promise.withResolvers<void>();
+    let calls = 0;
+    const { ctx, db } = stepContext(async () => {
+      if (++calls === 2) { running.resolve(); await end.promise; }
+      return finishReply({ summary: 'I cut 40 logs.', status: calls === 1 ? 'more' : 'blocked' });
+    });
+    const { shown } = liveChannel(ctx);
+    const { send } = ctx.channel!;
+    ctx.channel!.send = (p => shown.size === 1 ? Promise.reject(new Error('500 Internal Server Error')) : send(p)) as typeof send;
+    const executor = createGuildExecutor(ctx);
+    db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'cut 100 logs', 'instruction', { userId: 'u-alice' });
+    try {
+      executor.runNext();
+      await running.promise;
+      await Bun.sleep(5);
+      expect([...shown.values()]).toEqual([{ text: '**Continuing** (from alice): cut 100 logs\nI cut 40 logs.\n-# More to do: this request goes on below.', buttons: [] }]);
+    } finally {
+      end.resolve();
+      await settle(db, ctx);
+      await executor.stopRunning();
+      db.close();
+    }
+  });
+
   test('a stop after the last answer of the AI ends the request, and the report stays', async () => {
     for (const [status, text, button] of [
       ['more', '**Stopped** (from alice): cut 100 logs\nI cut 40 logs.\nStopped by Sam.', 'Continue'],
