@@ -1,7 +1,7 @@
 // Per-guild Discord message, reaction, slash-command, and button interaction router, plus info-card
 // data lookup, role caching, small-model classification/answering, and operator pause/cancel controls.
 import {
-  ActionRowBuilder, type AttachmentBuilder, ButtonBuilder, ButtonStyle, LabelBuilder, MessageFlags, ModalBuilder, PermissionFlagsBits, TextInputBuilder, TextInputStyle,
+  ActionRowBuilder, type AttachmentBuilder, ButtonBuilder, ButtonStyle, LabelBuilder, MessageFlags, ModalBuilder, PermissionFlagsBits, TextDisplayBuilder, TextInputBuilder, TextInputStyle,
   type ButtonInteraction, type ChatInputCommandInteraction, type GuildMember, type Message, type ModalSubmitInteraction,
 } from 'discord.js';
 import { requestedWalk, requiresWalkMode } from '../agent/walk';
@@ -26,7 +26,7 @@ import { questsData, questsText } from './quests';
 import { questKey, questNames, worldKnowledge } from '../shared/world-knowledge';
 import { capCodePoints, capDiscordText, DISCORD_MAX, hasVisible, neutralizeLinks, sliceCodePoints } from '../shared/sanitize';
 import { classifyMessageWithSystem, isPlainStop, isUnambiguousStop, ownRequestAim, type ChannelLine } from './addressee';
-import { offeredAction, offerReply, parseQuickAnswerRaw, questionParts, type QuickAnswer } from './answer';
+import { askedSentence, offeredAction, offerReply, parseQuickAnswerRaw, questionParts, resumeReply, type QuickAnswer } from './answer';
 import { lastInstructionText, MAX_PENDING_TIMERS, rowDisplayText } from './executor';
 import type { GuildContext, Inspection } from './guild-context';
 import {
@@ -39,9 +39,9 @@ import { drawInspection, inspectionArt, inspectionFilename } from './inspection-
 import {
   ANSWER_BTN_PREFIX, ANSWER_INPUT_ID, ANSWER_MODAL_PREFIX, BOARD_BTN_ID, BOARD_SIZE, boardData, boardText, CONTINUE_BTN_PREFIX, IDEA_BTN_PREFIX, ideaByKey, ideaRow, nextIdeas, STOP_BTN_PREFIX,
 } from './next-moves';
-import { endNextSteps } from './next-steps';
+import { endNextSteps, requestOf } from './next-steps';
 import { friendlyTabNote, restingCardNote, type CardRequest } from './receipt';
-import { createStopper, type Who } from './stop';
+import { createStopper, requestWords, type Who } from './stop';
 import { ADMIT_TEXT, CANCEL_INST_PREFIX, CONFIRM_INST_PREFIX, createSubmitter, MAX_INSTRUCTION_CHARS, type PlayerRequest, type RefusalReason, type Submitted } from './submit';
 
 export { ADMIT_TEXT, CANCEL_INST_PREFIX, CONFIRM_INST_PREFIX, createAdmission, DEFAULT_MAX_QUEUED_PER_USER, MAX_INSTRUCTION_CHARS } from './submit';
@@ -140,6 +140,7 @@ const boardRow = (): ActionRowBuilder<ButtonBuilder>[] => [new ActionRowBuilder<
 )];
 
 const FULL_WALK_MSG = 'Please send the complete walk in order with each tile and the no-running limit.';
+const TOO_LONG_FOR_ANSWER_MSG = 'The request is too long for an answer. Send a new, shorter request with your choice in it.';
 const resumedText = (request: string, answer?: string): string => request + (answer ? CLARIFICATION + answer : '');
 /** "What should we do next?" gets the notice board. */
 const BOARD_RE = /^(?:so |ok |now )?(?:what(?: else)? (?:should|can|shall|do) (?:we|i) do(?: next| now)?|what(?:['’]s| is)? next|(?:any )?ideas?(?: please)?|i(?:['’]?m| am) bored)[?.! ]*$/i;
@@ -221,7 +222,6 @@ export function createGuildRouter(ctx: GuildContext) {
   }
   const { submit, asked, ...queue } = createSubmitter(ctx, endOffers);
   const stopper = createStopper(ctx, endOffers);
-  const resume = /^(?:continue|keep going|carry on)(?:[.!]| with (.+))?$/i;
   /** Messages the bot did not take, by message id: the author can send one with a 🤖 reaction. Never persisted. */
   const promotable = new Map<string, {
     userId: string;
@@ -1013,8 +1013,8 @@ export function createGuildRouter(ctx: GuildContext) {
       }
     };
     // Past its bound, a refusal or limit reply stays silent.
-    const refuse = async (content: string, kind: 'refusal' | 'limit' = 'refusal') => {
-      if (mayReplyRefusal(message.author.id, kind)) await reply(content);
+    const refuse = async (content: string, kind: 'refusal' | 'limit' = 'refusal', components: ActionRowBuilder<ButtonBuilder>[] = []) => {
+      if (mayReplyRefusal(message.author.id, kind)) await reply(content, [], false, components);
     };
 
     if (!ctx.channel) {
@@ -1122,64 +1122,53 @@ export function createGuildRouter(ctx: GuildContext) {
     const uid = message.author.id;
     if ((offers.get(uid)?.expiresAt ?? 0) <= Date.now()) offers.delete(uid);
     const offer = offers.get(uid);
-    let resumeId: number | undefined;
-    let acceptedOffer = false;
-    const approval = offerReply(text);
     const target = message.reference?.messageId;
+    // Without a reply, a message can only answer the line just before it.
     const line = target ? history.find(l => l.id === target) : history.at(-1);
     const matches = offer && line?.isBot &&
       line.id === offer.messageId && line.text === offer.content;
-    const follow = resume.exec(text.trim());
     if (matches && /^(?:no|nope|no thanks|decline)[.!]?$/i.test(text.trim())) {
       offers.delete(uid);
       return;
     }
-    if (follow && addr.kind === 'instruction') {
-      const candidates = db.resumeCandidates(guildCfg.name, target ? { target } : { userId: uid });
-      const candidate = candidates[0];
-      if (candidates.length !== 1 || !candidate || candidate.userId !== uid) {
-        await refuse('Which request? Press the button under the result, reply “continue” to your own result, or send the full request with its limits.');
+    const isRequest = addr.kind === 'instruction';
+    // Right after an offer, "go on" takes the offer.
+    const approval = matches && resumeReply(text)?.detail === null ? 'accept' : offerReply(text);
+    const further = (matches && approval) || !(direct || isRequest) ? null
+      : furtherByWords(uid, text, isRequest, target, line?.isBot ? line.id : undefined);
+    let asks: Omit<PlayerRequest, 'userId' | 'author' | 'messageId'>;
+    if (further) {
+      if ('refuse' in further) {
+        await refuse(further.refuse, 'refusal', further.board ? boardRow() : []);
         return;
       }
-      if (candidate.outcome === 'blocked' && !follow[1]) {
-        await refuse('I still need your choice. Press **Answer** under the result, or reply “continue with …” and include the missing detail.');
-        return;
-      }
-      resumeId = candidate.id;
-      text = resumedText(candidate.request, follow[1]);
-      if (requiresWalkMode(text) && !requestedWalk(text)) {
-        await refuse(FULL_WALK_MSG);
-        return;
-      }
-    } else if (approval === 'accept' || (approval === 'clarify' && addr.kind === 'instruction')) {
+      asks = { ...further, history };
+    } else if (approval === 'accept' || (approval === 'clarify' && isRequest)) {
       // An acknowledgement in ambient conversation is not permission to play.
-      if (!direct && addr.kind !== 'instruction') return;
+      if (!direct && !isRequest) return;
       if (approval !== 'accept' || !offer || !matches) {
         await refuse('Please tell me what you want me to do in the game, including any limits.');
         return;
       }
-      text = offer.action;
-      acceptedOffer = true;
-    } else if (addr.kind === 'question') {
+      asks = { text: offer.action };
+    } else if (isRequest) {
+      asks = { text, editable: true, history };
+    } else {
       await handleQuestion(message, text, author, history, direct, addr.card, reply, refuse);
       return;
     }
 
     // The player changed or deleted the message while the model sorted it.
     if (inHand?.deleted) return;
-    if (inHand?.text && !resumeId && !acceptedOffer) {
+    if (inHand?.text && asks.editable) {
       if (takesBack(inHand.text)) {
         await message.react('\u274c').catch(() => {});
         return;
       }
-      text = inHand.text;
+      asks.text = inHand.text;
     }
 
-    const taken = submit({
-      userId: uid, author, text, messageId: message.id,
-      ...(resumeId ? { resumeId } : { editable: !acceptedOffer }),
-      ...(acceptedOffer ? {} : { history }),
-    });
+    const taken = submit({ userId: uid, author, messageId: message.id, ...asks });
     if (taken.kind === 'refused') {
       // Limit replies spend no further model call, so they are bounded like refusals (per user and per guild).
       await refuse(refusalText(taken.reason, uid), taken.reason === 'cap' ? 'refusal' : 'limit');
@@ -1378,10 +1367,12 @@ export function createGuildRouter(ctx: GuildContext) {
 
   /**
    * Queues a request for the member who pressed a button, with the same limits as `/queue`. The request
-   * comes after the role and rate checks, because each press reads the game again.
+   * comes after the role and rate checks, because each press reads the game again. A refusal gives `typed`
+   * back: the form is gone, and with it the words of the player.
    */
-  async function queueFromPress(interaction: Press, member: RoleCheckMember, userId: string | undefined, request: () => Pick<PlayerRequest, 'text' | 'resumeId'> & { note?: string } | { refuse: string }): Promise<void> {
-    const ephemeral = (content: string) => interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
+  async function queueFromPress(interaction: Press, member: RoleCheckMember, userId: string | undefined, request: () => Further & { note?: string } | { refuse: string }, typed = ''): Promise<void> {
+    const giveBack = typed && `\nYour answer was: ${cleanUntrusted(typed)}`;
+    const ephemeral = (content: string) => interaction.reply({ content: content + giveBack, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
     if (!allowed(member)) {
       await ephemeral(ROLE_REFUSAL_MSG);
       return;
@@ -1405,17 +1396,17 @@ export function createGuildRouter(ctx: GuildContext) {
     const author = (member as { displayName?: string } | null)?.displayName ?? interaction.user?.username ?? 'user';
     // A resumed result needs its button no more.
     const spent = asks.resumeId && (interaction.isButton() || interaction.isFromMessage()) ? interaction : null;
-    await answerSubmitted(interaction, uid, author, submit({ userId: uid, author, ...asks }), { note, ...(spent ? { spent: () => spent.update({ components: [] }) } : {}) });
+    await answerSubmitted(interaction, uid, author, submit({ userId: uid, author, ...asks }), { note, giveBack, ...(spent ? { spent: () => spent.update({ components: [] }) } : {}) });
   }
 
   /**
    * Tells the member who pressed a button or used `/queue`, and the channel, what became of the request.
-   * `spent` takes the buttons of a message away, and that is then the answer to the member.
+   * `spent` takes the buttons of a message away, and that is then the answer to the member. `giveBack` ends a refusal.
    */
-  async function answerSubmitted(interaction: Press | ChatInputCommandInteraction, userId: string, author: string, taken: Submitted, opts: { note?: string; spent?: () => Promise<unknown> } = {}): Promise<void> {
+  async function answerSubmitted(interaction: Press | ChatInputCommandInteraction, userId: string, author: string, taken: Submitted, opts: { note?: string; giveBack?: string; spent?: () => Promise<unknown> } = {}): Promise<void> {
     const ephemeral = (content: string) => interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
     if (taken.kind === 'refused') {
-      await ephemeral(refusalText(taken.reason, userId));
+      await ephemeral(refusalText(taken.reason, userId) + (opts.giveBack ?? ''));
       return;
     }
     if (taken.kind === 'confirm') {
@@ -1438,13 +1429,49 @@ export function createGuildRouter(ctx: GuildContext) {
     ]);
   }
 
-  /** The request of a result that a button takes further. Anyone who may play may press it. */
-  function furtherRequest(id: number, answer?: string): { text: string; resumeId: number } | { refuse: string } {
+  type Further = Pick<PlayerRequest, 'text' | 'resumeId' | 'answer'>;
+
+  /** The request of a result that a button or a message takes further. Anyone who may play may press the button. */
+  function furtherRequest(id: number, answer?: string): Further | { refuse: string } {
     const target = Number.isSafeInteger(id) ? db.resumeTarget(guildCfg.name, id) : null;
     if (!target) return { refuse: 'That result is done, older than 24 hours or already picked up. Press **What next?** or send a new request.' };
-    if (target.outcome === 'blocked' && !answer) return { refuse: 'I need your answer first. Press **Answer** under the result.' };
-    const text = resumedText(target.request, answer);
-    return requiresWalkMode(text) && !requestedWalk(text) ? { refuse: FULL_WALK_MSG } : { text, resumeId: id };
+    const asks = target.outcome === 'blocked';
+    if (asks && !answer) return { refuse: 'I need your answer first. Press **Answer** under the result, or reply to it with your choice.' };
+    const text = resumedText(target.request, answer?.replace(/\s+/g, ' ').trim());
+    if (text.length > MAX_INSTRUCTION_CHARS) return { refuse: TOO_LONG_FOR_ANSWER_MSG };
+    return requiresWalkMode(text) && !requestedWalk(text) ? { refuse: FULL_WALK_MSG } : { text, resumeId: id, answer: asks };
+  }
+
+  /**
+   * What the words of a player take further: their own result after "continue", or the question that they answer.
+   * Null: they do neither. `line` is the message of the bot just before theirs: a "yes" without a reply answers it.
+   */
+  function furtherByWords(uid: string, text: string, isRequest: boolean, target?: string, line?: string): Further | { refuse: string; board?: true } | null {
+    const again = resumeReply(text);
+    const approval = offerReply(text);
+    const about = target ?? (approval && !again ? line : undefined);
+    if (!again && !about) return null;
+    const by = about ? { target: about } : { userId: uid };
+    const [found] = db.resumeCandidates(guildCfg.name, by);
+    const own = found?.userId === uid ? found : null;
+    // "Continue" alone answers no question. "Yes, continue" does, and so do free words.
+    const answer = own?.outcome === 'blocked' && (approval || (isRequest && !again)) ? text : undefined;
+    if (!again && !answer) return null;
+    return own ? furtherRequest(own.id, again?.detail ?? answer) : nothingFurther(uid, by);
+  }
+
+  /** The answer to a "continue" that finds nothing of the player to take further. */
+  function nothingFurther(uid: string, by: { target: string } | { userId: string }): { refuse: string; board?: true } {
+    const cur = ctx.current?.row;
+    if ('userId' in by && cur?.userId === uid) return { refuse: `I am still working on your request: ${requestWords(ctx, cur)}.` };
+    const last = db.newestResult(guildCfg.name, by);
+    const outcome = last && db.requestOutcome(last.id);
+    const request = last && db.getInstruction(requestOf(last) ?? last.id);
+    if (request && outcome === 'done') {
+      return { refuse: `${'userId' in by ? 'Your last' : 'That'} request is done: ${requestWords(ctx, request)}. Tell me what to do next, or pick an idea.`, board: true };
+    }
+    if (request && outcome === 'continuing') return { refuse: `I go on with that request by myself: ${requestWords(ctx, request)}.` };
+    return { refuse: 'Which request? Press the button under the result, reply “continue” to your own result, or send the full request with its limits.' };
   }
 
   async function openAnswerForm(interaction: ButtonInteraction, member: RoleCheckMember): Promise<void> {
@@ -1452,18 +1479,25 @@ export function createGuildRouter(ctx: GuildContext) {
     const target = Number.isSafeInteger(id) ? db.resumeTarget(guildCfg.name, id) : null;
     // The answer goes behind the request, and both must fit into one request.
     const room = target ? Math.min(300, MAX_INSTRUCTION_CHARS - resumedText(target.request, ' ').length) : 0;
+    const uid = interaction.user?.id ?? 'anon';
+    // Before the form opens: nobody types an answer that the queue does not take.
+    const refused = target && queue.refusal({ userId: uid, text: target.request, resumeId: id, answer: true });
     const why = !allowed(member) ? ROLE_REFUSAL_MSG
       : !target ? 'Somebody already answered, or the question is older than 24 hours.'
-      : room < 20 ? 'The request is too long for an answer. Send a new, shorter request with your choice in it.' : null;
+      : room < 20 ? TOO_LONG_FOR_ANSWER_MSG
+      : refused ? refusalText(refused, uid) : null;
     if (why) {
       await interaction.reply({ content: why, flags: MessageFlags.Ephemeral }).catch(() => {});
       return;
     }
-    const question = clean(db.getInstruction(id)?.summary ?? '').replace(/\s+/g, ' ').trim();
+    const question = cleanUntrusted(db.getInstruction(id)?.summary ?? '').trim();
+    const form = new ModalBuilder().setCustomId(ANSWER_MODAL_PREFIX + id).setTitle('Answer the question');
+    // On a phone the form covers the message, so the question stands in the form too.
+    if (hasVisible(question)) form.addTextDisplayComponents(new TextDisplayBuilder().setContent(capDiscordText(question)));
     const input = new TextInputBuilder().setCustomId(ANSWER_INPUT_ID).setStyle(TextInputStyle.Paragraph).setMaxLength(room).setRequired(true)
-      .setPlaceholder(capCodePoints(question, 90) || 'For example: use the west gate');
-    const label = new LabelBuilder().setLabel('What should I do?').setDescription('I keep your original request and its limits.').setTextInputComponent(input);
-    await interaction.showModal(new ModalBuilder().setCustomId(ANSWER_MODAL_PREFIX + id).setTitle('Answer the question').addLabelComponents(label)).catch(err => log(`answer form not shown: ${errText(err)}`));
+      .setPlaceholder(capDiscordText(capCodePoints(askedSentence(question), 90), 100) || 'For example: use the west gate');
+    form.addLabelComponents(new LabelBuilder().setLabel('What should I do?').setDescription('I keep your original request and its limits.').setTextInputComponent(input));
+    await interaction.showModal(form).catch(err => log(`answer form not shown: ${errText(err)}`));
   }
 
   async function onModal(interaction: ModalSubmitInteraction): Promise<void> {
@@ -1471,7 +1505,7 @@ export function createGuildRouter(ctx: GuildContext) {
     const answer = interaction.fields.getTextInputValue(ANSWER_INPUT_ID).replace(/\s+/g, ' ').trim();
     await queueFromPress(interaction, interaction.member as RoleCheckMember, interaction.user?.id, () => answer
       ? furtherRequest(Number(interaction.customId.slice(ANSWER_MODAL_PREFIX.length)), answer)
-      : { refuse: 'Your answer was empty.' });
+      : { refuse: 'Your answer was empty.' }, answer);
   }
 
   /** The notice board: ideas that fit the account now, with a button for each. No model call. */
@@ -1652,11 +1686,14 @@ export function createGuildRouter(ctx: GuildContext) {
       await interaction.reply({ content: 'Too many requests right now; wait a moment before sending another.', flags: MessageFlags.Ephemeral }).catch(() => {});
       return;
     }
-    if (resume.test(raw.trim()) || offerReply(raw) === 'accept') {
-      await interaction.reply({ content: 'Reply to the original message in the channel or enter the full request.', flags: MessageFlags.Ephemeral }).catch(() => {});
+    const further = furtherByWords(uid, raw, true)
+      ?? (offerReply(raw) === 'accept' ? { refuse: 'Reply to the original message in the channel or enter the full request.' } : { text: raw });
+    if ('refuse' in further) {
+      const components = 'board' in further ? boardRow() : [];
+      await interaction.reply({ content: clean(further.refuse), components, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
       return;
     }
-    await answerSubmitted(interaction, uid, author, submit({ userId: uid, author, text: raw }));
+    await answerSubmitted(interaction, uid, author, submit({ userId: uid, author, ...further }));
   }
 
   async function onCommand(interaction: ChatInputCommandInteraction): Promise<void> {

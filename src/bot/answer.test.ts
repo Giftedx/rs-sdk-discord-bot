@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { BOT_LIMITS, offeredAction, offerReply, parseQuickAnswer, parseQuickAnswerRaw, questionParts, questionPrompt } from './answer';
+import { askedSentence, BOT_LIMITS, offeredAction, offerReply, parseQuickAnswer, parseQuickAnswerRaw, questionParts, questionPrompt, resumeReply } from './answer';
 
 test('only the final plain proposal is actionable and acceptance never drops a condition', () => {
   expect(offeredAction("The bank is nearby. Shall I bank 10 logs and stop?")).toBe('bank 10 logs and stop');
@@ -32,6 +32,25 @@ test('only the final plain proposal is actionable and acceptance never drops a c
     result: { text: 'Plain answer.', action: null },
     parsed: true,
   });
+});
+
+test('the words that take an earlier result further, with what the player adds', () => {
+  for (const text of [
+    'continue', 'Continue!', 'please continue', 'continue please', 'keep going please', 'go on', 'carry on.', 'try again', 'Try it again',
+    'do it again', 'retry', 'yes, continue', 'ok go on', 'okay, please try again, thanks', 'yeah keep going',
+  ]) expect([text, resumeReply(text)]).toEqual([text, { detail: null }]);
+  expect(resumeReply('continue with the west gate.')).toEqual({ detail: 'the west gate.' });
+  expect(resumeReply('Yes, go on with the west gate\nand do not fight, please')).toEqual({ detail: 'the west gate\nand do not fight, please' });
+  // "Resume" ends the pause. A request with these words in it is a request.
+  for (const text of ['resume', 'continue fishing', 'go on a quest', 'try again tomorrow', 'continue?', 'yes', 'go ahead', 'continue with', 'do it']) {
+    expect([text, resumeReply(text)]).toEqual([text, null]);
+  }
+});
+
+test('the question of a report is its last sentence with a question mark', () => {
+  expect(askedSentence('I looked at both walls. Is it locked? The north door is.\nShould I pay 1.5k for the key?')).toBe('Should I pay 1.5k for the key?');
+  expect(askedSentence('Which gate? Tell me the side.')).toBe('Which gate?');
+  expect(askedSentence(' The door\nis locked. ')).toBe('The door is locked.');
 });
 
 describe('questionPrompt', () => {

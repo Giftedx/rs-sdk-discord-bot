@@ -37,7 +37,7 @@ Only the player who asked can accept the latest offer, once. To specify a limit,
 | --- | --- |
 | **Reply** | Read the answer. Send an instruction if you want the bot to act. |
 | **Continuing** | Wait. The next step is already in the queue behind player instructions. |
-| **Needs your input** | Choose **Answer** and type the missing choice. You can also reply `continue with the west gate` to your own result. |
+| **Needs your input** | Reply to it with your choice, for example `the west gate`. You can also choose **Answer** and type it there. The bot keeps your first request and its limits. |
 | **Unfinished** | Read why the bot stopped. To resume, choose **Continue** or reply `continue`. |
 | **Done** or **Request complete** | Compare the reported result with your request. Check `/goal` separately for a shared goal. |
 | **Unsuccessful** | The bot tried and fell short. Check what happened. Then choose **Try again** or change the plan. |
@@ -69,12 +69,12 @@ If you collect a log and burn it in the same step, the receipt shows no extra lo
 
 Every player who can send requests can use the buttons under a result.
 
-- **Continue**, **Try again** and **Answer** start a new request with the original words and limits. Each result can go further once, within 24 hours.
+- **Continue**, **Try again** and **Answer** start a new request with the original words and limits. Each result can go further once, within 24 hours. The answer to a question needs no wait between requests.
 - An idea button sends that idea as a request. Only the newest result shows ideas. If the account has moved on, the words change with it: `Get 31 Woodcutting` becomes `Get 32 Woodcutting`. The ideas fit the account: an open quest, a Slayer task or a level that is close.
 - **What next?** opens the [notice board](cards.md#pick-the-next-move) with up to five ideas. You can also ask `what should we do next?`.
 
 The usual role, queue and confirmation rules apply. The queue notice names the player who pressed the button.
-You can also reply `continue` to your own result. Without a reply, `continue` means your last result. If the result has expired, send the full instruction again.
+You can also say `continue`, `go on` or `try again`. That means your last result, or the one that you reply to. Add what the bot needs to know: `continue with the west gate`. If the result has expired, send the full instruction again.
 
 ## Commands and access
 

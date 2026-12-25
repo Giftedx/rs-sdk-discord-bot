@@ -45,15 +45,35 @@ export function parseQuickAnswer(raw: string): QuickAnswer {
   return parseQuickAnswerRaw(raw).result;
 }
 
+const YES = 'yes|yep|yup|yeah|ya|sure(?: thing)?|ok(?:ay)?|absolutely|definitely';
+const YES_RE = new RegExp(`^(?:${YES})\\b`);
+
 // A qualification like "yes but don't spend coins" must never be lost.
 export function offerReply(text: string): 'accept' | 'clarify' | null {
   const words = text.toLowerCase().replace(/[,!.]+/g, ' ').trim().replace(/\s+/g, ' ');
-  const yes = /^(?:yes|yep|yup|yeah|ya|sure(?: thing)?|ok(?:ay)?|absolutely|definitely)\b/.exec(words);
+  const yes = YES_RE.exec(words);
   const rest = yes ? words.slice(yes[0].length).trim() : words;
   if (yes && /^(?:please|pls|plz|thanks|thank you|thx|ty|mate|dumb ?ass)?$/.test(rest)) return 'accept';
   if (/^(?:please )?(?:go ahead|go for it|(?:do|try) (?:it|that))(?: (?:please|pls|thanks|thank you))?$/.test(rest)) return 'accept';
   if (yes || /^(?:go ahead|go for it|(?:do|try) (?:it|that))\b/.test(rest)) return 'clarify';
   return null;
+}
+
+const RESUME_RE = new RegExp(`^(?:(?:${YES}|please|pls)[\\s,.!]+)*(?:continue|keep going|carry on|go on|(?:(?:try|do) (?:it |that )?)again|retry)(?:\\s+with\\s+(\\S.*)|(?:[\\s,.!]+(?:please|pls|thanks|thank you|thx))*[\\s.!]*)$`, 'is');
+
+/**
+ * "Continue", "yes, try again please" or "go on with the west gate": the player wants an earlier result taken
+ * further. `detail` is what they add to the request. Not "resume": an operator ends the pause with that word.
+ */
+export function resumeReply(text: string): { detail: string | null } | null {
+  const m = RESUME_RE.exec(text.trim());
+  return m && { detail: m[1] ?? null };
+}
+
+/** The question in a text of the bot: the last sentence that ends with "?", else the whole text. On one line. */
+export function askedSentence(text: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.split(/(?<=[.!?]) /).findLast(s => s.endsWith('?')) ?? flat;
 }
 
 export interface QuestionInput {

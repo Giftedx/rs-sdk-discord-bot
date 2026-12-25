@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import type Anthropic from '@anthropic-ai/sdk';
 import {
-  ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, PermissionFlagsBits,
+  ActionRowBuilder, ButtonBuilder, ButtonStyle, ComponentType, MessageFlags, PermissionFlagsBits,
   type ButtonInteraction, type ModalBuilder, type ModalSubmitInteraction, type ChatInputCommandInteraction, type Message, type TextChannel,
 } from 'discord.js';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -19,7 +19,7 @@ import { loadBotConfig } from './config';
 import { rowDisplayText } from './executor';
 import { createQuestBook } from './quests';
 import type { GuildContext } from './guild-context';
-import { STOP_BTN_PREFIX } from './next-moves';
+import { ANSWER_BTN_PREFIX, ANSWER_MODAL_PREFIX, BOARD_BTN_ID, STOP_BTN_PREFIX } from './next-moves';
 import { createItemIdBook } from './receipt';
 import { drawInspection, inspectionArt, nearbyPoints } from './inspection-art';
 import { validateCardData } from '../cards/schema';
@@ -174,7 +174,7 @@ function makeRouterFixture(opts: {
     current: null,
     instructionHistory: new Map(),
     clean: (t: string) => t,
-    cleanUntrusted: (t: string) => t,
+    cleanUntrusted: (t: string) => sanitizeDiscordText(t, [], [], 'my character', undefined, true, true),
     log: () => {},
     freshState: () => state,
     restingState: () => state,
@@ -1672,11 +1672,13 @@ function talk(opts: Parameters<typeof makeRouterFixture>[0] & { paused?: boolean
   Object.assign(ctx.channel!, {
     send: async (p: { content: string; components?: unknown }) => { const s = show(`bot-${++n}`, p); fx.channelSent.push(s); return { id: s.id, edit: async () => ({}) }; },
     messages: {
-      fetch: async (id: string) => {
+      fetch: async (q: string | { message: string }) => {
+        const id = typeof q === 'string' ? q : q.message;
         const s = shown.get(id);
         if (!s) throw new Error('Unknown Message');
         return { ...s, components: [{ components: s.components.map(c => ({ customId: c.custom_id })) }], edit: async (p: { content: string; components?: unknown }) => { show(id, p); } };
       },
+      edit: async (id: string, p: { content?: string; components?: unknown }) => { show(id, { content: shown.get(id)?.content, ...p }); },
     },
   });
   ctx.stopAutopilot = () => false;
@@ -1690,8 +1692,30 @@ function talk(opts: Parameters<typeof makeRouterFixture>[0] & { paused?: boolean
     )] });
   };
   const base = (uid: string, roles: string[]) => ({ user: { id: uid, username: uid }, member: { displayName: nameOf(uid), roles } });
+  /** Ends the work that runs, with a result message. */
+  const finish = (outcome: string, summary = 'Half done.') => {
+    const { row } = ctx.current!;
+    const before = parseContinuation(row.text);
+    const root = before?.rootId ?? row.id;
+    ctx.current = null;
+    db.finishInstruction(row.id, outcome === 'stopped' ? 'stopped' : 'done', summary, 0);
+    db.saveRequestOutcome(row.id, root, outcome);
+    const promise = outcome === 'continuing' ? '\n-# More to do: I go on with the next step.' : '';
+    const receipt = show(`result-${row.id}`, { content: `**${outcome}** (from ${row.user}): ${row.text}\n${summary}${promise}` }).id;
+    db.linkReceipt(row.id, receipt);
+    if (outcome === 'continuing') {
+      db.enqueueInstruction(guild, row.user, continuationText({ rootId: root, step: (before?.step ?? 0) + 1, maxSteps: 6, request: before?.request ?? row.text, lastSummary: summary }), 'continue', { userId: row.userId });
+    }
+    return { row: row.id, receipt };
+  };
   return {
-    ...fx, guild, script, shown, lines,
+    ...fx, guild, script, shown, lines, finish,
+    /** A request that ended before this conversation, so that its player need not wait now. */
+    past: (uid: string, text: string, outcome: string) => {
+      db.enqueueInstruction(guild, nameOf(uid), text, 'instruction', { userId: uid });
+      ctx.runNext();
+      return finish(outcome);
+    },
     /** The requests that wait or run, as "player: text". */
     queue: () => db.listQueue(guild).map(r => `${r.user}: ${rowDisplayText(r)}`),
     say: async (uid: string, text: string, o: { kind?: string; to?: string; ambient?: boolean; roles?: string[] } = {}) => {
@@ -1720,6 +1744,15 @@ function talk(opts: Parameters<typeof makeRouterFixture>[0] & { paused?: boolean
       } as unknown as ButtonInteraction);
       return { replies, updates, modals };
     },
+    /** Sends the form that `customId` names. */
+    submitForm: async (uid: string, customId: string, text: string) => {
+      const replies: Shown[] = [];
+      await router.onModal({
+        customId, ...base(uid, []), isButton: () => false, isFromMessage: () => false, fields: { getTextInputValue: () => text },
+        reply: async (p: { content: string }) => { replies.push({ id: '', content: p.content, components: [] }); },
+      } as unknown as ModalSubmitInteraction);
+      return replies;
+    },
     command: async (uid: string, name: string, options: Record<string, unknown> = {}, roles: string[] = []) => {
       const replies: Shown[] = [];
       const get = (k: string) => options[k] ?? null;
@@ -1728,21 +1761,6 @@ function talk(opts: Parameters<typeof makeRouterFixture>[0] & { paused?: boolean
         reply: async (p: { content: string; components?: unknown }) => { replies.push({ id: '', content: p.content, components: buttons(p.components) }); },
       } as unknown as ChatInputCommandInteraction);
       return replies;
-    },
-    finish: (outcome: string, summary = 'Half done.') => {
-      const { row } = ctx.current!;
-      const before = parseContinuation(row.text);
-      const root = before?.rootId ?? row.id;
-      ctx.current = null;
-      db.finishInstruction(row.id, outcome === 'stopped' ? 'stopped' : 'done', summary, 0);
-      db.saveRequestOutcome(row.id, root, outcome);
-      const promise = outcome === 'continuing' ? '\n-# More to do: I go on with the next step.' : '';
-      const receipt = show(`result-${row.id}`, { content: `**${outcome}** (from ${row.user}): ${row.text}\n${summary}${promise}` }).id;
-      db.linkReceipt(row.id, receipt);
-      if (outcome === 'continuing') {
-        db.enqueueInstruction(guild, row.user, continuationText({ rootId: root, step: (before?.step ?? 0) + 1, maxSteps: 6, request: before?.request ?? row.text, lastSummary: summary }), 'continue', { userId: row.userId });
-      }
-      return { id: row.id, receipt };
     },
   };
 }
@@ -1971,6 +1989,155 @@ describe('stop and cancel', () => {
     expect((await t.press('mia', button)).replies[0]!.content).toContain('Only the player who sent that request');
     expect((await t.press('robin', button)).replies[0]!.content).toBe('Okay, I removed your request from the queue: chop logs.');
     expect((await t.press('robin', button)).replies[0]!.content).toBe('That request already ended.');
+    t.db.close();
+  });
+});
+
+describe('a question of the bot, and "continue"', () => {
+  /** The bot asks Robin something, 12 seconds after the request. */
+  const asked = async (summary = 'The north door is locked. Should I use the west gate?') => {
+    const t = talk();
+    await t.say('robin', 'get inside the castle without fighting');
+    return { t, ...t.finish('blocked', summary) };
+  };
+  const REQUEST = 'Robin: get inside the castle without fighting';
+
+  test('a reply of the player is the answer, at once and with the first request', async () => {
+    for (const [text, kind, answer] of [
+      ['yes', 'question', 'yes'], ['the west gate', 'instruction', 'the west gate'], ['yes, but wait for the guard', 'instruction', 'yes, but wait for the guard'],
+      ['yes, continue', 'question', 'yes, continue'], ['continue with the west gate', 'question', 'the west gate'],
+    ] as const) {
+      const { t, receipt } = await asked();
+      const { replies, reacts } = await t.say('robin', text, { to: receipt, kind });
+      expect([replies, reacts]).toEqual([[], ['\u2705']]);
+      expect(t.queue()).toEqual([`${REQUEST}\nPlayer clarification: ${answer}`]);
+      expect(t.db.resumeCandidates(t.guild, { target: receipt })).toEqual([]);
+      t.db.close();
+    }
+  });
+
+  test('a question about the question gets an answer, and "continue" alone asks for the choice', async () => {
+    const { t, receipt } = await asked();
+    expect((await t.say('robin', 'Why is it locked?', { to: receipt, kind: 'question' })).replies[0]!.content).toBe('Fine.');
+    expect((await t.say('robin', 'try again', { to: receipt })).replies[0]!.content)
+      .toBe('I need your answer first. Press **Answer** under the result, or reply to it with your choice.');
+    expect(t.queue()).toEqual([]);
+    t.db.close();
+  });
+
+  test('"yes" without a reply answers the question just before it, for the player who was asked', async () => {
+    const { t } = await asked();
+    expect((await t.say('sam', 'yes')).replies[0]!.content).toContain('what you want me to do');
+    expect((await t.say('robin', 'yes')).replies[0]!.content).toContain('what you want me to do');
+    expect(t.queue()).toEqual([]);
+    t.db.close();
+    const next = await asked();
+    await next.t.say('robin', 'yes');
+    expect(next.t.queue()).toEqual([`${REQUEST}\nPlayer clarification: yes`]);
+    next.t.db.close();
+  });
+
+  test('an answer that does not fit behind the request says so', async () => {
+    const { t, receipt } = await asked();
+    expect((await t.say('robin', 'x'.repeat(980), { to: receipt })).replies[0]!.content).toContain('too long for an answer');
+    expect(t.queue()).toEqual([]);
+    t.db.close();
+  });
+
+  test('each way to say "continue" keeps the words of the request', async () => {
+    for (const [text, kind] of [['try again', 'instruction'], ['continue please', 'question'], ['go on', 'instruction'], ['yes, continue', 'question']] as const) {
+      const t = talk();
+      const { row, receipt } = t.past('robin', 'Kill 5 cows and bank the cowhides', 'unsuccessful');
+      const { replies } = await t.say('robin', text, { kind });
+      expect([text, replies, t.queue()]).toEqual([text, [], ['Robin: Kill 5 cows and bank the cowhides']]);
+      expect(t.db.resumeTarget(t.guild, row)).toBeNull();
+      // The result is taken, so a second "continue" has nothing left.
+      expect((await t.say('sam', text, { kind, to: receipt })).replies[0]!.content).toContain('Which request?');
+      t.db.close();
+    }
+  });
+
+  test('"continue" after a request that is done offers ideas', async () => {
+    const t = talk();
+    await t.say('robin', 'Kill 5 cows.');
+    const { receipt } = t.finish('done');
+    const [own] = (await t.say('robin', 'continue')).replies;
+    expect(own!.content).toBe('Your last request is done: Kill 5 cows. Tell me what to do next, or pick an idea.');
+    expect(own!.components.map(c => c.custom_id)).toEqual([BOARD_BTN_ID]);
+    expect((await t.say('sam', 'go on', { to: receipt })).replies[0]!.content).toBe('That request is done: Kill 5 cows. Tell me what to do next, or pick an idea.');
+    expect((await t.say('mia', 'continue')).replies[0]!.content).toContain('Which request?');
+    expect(t.queue()).toEqual([]);
+    t.db.close();
+  });
+
+  test('"continue" to work that goes on says that it goes on', async () => {
+    const t = talk();
+    await t.say('robin', 'fish 100 trout');
+    expect((await t.say('robin', 'continue')).replies[0]!.content).toBe('I am still working on your request: fish 100 trout.');
+    const { receipt } = t.finish('continuing');
+    expect((await t.say('sam', 'continue', { to: receipt })).replies[0]!.content).toBe('I go on with that request by myself: fish 100 trout.');
+    expect(t.queue()).toEqual(['Robin: fish 100 trout (step 1 of 6)']);
+    t.db.close();
+  });
+
+  test('right after an offer, "yes" and "go on" take the offer and not the last result', async () => {
+    for (const text of ['yes', 'go on', 'yes, continue']) {
+      const t = talk();
+      t.past('robin', 'kill 5 cows', 'unsuccessful');
+      t.script.answers = async () => '{"answer":"It is locked.","action":"try the gate"}';
+      await t.say('robin', 'can we get in?', { kind: 'question' });
+      await t.say('robin', text);
+      expect([text, t.queue()]).toEqual([text, ['Robin: try the gate']]);
+      t.db.close();
+    }
+  });
+
+  test('/queue takes "continue" as a typed one', async () => {
+    const t = talk();
+    const { row } = t.past('robin', 'kill 5 cows', 'unsuccessful');
+    expect((await t.command('sam', 'queue', { instruction: 'try again' }))[0]!.content).toContain('Which request?');
+    expect((await t.command('robin', 'queue', { instruction: 'try again' }))[0]!.content).toBe('I start now: kill 5 cows');
+    expect(t.db.resumeTarget(t.guild, row)).toBeNull();
+    t.db.close();
+  });
+
+  test('the Answer form shows the whole question, and opens only when the queue takes an answer', async () => {
+    const question = 'I walked around the castle and looked at both sides of the wall. The north door is locked and guarded.\nShould I use the west gate?';
+    const { t, row } = await asked(question);
+    const button = `${ANSWER_BTN_PREFIX}${row}`;
+    const { modals } = await t.press('robin', button);
+    const form = JSON.parse(modals[0]!) as { components: { type: number; content?: string; component?: { placeholder: string } }[] };
+    expect(form.components[0]).toEqual({ type: ComponentType.TextDisplay, content: question });
+    expect(form.components[1]!.component!.placeholder).toBe('Should I use the west gate?');
+
+    const refused = async () => {
+      const { replies, modals: none } = await t.press('robin', button);
+      expect(none).toEqual([]);
+      return replies[0]!.content;
+    };
+    t.db.setPaused(t.guild, true);
+    for (const text of ['chop', 'fish']) t.db.enqueueInstruction(t.guild, 'Robin', text, 'instruction', { userId: 'robin' });
+    expect(await refused()).toContain('You already have 2 requests waiting');
+    for (const text of ['a', 'b', 'c']) t.db.enqueueInstruction(t.guild, 'Sam', text, 'instruction', { userId: text });
+    expect(await refused()).toBe(ADMIT_TEXT.full);
+    t.ctx.budget.overCap = () => true;
+    expect(await refused()).toContain('monthly spend cap');
+    t.db.close();
+  });
+
+  test('an answer needs no wait, and a refusal gives the typed words back', async () => {
+    const { t, row } = await asked();
+    const form = `${ANSWER_MODAL_PREFIX}${row}`;
+    t.db.setPaused(t.guild, true);
+    for (const uid of ['a', 'b', 'c', 'd', 'e']) t.db.enqueueInstruction(t.guild, uid, `chop ${uid}`, 'instruction', { userId: uid });
+    const [full] = await t.submitForm('robin', form, 'Use the west gate, as in https://example.org/map');
+    expect(full!.content).toBe(`${ADMIT_TEXT.full}\nYour answer was: Use the west gate, as in <https://example.org/map>`);
+    t.db.cancelWaiting(t.db.listQueue(t.guild)[0]!.id);
+    await t.submitForm('robin', form, 'the west gate');
+    expect(t.queue()).toContain(`${REQUEST}\nPlayer clarification: the west gate`);
+    const [late] = await t.submitForm('sam', form, 'the north gate');
+    expect(late!.content).toContain('already picked up');
+    expect(late!.content).toEndWith('Your answer was: the north gate');
     t.db.close();
   });
 });
