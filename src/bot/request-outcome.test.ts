@@ -18,7 +18,7 @@ describe('checkCompletion counts what a player asked for', () => {
   test('a place after the item is not a part of its name', () => {
     expect(check('Chop 20 oak logs near Draynor, then stop.', { 'Oak logs': 20 })).toBeNull();
     expect(check('mine 5 iron at Al Kharid', { 'Iron ore': 5 })).toBeNull();
-    expect(check('chop 20 oak logs near Draynor', { 'Oak logs': 12 })?.summary).toContain('12 of the requested 20');
+    expect(check('chop 20 oak logs near Draynor', { 'Oak logs': 12 })?.summary).toContain('12 of 20 new oak logs');
     expect(check('mine 5 iron in Varrock and bank them', { 'Iron ore': 5 })?.finishStatus).toBe('unverified');
     expect(check('get 20 oak logs near Draynor, then sell them', { 'Oak logs': 20 })?.finishStatus).toBe('unverified');
     expect(check('bank 20 oak logs in Varrock', {}, { first: new Map(), last: new Map([['Oak logs', 20]]) } as never)).toBeNull();
@@ -30,7 +30,7 @@ describe('checkCompletion counts what a player asked for', () => {
     expect(check('cook 3 lobsters', { 'Raw lobster': 3 })?.finishStatus).toBe('unverified');
     expect(check('smelt 5 bronze bars', { 'Bronze bar': 5 })).toBeNull();
     expect(check('smelt 5 bronze', { 'Bronze bar': 5 })).toBeNull();
-    expect(check('get 7 eggs', { Egg: 6 })?.summary).toContain('6 of the requested 7');
+    expect(check('get 7 eggs', { Egg: 6 })?.summary).toContain('6 of 7 new eggs');
     expect(check('get 5 kills', {})?.summary).not.toContain('items gained');
   });
   test('a method that nobody can check keeps the result unverified', () => {
@@ -49,13 +49,13 @@ describe('checkCompletion proves the short requests that players write', () => {
     expect(run('go to bank', {}, at(3185, 3440))).toBeNull();
     expect(run('Can you go to the nearest bank?', {}, at(3190, 3436))).toBeNull();
     expect(run('walk to varrock west bank', {}, at(3185, 3440))).toBeNull();
-    expect(run('walk to varrock west bank', {}, at(3254, 3420))?.summary).toContain('not at the requested bank');
+    expect(run('walk to varrock west bank', {}, at(3254, 3420))?.summary).toContain('not at the bank you asked for');
     expect(run("go to seers bank", {}, at(2727, 3493))).toBeNull();
     expect(run('go to draynor village bank', {}, at(3092, 3243))).toBeNull();
     expect(run('go to bank', {}, at(3222, 3218))?.finishStatus).toBe('unverified');
     expect(run('go to bank', {}, at(3185, 3440, {}, 1))?.finishStatus).toBe('unverified');
     expect(run('walk to the bank in Draynor', {}, at(3092, 3243))).toBeNull();
-    expect(run('walk to the bank in Draynor', {}, at(3185, 3440))?.summary).toContain('not at the requested bank');
+    expect(run('walk to the bank in Draynor', {}, at(3185, 3440))?.summary).toContain('not at the bank you asked for');
     expect(run('go to the atlantis bank', {}, at(3185, 3440))?.finishStatus).toBe('unverified');
     expect(run('go to bank', {}, null)?.finishStatus).toBe('unverified');
   });
@@ -257,7 +257,7 @@ describe('checkCompletion proves the short requests that players write', () => {
       'walk to (3222, 3218) and kill 5 goblins', 'kill cows for cowhides and bank them', 'kill goblins for an hour', 'kill cows until level 40 attack',
     ]) expect([request, run(request, xp, here)?.finishStatus]).toEqual([request, 'unverified']);
     expect(run('leave the bank and enter the dungeon', xp, here)?.finishStatus).toBe('unsuccessful');
-    expect(run('train fishing at Draynor until level 40', xp, here)?.summary).toBe('Fishing is level 20. The requested level was 40.');
+    expect(run('train fishing at Draynor until level 40', xp, here)?.summary).toBe('Fishing is level 20. You asked for level 40.');
     expect(run('train fishing until we hit 20', xp, here)).toBeNull();
     expect(run('train fishing at Draynor', xp, here)).toBeNull();
     expect(run('cook the lobsters', { ...xp, gainedItems: { Lobster: 1 } }, here)).toBeNull();
@@ -406,16 +406,16 @@ describe('a request as players type it, and what the bot saw', () => {
     const bank = { bag: axe, bank: { 'Oak logs': 10 }, at: V };
     check([
       ['chop 10 oak logs, bank them, then chop 10 more oak logs', 'done', ['+ Oak logs +20', '+ Bank: Oak logs +10', '+ Oak logs +20'], [{ bag: axe }, chop, bank, chop]],
-      ['chop 10 oak logs, bank them, then chop 10 more oak logs', 'unverified', ['+ Oak logs +10', '+ Bank: Oak logs +10', '? I only observed 10 of the requested 20 items gained.'], [{ bag: axe }, chop, bank]],
+      ['chop 10 oak logs, bank them, then chop 10 more oak logs', 'unverified', ['+ Oak logs +10', '+ Bank: Oak logs +10', '? I saw 10 of 20 new oak logs.'], [{ bag: axe }, chop, bank]],
       ['chop oak logs until the bag is full, bank them, then chop 10 more', 'done', ['+ Oak logs +37', '+ Bank: Oak logs +27', '+ Oak logs +37'], [{ bag: axe }, bag, { bag: axe, bank: { 'Oak logs': 27 }, at: V }, chop]],
-      ['chop oak logs until the bag is full, bank them, then chop 10 more', 'unverified', ['+ Oak logs +27', '+ Bank: Oak logs +27', '? I only observed 27 of the requested 30 items gained.'], [{ bag: axe }, bag, { bag: axe, bank: { 'Oak logs': 27 }, at: V }]],
+      ['chop oak logs until the bag is full, bank them, then chop 10 more', 'unverified', ['+ Oak logs +27', '+ Bank: Oak logs +27', '? I saw 27 of 30 new oak logs.'], [{ bag: axe }, bag, { bag: axe, bank: { 'Oak logs': 27 }, at: V }]],
       ['chop oak logs until the bag is full, bank them, then chop 10 more', 'unverified', ['? I could not check "chop oak logs until the bag is full" in the game.', '+ Bank: Oak logs +10', '+ Oak logs +10'], [{ bag: axe }, chop, bank]],
       ['kill 5 cows, bank everything, then kill 5 more cows', 'done', ['+ 10 cows fell', '+ Bank: Logs +1', '+ 10 cows fell'], [{ bag: { Logs: 1 } }, { bag: {}, bank: { Logs: 1 } }], { felled: { Cow: 10 } }],
       ['kill 5 cows, bank everything, then kill 5 more cows', 'unverified', ['+ 5 cows fell', '+ Bank: Logs +1', '? I saw 5 of 10 cows fall.'], [{ bag: { Logs: 1 } }, { bag: {}, bank: { Logs: 1 } }], { felled: { Cow: 5 } }],
       ['kill a rat then kill a giant rat', 'done', ['+ 2 rats fell', '+ 1 giant rat fell'], [{}], { felled: { Rat: 1, 'Giant rat': 1 } }],
       ['complete a quest then complete another quest', 'done', ['+ 2 quests complete', '+ 2 quests complete'], [{}], { quests: 2 }],
-      ['complete a quest then complete another quest', 'unverified', ['+ 1 quest complete', '? I could verify 1 of 2 requested quests.'], [{}], { quests: 1 }],
-      ['bank 10 coal, mine 10 coal, then bank 10 coal', 'unsuccessful', ['+ Bank: coal +10', '+ Coal +10', 'x The observed bank increase was 10 of 20 requested.'], [{ bag: { ...pick, Coal: 10 } }, { bag: pick, bank: { Coal: 10 } }, { bag: { ...pick, Coal: 10 }, xp: { Mining: 500 } }]],
+      ['complete a quest then complete another quest', 'unverified', ['+ 1 quest complete', '? I saw 1 of 2 quests end.'], [{}], { quests: 1 }],
+      ['bank 10 coal, mine 10 coal, then bank 10 coal', 'unsuccessful', ['+ Bank: coal +10', '+ Coal +10', 'x I saw 10 of 20 coal go into the bank.'], [{ bag: { ...pick, Coal: 10 } }, { bag: pick, bank: { Coal: 10 } }, { bag: { ...pick, Coal: 10 }, xp: { Mining: 500 } }]],
       ['talk to doric, mine 5 clay, then talk to doric again', 'unverified', ['+ Doric spoke with us', '+ Clay +5', '? I could not check that Doric spoke with us one more time.'], [{ bag: pick }, { bag: { ...pick, Clay: 5 }, xp: { Mining: 25 } }], { talked: ['Doric'] }],
       ['kill 5 men', 'done', ['+ 5 men fell'], [{}], { felled: { Man: 5 } }],
     ]);
@@ -429,13 +429,46 @@ describe('a request as players type it, and what the bot saw', () => {
       ['chop 10 oak logs, then bank them', 'done', ['+ Oak logs +10', '+ Bank: Oak logs +10'], [start, chopped, { ...start, bank: { 'Oak logs': 10 } }]],
       ['chop 10 oak logs, then bank them', 'unverified', ['+ Oak logs +10', '? I did not see the oak logs go into the bank.'], [start, chopped, { bag: { ...axe, 'Oak logs': 10 }, bank: { Shrimps: 3 } }]],
       ['chop 10 oak logs, then bank them', 'unverified', ['+ Oak logs +10', '? The bank got 5 of them.'], [start, chopped, { bag: { ...axe, 'Oak logs': 5 } }, { bag: axe, bank: { 'Oak logs': 5 } }]],
-      ['chop 10 oak logs, walk to the bank and bank 10 of them', 'unverified', ['+ Oak logs +10', '+ At the bank: Varrock West', '? The observed bank increase was 0 of 10 requested.'], [{ bag: { ...axe, Shrimps: 10 } }, { ...chopped, bag: { ...axe, Shrimps: 10, 'Oak logs': 10 } }, { bag: { ...axe, 'Oak logs': 10 }, bank: { Shrimps: 10 }, at: V }]],
+      ['chop 10 oak logs, walk to the bank and bank 10 of them', 'unverified', ['+ Oak logs +10', '+ At the bank: Varrock West', '? I saw 0 of 10 go into the bank.'], [{ bag: { ...axe, Shrimps: 10 } }, { ...chopped, bag: { ...axe, Shrimps: 10, 'Oak logs': 10 } }, { bag: { ...axe, 'Oak logs': 10 }, bank: { Shrimps: 10 }, at: V }]],
       ['mine copper and tin and bank them', 'unverified', ['+ Copper +9, Tin +4', '? I did not see the tin ore go into the bank.'], [{ bag: pick }, { bag: { ...pick, 'Copper ore': 9, 'Tin ore': 4 }, xp: { Mining: 227 } }, { bag: { ...pick, 'Tin ore': 4 }, bank: { 'Copper ore': 9 } }]],
       // A cooked item has another name, so the bot asks only that this request brought it.
       ['catch 5 shrimps, cook them, then bank them', 'done', ['+ Shrimps +5', '+ Cooking +150 xp', '+ Bank: Shrimps +5'], [{ bag: axe }, caught, { bag: { ...axe, Shrimps: 5 }, xp: { Cooking: 150 } }, { bag: axe, bank: { Shrimps: 5 } }]],
       ['catch 5 shrimps, cook them, then bank them', 'unverified', ['+ Shrimps +5', '+ Cooking +150 xp', '? The bank got nothing that this request brought.'], [{ bag: axe }, caught, { bag: { ...axe, Shrimps: 5 }, xp: { Cooking: 150 } }, { bag: { Shrimps: 5 }, bank: axe }]],
       // The backpack was empty at the bank once, but that was before the work.
       ['bank everything, chop 10 oak logs, bank everything, then chop 10 more oak logs', 'unverified', ['+ Bank: Shrimps +3', '+ Oak logs +20', '? I did not see the oak logs go into the bank.', '+ Oak logs +20'], [{ bag: { Shrimps: 3 } }, { bag: {}, bank: { Shrimps: 3 } }, { bag: { 'Oak logs': 20 }, xp: { Woodcutting: 750 } }]],
+    ]);
+  });
+
+  test('a sale needs the items gone and coins for them, and a drop needs the items gone', () => {
+    const start = { bag: { ...axe, Coins: 5, 'Oak logs': 20, Logs: 3 } };
+    const sold = { bag: { ...axe, Coins: 85, Logs: 3 } };
+    check([
+      ['sell 20 oak logs', 'done', ['+ Oak logs \u221220, coins +80'], [start, sold]],
+      ['sell my oak logs to the general store', 'done', ['+ Oak logs \u221220, coins +80'], [start, sold]],
+      ['sell the logs', 'done', ['+ Oak logs \u221220, Logs \u22123, coins +83'], [start, { bag: { ...axe, Coins: 88 } }]],
+      ['chop 10 oak logs, then sell them', 'done', ['+ Oak logs +10', '+ Oak logs \u221210, coins +40'], [{ bag: axe }, { bag: { ...axe, 'Oak logs': 10 }, xp: { Woodcutting: 375 } }, { bag: { ...axe, Coins: 40 } }]],
+      ['drop 5 oak logs', 'done', ['+ Oak logs \u22125'], [start, { bag: { ...start.bag, 'Oak logs': 15 } }]],
+      ['drop the oak logs', 'done', ['+ Oak logs \u221220'], [start, { bag: { ...start.bag, 'Oak logs': 0 } }]],
+      // Only a part of them went, or nobody paid, or they lie in the bank, or the account wears it now.
+      ['sell 20 oak logs', 'unverified', ['? I saw 8 of 20 leave the backpack.'], [start, { bag: { ...axe, Coins: 37, 'Oak logs': 12, Logs: 3 } }]],
+      ['sell my oak logs', 'unverified', ['? The backpack still holds 12 of them.'], [start, { bag: { ...axe, Coins: 37, 'Oak logs': 12, Logs: 3 } }]],
+      ['sell 20 oak logs', 'unverified', ['? I saw no coins for it.'], [start, { bag: { ...axe, Coins: 5, Logs: 3 } }]],
+      ['sell 20 oak logs', 'unverified', [], [start, { bag: { ...axe, Coins: 5, Logs: 3 }, bank: { 'Oak logs': 20 } }]],
+      ['drop the bronze axe', 'unverified', [], [{ bag: axe }, { bag: {}, worn: axe }]],
+      ['sell 20 oak logs for 100 gp', 'unverified', [], [start, sold]],
+      ['sell everything', 'unverified', [], [start, sold]],
+      ['drop everything except the axe', 'unverified', [], [start, { bag: axe }]],
+    ]);
+  });
+
+  test('a request without a verb asks to get it', () => {
+    const cut = { bag: { ...axe, 'Oak logs': 10 }, xp: { Woodcutting: 375 } };
+    check([
+      ['10 oak logs pls', 'done', ['+ Oak logs +10'], [{ bag: axe }, cut]],
+      ['some oak logs', 'done', ['+ Oak logs +10'], [{ bag: axe }, cut]],
+      ['20 oak logs', 'unverified', ['? I saw 10 of 20 new oak logs.'], [{ bag: axe }, cut]],
+      ['40 woodcutting', 'unsuccessful', ['x Woodcutting is level 1. You asked for level 40.'], [{ bag: axe }, cut]],
+      ['5 minutes of fishing', 'unverified', [], [{}, { xp: { Fishing: 40 } }]],
     ]);
   });
 
@@ -447,8 +480,8 @@ describe('a request as players type it, and what the bot saw', () => {
       ['grab some lobsters from the varrock west bank', 'done', ['+ Bank: lobsters \u221210'], [stock, got]],
       ['withdraw some food', 'unverified', [], [stock, got]],
       // The lobsters lay on a table. The bank still has all of its own.
-      ['get 10 lobsters out of the bank', 'unsuccessful', ['x The observed bank decrease was 0 of 10 requested.'], [stock, { ...stock, at: V }, { bag: { Lobster: 10 } }]],
-      ['take 10 lobsters from the bank', 'unverified', ['? I need bank counts from before and after the transfer.'], [{}, { bag: { Lobster: 10 } }]],
+      ['get 10 lobsters out of the bank', 'unsuccessful', ['x I saw 0 of 10 lobsters leave the bank.'], [stock, { ...stock, at: V }, { bag: { Lobster: 10 } }]],
+      ['take 10 lobsters from the bank', 'unverified', ['? I did not see what the bank held before and after.'], [{}, { bag: { Lobster: 10 } }]],
       ['withdraw all my coins', 'unverified', [], [stock, { bag: { Coins: 100 }, bank: { Lobster: 50, Coins: 800 } }]],
       ['put my logs in the bank', 'done', ['+ Bank: logs +3'], [{ bag: { ...axe, Logs: 3 } }, { bag: axe, bank: { Logs: 3 } }]],
       ['put my logs in the bank', 'unverified', ['? The bank holds more now, but the backpack still holds 1 of them.'], [{ bag: { ...axe, Logs: 3 } }, { bag: { ...axe, Logs: 1 }, bank: { Logs: 2 } }]],
@@ -504,7 +537,7 @@ describe('a request as players type it, and what the bot saw', () => {
       ['buy 5 pots', 'done', ['+ Pots +5'], [rich, { bag: { Coins: 95, Pot: 5 } }]],
       ['buy 5 pots', 'unverified', ['? I saw no payment for it.'], [rich, { ...rich, bag: { Coins: 100, Pot: 5 } }]],
       ['buy a bronze axe for 20 gp', 'done', ['+ Bought: bronze axe for 16 gp'], [rich, bought]],
-      ['buy a bronze axe for 20 gp', 'unsuccessful', ['x The coin balance fell by 30, above the requested limit.'], [rich, { bag: { Coins: 70, 'Bronze axe': 1 } }]],
+      ['buy a bronze axe for 20 gp', 'unsuccessful', ['x It cost 30 gp. The limit was 20 gp.'], [rich, { bag: { Coins: 70, 'Bronze axe': 1 } }]],
       // The other coins went into the bank.
       ['buy a bronze axe for 20 gp, then bank everything', 'done', ['+ Bought: bronze axe for at most 16 gp', '+ Bank: 2 kinds of items added'], [rich, bought, { bag: {}, bank: bought.bag, at: V }]],
       // The bot knows what both cost, and not what each cost.
@@ -512,7 +545,7 @@ describe('a request as players type it, and what the bot saw', () => {
       ['buy a bronze axe for 16 gp and a tinderbox for 1 gp', 'unverified', ['? The request cost 17 gp in all, so I could not check the price of the bronze axe.', '? The request cost 17 gp in all, so I could not check the price of the tinderbox.'], [rich, bought, { bag: { ...bought.bag, Coins: 83, Tinderbox: 1 } }]],
       ['buy 2 bronze axes for 40 gp', 'done', ['+ Bought: 2 bronze axes for 32 gp'], [rich, { bag: { Coins: 68, 'Bronze axe': 2 } }]],
       ['buy 2 bronze axes for 20 gp', 'unverified', ['? The request cost 32 gp in all, so I could not check the price of the bronze axes.'], [rich, { bag: { Coins: 68, 'Bronze axe': 2 } }]],
-      ['buy a bronze axe for 40 gp, then buy another bronze axe for 40 gp', 'unverified', ['+ Bought: bronze axe for at most 16 gp', '? I could not verify the purchase and price.'], [rich, bought]],
+      ['buy a bronze axe for 40 gp, then buy another bronze axe for 40 gp', 'unverified', ['+ Bought: bronze axe for at most 16 gp', '? I could not check the purchase and its price.'], [rich, bought]],
     ]);
   });
 
@@ -521,9 +554,9 @@ describe('a request as players type it, and what the bot saw', () => {
     const mined = (copper: number, tin: number): Look[] => [{ bag: pick }, { bag: { ...pick, 'Copper ore': copper, 'Tin ore': tin }, xp: { Mining: 170 } }];
     check([
       ['can u chop twenty oak logs for me pls', 'done', ['+ Oak logs +20'], oak(20)],
-      ['chop twenty oak logs', 'unverified', ['? I only observed 19 of the requested 20 items gained.'], oak(19)],
+      ['chop twenty oak logs', 'unverified', ['? I saw 19 of 20 new oak logs.'], oak(19)],
       ['chop at least 10 oak logs', 'done', ['+ Oak logs +12'], oak(12)],
-      ['chop at least 10 oak logs', 'unverified', ['? I only observed 9 of the requested 10 items gained.'], oak(9)],
+      ['chop at least 10 oak logs', 'unverified', ['? I saw 9 of 10 new oak logs.'], oak(9)],
       // The bot names what did not come, but only when it knows the words: the logs of the third request came.
       ['chop 10 oak logs', 'unverified', ['? I saw no new oak logs.'], [{ bag: axe }]],
       ['chop 10 oak logs', 'unverified', ['? I saw no new oak logs.'], [{ bag: axe }, { bag: { ...axe, Logs: 10 }, xp: { Woodcutting: 250 } }]],
@@ -533,7 +566,7 @@ describe('a request as players type it, and what the bot saw', () => {
       ['chop 10 trees', 'done', ['+ Oak logs +10', '? I did not check "10 trees".'], oak(10)],
       ['cut down 10 oak trees', 'done', ['+ Oak +10', '? I did not check "10 oak trees".'], oak(10)],
       ['chop an oak tree', 'done', ['+ Oak +3'], oak(3)],
-      ['chop 2 bags of oak logs', 'unverified', ['? I only observed 27 of the requested 40 items gained.'], oak(27)],
+      ['chop 2 bags of oak logs', 'unverified', ['? I saw 27 of 40 new oak logs.'], oak(27)],
       ['chop oak logs until the bag is full', 'done', ['+ Oak logs +27', '+ The backpack is full'], oak(27)],
       ['chop oak logs until the bag is full', 'unverified', ['+ Oak logs +25', '? The backpack still has 2 free slots.'], oak(25)],
       ['go kill a couple of goblins', 'done', ['+ 2 goblins fell'], [{}], { felled: { Goblin: 2 } }],
@@ -541,7 +574,7 @@ describe('a request as players type it, and what the bot saw', () => {
       ['make 10k', 'done', ['+ Coins +10,400'], [{ bag: { Coins: 5 } }, { bag: { Coins: 10_405 } }]],
       ['make 10k', 'unverified', ['? I saw 400 of 10,000 new coins.'], [{ bag: { Coins: 5 } }, { bag: { Coins: 405 } }]],
       ['mine 5 copper and 5 tin', 'done', ['+ Copper +5', '+ Tin +5'], mined(5, 5)],
-      ['mine 5 copper and 5 tin', 'unverified', ['+ Copper +5', '? I only observed 4 of the requested 5 items gained.'], mined(5, 4)],
+      ['mine 5 copper and 5 tin', 'unverified', ['+ Copper +5', '? I saw 4 of 5 new tin.'], mined(5, 4)],
       // "Them" is the copper too.
       ['mine 5 copper and 5 tin, then bank them', 'done', ['+ Copper +5', '+ Tin +5', '+ Bank: 2 kinds of items added'], [...mined(5, 5), { bag: pick, bank: { 'Copper ore': 5, 'Tin ore': 5 } }]],
       ['mine 5 copper and 5 tin, then bank them', 'unverified', ['+ Copper +5', '+ Tin +5', '? I did not see the copper ore go into the bank.'], [...mined(5, 5), { bag: { ...pick, 'Copper ore': 5 }, bank: { 'Tin ore': 5 } }]],
@@ -584,10 +617,10 @@ describe('a request as players type it, and what the bot saw', () => {
       ['mine near (3285, 3365)', 'unverified', ['+ Mining +40 xp', '? I did not see the account near (3285, 3365).'], [{}, { xp }]],
       ['chop 5 logs near (3230, 3240)', 'done', ['+ Logs +5'], [{ bag: axe }, { bag: { ...axe, Logs: 5 }, xp: { Woodcutting: 125 } }]],
       ['fish until lvl 40', 'done', ['+ Fishing is level 40'], [{}, { xp, level: { Fishing: 40 } }]],
-      ['fish until lvl 40', 'unsuccessful', ['x Fishing is level 39. The requested level was 40.'], [{}, { xp, level: { Fishing: 39 } }]],
-      ['go fishing until level 40', 'unsuccessful', ['x Fishing is level 39. The requested level was 40.'], [{}, { xp, level: { Fishing: 39 } }]],
+      ['fish until lvl 40', 'unsuccessful', ['x Fishing is level 39. You asked for level 40.'], [{}, { xp, level: { Fishing: 39 } }]],
+      ['go fishing until level 40', 'unsuccessful', ['x Fishing is level 39. You asked for level 40.'], [{}, { xp, level: { Fishing: 39 } }]],
       ['get our mining level to 20', 'done', ['+ Mining is level 20'], [{}, { xp, level: { Mining: 20 } }]],
-      ['get level 20 in mining', 'unsuccessful', ['x Mining is level 19. The requested level was 20.'], [{}, { xp, level: { Mining: 19 } }]],
+      ['get level 20 in mining', 'unsuccessful', ['x Mining is level 19. You asked for level 20.'], [{}, { xp, level: { Mining: 19 } }]],
       // Two hours are enough for this one.
       ['fish for 2 hours or until level 40', 'unverified', ['+ Fishing +40 xp', '? I could not check "for 2 hours or until level 40".'], [{}, { xp, level: { Fishing: 39 } }]],
       ['light a fire', 'done', ['+ Firemaking +40 xp'], [{ bag: { Logs: 2 } }, { bag: { Logs: 1 }, xp }]],
@@ -609,7 +642,7 @@ describe('a request as players type it, and what the bot saw', () => {
       ['chop 5 logs in varrock', 'unverified', ['+ Logs +5', '? I did not see the account near Varrock.'], [{ bag: axe }, cut]],
       ['kill 5 goblins near lumbridge', 'unverified', ['+ 5 goblins fell', '? I did not see the account near Lumbridge.'], [{ at: F }], { felled: { Goblin: 5 } }],
       ['visit falador', 'done', ['+ At Falador'], [{}, { at: F }]],
-      ['visit falador', 'unverified', ['? The account ended at Lumbridge (3222, 3218). That is not the requested place.'], [{ at: F }, { at: L }]],
+      ['visit falador', 'unverified', ['? The account ended at Lumbridge (3222, 3218), not at the place you asked for.'], [{ at: F }, { at: L }]],
       // The map has more than one place with this word in its name, and the account was at none of them.
       ['chop 5 logs near ardougne', 'unverified', ['+ Logs +5', '? I did not see the account near Ardougne.'], [{ bag: axe }, cut]],
       ['chop 5 logs near ardougne', 'done', ['+ Logs +5'], [{ bag: axe, at: [2620, 3300] }, cut]],

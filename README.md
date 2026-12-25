@@ -41,7 +41,7 @@ The [demo](scripts/demo.ts) sends invented requests through the [check](src/bot/
 ```text
 Player  Chop 20 oak logs near Draynor, then stop.
 AI      Done. I chopped 20 oak logs.
-Game    – I only observed 12 of the requested 20 items gained.
+Game    – I saw 12 of 20 new oak logs.
 Result  Unverified
 
 Player  Finish the Demon Slayer quest.

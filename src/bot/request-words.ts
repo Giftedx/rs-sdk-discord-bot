@@ -132,8 +132,9 @@ export function requestSteps(text: string): string[] {
   const steps: string[] = [];
   for (const part of requestParts(text)) {
     const before = steps.at(-1) ?? '';
-    const verb = /^(?:\d|(?:some|another)\b)/.test(part) && LISTED.exec(before)?.[1];
-    // "Open it" after a walk to the bank means the bank, and "then 5 goblins" after "kill 5 cows" has the same verb.
+    // "Then 5 goblins" after "kill 5 cows" has the same verb. "10 oak logs pls" has none and means "get".
+    const verb = /^(?:\d|(?:some|another)\b)/.test(part) && (before ? LISTED.exec(before)?.[1] : 'get');
+    // "Open it" after a walk to the bank means the bank.
     const whole = verb ? verb + ' ' + part : part === 'open it' && /\bbank$/.test(before) ? 'open the bank' : part;
     for (const step of listed(SAME_STEP.reduce((s, [words, known]) => s.replace(words, known), whole))) steps.push(levelGoal(moreOfThat(step, steps)));
   }
