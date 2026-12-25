@@ -1745,6 +1745,81 @@ describe('continue mode', () => {
     }
   });
 
+  /** Gives the bot a channel that keeps the present text and button labels of each message, and every change. */
+  function liveChannel(ctx: GuildContext) {
+    const shown = new Map<string, { text: string; buttons: string[] }>();
+    const history: string[] = [];
+    type Payload = { content?: string; components?: { components: { toJSON(): { label?: string } }[] }[] };
+    const note = (id: string, p: Payload) => {
+      const before = shown.get(id);
+      shown.set(id, { text: p.content ?? before!.text, buttons: p.components ? p.components.flatMap(r => r.components.map(b => b.toJSON().label ?? '')) : before!.buttons });
+      history.push(`${id} ${shown.get(id)!.buttons.join()}`);
+    };
+    ctx.channel = {
+      send: async (p: Payload) => { const id = `m${shown.size + 1}`; note(id, p); return { id, edit: async (e: Payload) => note(id, e) }; },
+      messages: {
+        edit: async (id: string, p: Payload) => note(id, p),
+        fetch: async ({ message }: { message: string }) => ({ content: shown.get(message)!.text, edit: async (p: Payload) => note(message, p) }),
+      },
+    } as unknown as TextChannel;
+    return { shown, history };
+  }
+
+  test('the buttons under the results follow the queue: Stop while the next step waits, nothing once it runs', async () => {
+    const status = ['more', 'unverified', 'unsuccessful'];
+    const { ctx, db } = stepContext(async () => {
+      if (shown.size === 1) db.enqueueInstruction(ctx.guildCfg.name, 'bob', 'open the gate', 'instruction', { userId: 'u-bob' });
+      return finishReply({ summary: 'Some of it.', status: status.shift()! });
+    });
+    const { shown, history } = liveChannel(ctx);
+    const executor = createGuildExecutor(ctx);
+    db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'do 9 quests', 'instruction', { userId: 'u-alice' });
+    try {
+      executor.runNext();
+      await settle(db, ctx);
+      await Bun.sleep(5);
+      const [alice, bob, step] = [...shown.values()];
+      // Bob's request ran before the next step, so his result came while that step still waited.
+      expect(history.filter(h => h.startsWith('m1 '))).toEqual(['m1 Stop', 'm1 Stop', 'm1 Stop', 'm1 ']);
+      expect(alice!.text).toStartWith('**Continuing** (from alice): do 9 quests\n');
+      expect(alice!.text).toEndWith('\n-# More to do: this request goes on below.');
+      expect(alice!.buttons).toEqual([]);
+      expect(bob).toMatchObject({ text: expect.stringContaining('**Unverified** (from bob): open the gate'), buttons: ['Do it again'] });
+      expect(step!.text).toStartWith('**Unsuccessful** (continuing for alice): do 9 quests (step 1 of 6)');
+      // Only the newest result offers ideas.
+      expect(step!.buttons).toEqual(['Try again', expect.any(String), expect.any(String), 'What next?']);
+    } finally {
+      await executor.stopRunning();
+      db.close();
+    }
+  });
+
+  test('a result that a player takes further loses its button when the new request starts, also under a newer result', async () => {
+    const { ctx, db } = stepContext(async () => finishReply({ summary: 'It is locked.', status: 'unsuccessful' }));
+    const { shown } = liveChannel(ctx);
+    const executor = createGuildExecutor(ctx);
+    const run = async (user: string, text: string, resumes?: number) => {
+      const id = db.enqueueInstruction(ctx.guildCfg.name, user, text, 'instruction', { userId: `u-${user}` });
+      if (resumes) db.markResumed(resumes, id);
+      executor.runNext();
+      await settle(db, ctx);
+      await Bun.sleep(5);
+      return id;
+    };
+    const buttons = () => [...shown.values()].map(m => m.buttons[0] ?? '');
+    try {
+      const gate = await run('alice', 'open the gate');
+      await run('bob', 'open the door');
+      expect(buttons()).toEqual(['Try again', 'Try again']);
+      // A typed "continue" presses no button.
+      await run('alice', 'open the gate', gate);
+      expect(buttons()).toEqual(['', 'Try again', 'Try again']);
+    } finally {
+      await executor.stopRunning();
+      db.close();
+    }
+  });
+
   test('the step limit ends the chain and says so in the last receipt', async () => {
     let calls = 0;
     const { ctx, db, channelMessages } = stepContext(async () => { calls++; return finishReply({ summary: `Step ${calls}.`, status: 'more' }); });

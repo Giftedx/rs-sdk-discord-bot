@@ -127,15 +127,16 @@ const row = (buttons: ButtonBuilder[]): Row[] => (buttons.length ? [new ActionRo
 export const ideaRow = (ideas: readonly Idea[], numbered = false): Row[] =>
   row(ideas.map((i, n) => button(IDEA_BTN_PREFIX + i.key, numbered ? `${n + 1}. ${i.text}` : i.text)));
 
-/** The results that a press can take further. */
+/** The results that a press can take further. An unverified result can be finished work, so its button says what it does. */
 const FURTHER: Partial<Record<Ended, string>> = {
-  incomplete: 'Continue', unverified: 'Continue', stopped: 'Continue', unsuccessful: 'Try again', failed: 'Try again',
+  incomplete: 'Continue', stopped: 'Continue', unverified: 'Do it again', unsuccessful: 'Try again', failed: 'Try again',
 };
 export const RESUMABLE: readonly Ended[] = ['blocked', ...Object.keys(FURTHER) as Ended[]];
 
 /** The buttons under a result. `ideas` false gives only the button for this request. */
 export function resultRow(id: number, ended: Ended, ideas: readonly Idea[] | false): Row[] {
-  if (ended === 'continuing' || ended === 'reply') return [];
+  if (ended === 'reply') return [];
+  if (ended === 'continuing') return row([button(STOP_BTN_PREFIX + id, 'Stop', ButtonStyle.Danger)]);
   const label = FURTHER[ended];
   return row([
     ...(ended === 'blocked' ? [button(ANSWER_BTN_PREFIX + id, 'Answer', ButtonStyle.Primary)] : []),

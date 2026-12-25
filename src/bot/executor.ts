@@ -35,7 +35,7 @@ import { drawInspection, equippedHead, inspectionFilename } from './inspection-a
 import { progressText } from './progress-text';
 import { playerOf } from './story';
 import { nextIdeas, resultRow, STOP_BTN_PREFIX } from './next-moves';
-import { endNextSteps, promiseLine, requestOf } from './next-steps';
+import { endNextSteps, linkResult, promiseLine, refreshResult, requestOf } from './next-steps';
 import { addStepProgress, judgeRequest, xpBetween, type Finding, type StepProgress } from './request-outcome';
 import {
   buildReceipt, endedOf, observeBank, receiptChanges, receiptEvent, RECEIPT_LABELS, RECEIPT_LINES_MAX, RECEIPT_SUMMARY_MAX, receiptLines, tabLine, WAKE_LABELS, wakeLabel, type Ended,
@@ -599,7 +599,6 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
   // Items gained and banked in the earlier steps of a request, by root ID. A restart clears it. The
   // count is then marked as partial, and a low count gives an unverified result.
   const chainProgress = new Map<number, StepProgress>();
-  let lastResult: { row: number; message: string; own: ReturnType<typeof resultRow> } | null = null;
 
   // One message carries a chain of autopilot runs: each run edits it, so the channel gets one
   // message per chain and not one per run. Any other wake starts a new chain message.
@@ -932,6 +931,8 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         : await ch.send({ content: body(), components: stopComponents, allowedMentions: { parse: [], repliedUser: false }, ...replyTo })
             .catch(err => { log(`send failed: ${errText(err)}`); return null; });
       keepWorkMessage(ctx, row.id, msg?.id);
+      // The result that this row goes on with has a button that no longer fits: Stop is under this message now.
+      if (msg) void refreshResult(ctx, chainIn && validRoot ? db.lastResultOf(chainIn.rootId)?.id : db.resumedFrom(row.id)?.id);
       if (ctx.stopping || abort.signal.aborted) {
         if (settledByShutdown.has(cur)) return;
         if (interruptedOnlyByShutdown(cur)) {
@@ -1204,30 +1205,20 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       const content = cleanUntrusted(text + factLine);
       const extra = highlights ? cleanUntrusted(highlights) : '';
       const played = wake === 'instruction' || validRoot;
-      const canGoOn = result.stopReason !== 'refusal';
-      // An idea must never cost the player the result.
-      const buttons = (ideas: boolean): ReturnType<typeof resultRow> => {
-        if (!played) return [];
-        try {
-          return resultRow(row.id, canGoOn ? ended : 'reply', ideas && nextIdeas(ctx.ideaFacts(), 2, chainIn?.request ?? row.text));
-        } catch (err) {
-          log(`no next moves for #${row.id}: ${errText(err)}`);
-          return [];
-        }
-      };
+      // A refused request has no button, and an idea must never cost the player the result.
+      let components: ReturnType<typeof resultRow> = [];
+      try {
+        if (played) components = resultRow(row.id, result.stopReason === 'refusal' ? 'reply' : ended, nextIdeas(ctx.ideaFacts(), 2, chainIn?.request ?? row.text));
+      } catch (err) {
+        log(`no next moves for #${row.id}: ${errText(err)}`);
+      }
       const done = {
         content: extra && content.length + extra.length < DISCORD_MAX ? content + '\n' + extra : content,
-        components: buttons(true), files, allowedMentions: { parse: [] as [] },
+        components, files, allowedMentions: { parse: [] as [] },
       };
       await untilStop(Promise.allSettled([pendingEdit, pendingMap]));
       const receiptId = await deliverResult(msg, ch, done, log);
       if (receiptId) resultShown(ctx, row.id, receiptId);
-      if (receiptId && played) {
-        // Only the newest result offers ideas. An older one keeps the button for its own request.
-        const older = lastResult;
-        lastResult = done.components.length ? { row: row.id, message: receiptId, own: buttons(false) } : null;
-        if (older) void ch.messages?.edit(older.message, { components: db.resumeTarget(guildCfg.name, older.row) ? older.own : [] }).catch(() => {});
-      }
       ctx.emit(receiptEvent(rowDisplayText(row), `${outcome}: ${result.summary}`, clean), true, wake === 'instruction' || wake === 'continue' ? row.user : undefined);
       const endGoal = ctx.goalProgress();
       if (
@@ -1269,7 +1260,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     const work = keptWorkMessage(ctx);
     for (const row of db.givenUp(guildCfg.name)) {
       const receipt = await deliverResult(null, ch, savedResult(ctx, row), log);
-      if (receipt) db.linkReceipt(row.id, receipt);
+      if (receipt) linkResult(ctx, row.id, receipt);
       else log(`the end of instruction ${row.id} was not posted`);
     }
     await settle(work);

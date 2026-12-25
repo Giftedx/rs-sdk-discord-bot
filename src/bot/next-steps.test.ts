@@ -3,26 +3,30 @@ import type { ButtonBuilder } from 'discord.js';
 import { openDb } from '../orchestrator/db';
 import { continuationText } from '../shared/continuation';
 import type { GuildContext } from './guild-context';
-import { CONTINUE_BTN_PREFIX } from './next-moves';
-import { endNextSteps, requestOf } from './next-steps';
+import { REFUSED_SUMMARY } from '../agent/loop';
+import { CONTINUE_BTN_PREFIX, STOP_BTN_PREFIX } from './next-moves';
+import { endNextSteps, linkResult, refreshResult, requestOf } from './next-steps';
 
 function fixture() {
   const db = openDb(':memory:');
   const shown = new Map<string, { content: string; components: string[] }>();
+  type Edit = { content?: string; components: { components: ButtonBuilder[] }[] };
+  const edit = async (id: string, e: Edit) => {
+    const m = shown.get(id);
+    if (!m) throw new Error('Unknown Message');
+    shown.set(id, { content: e.content ?? m.content, components: e.components.flatMap(r => r.components.map(b => (b.toJSON() as { custom_id: string }).custom_id)) });
+  };
   const ctx = {
     db, guildCfg: { name: 'g1' }, log: () => {}, cleanUntrusted: (s: string) => s,
     channel: {
       messages: {
-        fetch: async (id: string) => {
-          const m = shown.get(id);
+        // Without force, discord.js can give the text from before the last edit.
+        fetch: async ({ message, force }: { message: string; force?: boolean }) => {
+          const m = shown.get(message);
           if (!m) throw new Error('Unknown Message');
-          return {
-            content: m.content,
-            edit: async (e: { content: string; components: { components: ButtonBuilder[] }[] }) => {
-              shown.set(id, { content: e.content, components: e.components.flatMap(r => r.components.map(b => (b.toJSON() as { custom_id: string }).custom_id)) });
-            },
-          };
+          return { content: force ? m.content : '**Working on** (from Alice): fish 100 trout', edit: (e: Edit) => edit(message, e) };
         },
+        edit,
       },
     },
   } as unknown as GuildContext;
@@ -33,7 +37,7 @@ function fixture() {
     db.finishInstruction(id, 'done', 'Half done.', 0);
     db.saveRequestOutcome(id, id, 'continuing');
     db.linkReceipt(id, `msg-${id}`);
-    shown.set(`msg-${id}`, { content: `**Continuing** (from ${user}): ${text}\n-# More to do: I go on with step 1 of 6. Say stop to end it.\n🏆 +3 levels`, components: [] });
+    shown.set(`msg-${id}`, { content: `**Continuing** (from ${user}): ${text}\n-# More to do: I go on with step 1 of 6 next. Press **Stop** to end this request.\n🏆 +3 levels`, components: [] });
     db.enqueueInstruction('g1', user, continuationText({ rootId: id, step: 1, maxSteps: 6, request: text, lastSummary: 'Half done.' }), 'continue', { userId: `u-${user}` });
     return id;
   };
@@ -69,5 +73,92 @@ describe('endNextSteps', () => {
     expect(f.waiting()).toEqual([]);
     expect(f.shown.get(`msg-${train}`)!.content).toContain('An operator paused the bot.');
     expect(endNextSteps(f.ctx, { summary: 'x', why: 'x' })).toEqual([]);
+  });
+});
+
+describe('refreshResult', () => {
+  const buttons = (f: ReturnType<typeof fixture>, id: number) => f.shown.get(`msg-${id}`)!.components;
+
+  test('a result that promised a step has Stop while the step waits, and says when the step runs', async () => {
+    const f = fixture();
+    const fish = f.promise('Alice', 'fish 100 trout');
+    await refreshResult(f.ctx, fish);
+    expect(f.shown.get(`msg-${fish}`)).toEqual({
+      content: '**Continuing** (from Alice): fish 100 trout\n-# More to do: I go on with step 1 of 6 next. Press **Stop** to end this request.\n🏆 +3 levels',
+      components: [`${STOP_BTN_PREFIX}${fish}`],
+    });
+
+    const step = f.db.nextWaiting('g1')!;
+    f.db.startInstruction(step.id);
+    await refreshResult(f.ctx, fish);
+    const goesOn = { content: '**Continuing** (from Alice): fish 100 trout\n-# More to do: this request goes on below.\n🏆 +3 levels', components: [] };
+    expect(f.shown.get(`msg-${fish}`)).toEqual(goesOn);
+
+    // The step promised another one. Only the result of that step has the button.
+    f.db.finishInstruction(step.id, 'done', 'More done.', 0);
+    f.db.saveRequestOutcome(step.id, fish, 'continuing');
+    f.db.linkReceipt(step.id, 'msg-step');
+    f.shown.set('msg-step', { content: '**Continuing** (continuing for Alice): fish 100 trout (step 1 of 6)', components: [] });
+    f.db.enqueueInstruction('g1', 'Alice', continuationText({ rootId: fish, step: 2, maxSteps: 6, request: 'fish 100 trout', lastSummary: 'More done.' }), 'continue', { userId: 'u-Alice' });
+    await refreshResult(f.ctx, fish);
+    await refreshResult(f.ctx, step.id);
+    expect(f.shown.get(`msg-${fish}`)).toEqual(goesOn);
+    expect(f.shown.get('msg-step')!.components).toEqual([`${STOP_BTN_PREFIX}${step.id}`]);
+  });
+
+  test('a result whose step was cancelled has Continue, until a player takes it further', async () => {
+    const f = fixture();
+    const fish = f.promise('Alice', 'fish 100 trout');
+    endNextSteps(f.ctx, { summary: 'Stopped by a user.', why: 'Sam stopped this request.' });
+    await Bun.sleep(0);
+    f.shown.get(`msg-${fish}`)!.components = [];
+    await refreshResult(f.ctx, fish);
+    expect(f.shown.get(`msg-${fish}`)).toEqual({ content: '**Stopped** (from Alice): fish 100 trout\n-# Sam stopped this request.\n🏆 +3 levels', components: [`${CONTINUE_BTN_PREFIX}${fish}`] });
+    f.db.markResumed(fish, f.db.enqueueInstruction('g1', 'Alice', 'fish 100 trout'));
+    await refreshResult(f.ctx, fish);
+    expect(buttons(f, fish)).toEqual([]);
+  });
+
+  /** A request that ended, with its result in the channel. */
+  const ended = (f: ReturnType<typeof fixture>, outcome: string, summary = 'Ended.') => {
+    const id = f.db.enqueueInstruction('g1', 'Alice', 'open the gate', 'instruction', { userId: 'u-Alice' });
+    f.db.startInstruction(id);
+    f.db.finishInstruction(id, 'done', summary, 0);
+    f.db.saveRequestOutcome(id, id, outcome);
+    f.shown.set(`msg-${id}`, { content: 'the result', components: ['idea:bank', 'board'] });
+    return id;
+  };
+
+  test('a finished or refused request has no button, and a failed one keeps it', async () => {
+    const f = fixture();
+    const kept = async (outcome: string, summary?: string) => {
+      const id = ended(f, outcome, summary);
+      f.db.linkReceipt(id, `msg-${id}`);
+      await refreshResult(f.ctx, id);
+      return buttons(f, id).map(b => b.split(':')[0]);
+    };
+    expect(await kept('done')).toEqual([]);
+    expect(await kept('failed')).toEqual(['next']);
+    expect(await kept('blocked')).toEqual(['answer']);
+    expect(await kept('failed', REFUSED_SUMMARY)).toEqual([]);
+    expect([...f.shown.values()].every(m => m.content === 'the result')).toBe(true);
+  });
+
+  test('a new result takes the ideas from the one before it, and the end of a timer takes nothing', async () => {
+    const f = fixture();
+    const first = ended(f, 'incomplete');
+    linkResult(f.ctx, first, `msg-${first}`);
+    const timer = f.db.enqueueInstruction('g1', 'timer', 'look at the furnace', 'timer');
+    f.db.startInstruction(timer);
+    f.db.finishInstruction(timer, 'done', 'It is cold.', 0);
+    linkResult(f.ctx, timer, 'msg-timer');
+    await Bun.sleep(0);
+    expect(buttons(f, first)).toEqual(['idea:bank', 'board']);
+
+    const second = ended(f, 'done');
+    linkResult(f.ctx, second, `msg-${second}`);
+    await Bun.sleep(0);
+    expect(buttons(f, first)).toEqual([`${CONTINUE_BTN_PREFIX}${first}`]);
+    expect(buttons(f, second)).toEqual(['idea:bank', 'board']);
   });
 });

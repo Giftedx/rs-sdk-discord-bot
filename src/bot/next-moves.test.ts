@@ -79,14 +79,23 @@ describe('nextIdeas', () => {
 describe('resultRow', () => {
   const ids = (ended: Parameters<typeof resultRow>[1], ideas: Parameters<typeof resultRow>[2] = []) =>
     resultRow(7, ended, ideas).flatMap(r => r.toJSON().components.map(c => ('custom_id' in c ? c.custom_id : '')));
+  const label = (ended: Parameters<typeof resultRow>[1]) => (resultRow(7, ended, false)[0]!.toJSON().components[0] as { label: string }).label;
   test('each result has the button that takes it further', () => {
     expect(ids('done')).toEqual(['board']);
     expect(ids('blocked')).toEqual(['answer:7', 'board']);
     for (const e of ['incomplete', 'unverified', 'stopped', 'unsuccessful', 'failed'] as const) expect(ids(e)).toEqual(['next:7', 'board']);
-    expect(ids('continuing')).toEqual([]);
+    // The next step waits in the queue, so the only move is to stop it.
+    expect(ids('continuing')).toEqual(['stop_current:7']);
     expect(ids('reply')).toEqual([]);
     expect(ids('done', false)).toEqual([]);
     expect(ids('unverified', false)).toEqual(['next:7']);
+  });
+  test('the label says what the press does', () => {
+    expect(label('continuing')).toBe('Stop');
+    for (const e of ['incomplete', 'stopped'] as const) expect(label(e)).toBe('Continue');
+    for (const e of ['unsuccessful', 'failed'] as const) expect(label(e)).toBe('Try again');
+    // An unverified result is often finished work. "Continue" would promise only the rest of it.
+    expect(label('unverified')).toBe('Do it again');
   });
   test('Discord takes the row: five buttons, short labels and IDs', () => {
     const row = resultRow(7, 'failed', Array.from({ length: 6 }, (_, i) => ({ key: 'quest:' + 'x'.repeat(60) + i, text: 'y'.repeat(200), why: '' })))[0]!.toJSON();

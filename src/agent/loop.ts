@@ -25,6 +25,9 @@ import type {
 
 export type { AgentDeps, AgentJobResult, AgentTimerInfo, InstructionResult, RunOptions, WakeKind };
 
+/** The summary of a request that the model refused. A new try gets the same answer. */
+export const REFUSED_SUMMARY = 'I cannot carry out this request as asked.';
+
 function budgetWarningText(
   deps: Pick<AgentDeps, 'maxTurns' | 'maxInstructionUsd'>,
   turns: number,
@@ -244,7 +247,7 @@ export async function runInstruction(
       return done('I ran into trouble saving my cost notes and had to stop.', 'error');
     }
 
-    if (response.stop_reason === 'refusal') return done('I cannot carry out this request as asked.', 'refusal');
+    if (response.stop_reason === 'refusal') return done(REFUSED_SUMMARY, 'refusal');
     if (response.stop_reason === 'model_context_window_exceeded') {
       if (!order && !contextCompactedOnce && compactMessagesForOverflow(messages)) {
         contextCompactedOnce = true;

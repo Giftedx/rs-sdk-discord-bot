@@ -10,7 +10,7 @@ import { errText } from '../shared/runtime';
 import { capCodePoints } from '../shared/sanitize';
 import type { GuildContext } from './guild-context';
 import type { resultRow } from './next-moves';
-import { buttonNow, promiseLine, waitingStep } from './next-steps';
+import { buttonNow, linkResult, promiseNow } from './next-steps';
 import { RECEIPT_LABELS, wakeLabel, type Ended } from './receipt';
 
 type Ctx = Pick<GuildContext, 'db' | 'budget' | 'guildCfg' | 'channel' | 'stopping' | 'log' | 'clean' | 'cleanUntrusted'>;
@@ -85,22 +85,19 @@ export function keepWorkMessage(ctx: Pick<Ctx, 'db' | 'guildCfg' | 'log'>, row: 
 }
 
 /** The channel shows how this row ended, in the message `shown`. */
-export function resultShown(ctx: Pick<Ctx, 'db' | 'guildCfg' | 'log'>, row: number, shown: string): void {
-  const { db, guildCfg } = ctx;
-  db.raw.transaction(() => {
-    db.linkReceipt(row, shown);
-    if (keptWorkMessage(ctx)?.row === row) db.setSeen(guildCfg.name, KEY, null);
-  })();
+export function resultShown(ctx: Ctx, row: number, shown: string): void {
+  linkResult(ctx, row, shown);
+  if (keptWorkMessage(ctx)?.row === row) ctx.db.setSeen(ctx.guildCfg.name, KEY, null);
 }
 
 /** The result of an ended row as plain text, from what the database keeps. */
 export function savedResult(ctx: Ctx, row: InstructionRow): ResultMessage {
   // Only player requests keep their outcome.
   const ended = (ctx.db.requestOutcome(row.id) ?? (row.status === 'stopped' ? 'stopped' : 'unverified')) as Ended;
-  const step = ended === 'continuing' ? waitingStep(ctx, row) : null;
+  const promise = ended === 'continuing' && promiseNow(ctx, row);
   return {
-    content: ctx.cleanUntrusted([requestHead(ctx, RECEIPT_LABELS[ended], row), row.summary, step && promiseLine(step)].filter(Boolean).join('\n')),
-    components: buttonNow(ctx, row.id),
+    content: ctx.cleanUntrusted([requestHead(ctx, RECEIPT_LABELS[ended], row), row.summary, promise].filter(Boolean).join('\n')),
+    components: buttonNow(ctx, row),
     files: [],
     allowedMentions: { parse: [] },
   };
@@ -135,7 +132,7 @@ export async function settleWorkMessage(ctx: Ctx, work: WorkMessage): Promise<vo
       if (!receipt) {
         const shown = await deliverResult(message, ch, done, ctx.log);
         if (!shown) return;
-        db.linkReceipt(row.id, shown);
+        linkResult(ctx, row.id, shown);
       } else if (receipt !== work.message) {
         // Another message shows this result and has the button.
         await say(done.content);

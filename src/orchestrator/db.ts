@@ -607,6 +607,13 @@ export function openDb(path: string, now: () => number = Date.now) {
       return !!db.query(`SELECT 1 FROM request_results r JOIN instructions i ON i.id = r.instruction_id
         WHERE r.receipt_id = ? AND i.guild = ?`).get(messageId, guild);
     },
+    /** The newest result in the channel from before the result of this row, or null. */
+    resultBefore(guild: string, id: number): number | null {
+      const r = db.query(`SELECT i.id FROM request_results r JOIN instructions i ON i.id = r.instruction_id
+        WHERE i.guild = ? AND i.wake IN ('instruction', 'continue') AND i.status IN ('done', 'stopped') AND i.id <> ? AND r.receipt_id IS NOT NULL
+        ORDER BY i.ended_at DESC, i.id DESC LIMIT 1`).get(guild, id) as { id: number } | null;
+      return r?.id ?? null;
+    },
     /** The newest result of a request: the row of its last step, and the message that shows it. */
     lastResultOf(root: number): { id: number; receiptId: string | null } | null {
       return db.query('SELECT instruction_id AS id, receipt_id AS receiptId FROM request_results WHERE root_id = ? ORDER BY instruction_id DESC LIMIT 1')
