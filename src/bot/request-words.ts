@@ -97,6 +97,7 @@ const WHERE_OR_WHEN = `(?= (?:(?:at|in|near|around|by)\\b|(?:until|till)\\b(?! (
 /** Other words for a step that a rule knows, in the order in which they are replaced. */
 const SAME_STEP: [RegExp, string][] = [
   [TAIL, ''],
+  [/ (them|those|these) all\b/, ' all of $1'],
   [/^((?!(?:talk|speak|do|finish|complete|start|begin)\b).+) again$/, '$1'],
   [/^visit /, 'go to '],
   [/^cook (?:all|both) (?:of )?(?:(?:the|your|our|my|their) )?(?!(?:of )?(?:them|it|those|these)\b)/, 'cook the '],
@@ -218,6 +219,6 @@ export function gatherStep(text: string): { verb: string; min: number; name: str
 export function bankMove(part: string): { out: boolean; count: number | null; what: string } | null {
   const m = /^(?:bank|deposit|store|(withdraw))(?: (?!1 (?:full )?(?:bag|inv|load))([\d,]*\d)(?= ))?(?: (.+))?$/.exec(part);
   if (!m) return null;
-  const what = bare((' ' + (m[3] ?? 'everything')).replace(IN_BANK, '')).trim().replace(/^(?:more )?(?:all )?(?:of )?(?:(?:the|my|your|our) )?/, '');
+  const what = bare((' ' + (m[3] ?? '')).replace(IN_BANK, '')).trim().replace(/^(?:more )?(?:all )?(?:of )?(?:(?:the|my|your|our) )?/, '');
   return { out: !!m[1], count: m[2] ? Number(m[2].replaceAll(',', '')) : null, what };
 }

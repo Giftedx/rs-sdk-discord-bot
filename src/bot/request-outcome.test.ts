@@ -470,6 +470,7 @@ describe('a request as players type it, and what the bot saw', () => {
   test('"from the bank" needs the bank, and "put it in the bank" is a deposit', () => {
     const stock = { bank: { Lobster: 50, Coins: 900 } };
     const got = { bag: { Lobster: 10 }, bank: { Lobster: 40, Coins: 900 }, at: V };
+    const chopped = { bag: { ...axe, Logs: 5 }, xp: { Woodcutting: 125 } };
     check([
       ['take 10 lobsters from the bank', 'done', ['+ Bank: lobsters \u221210'], [stock, got]],
       ['grab some lobsters from the varrock west bank', 'done', ['+ Bank: lobsters \u221210'], [stock, got]],
@@ -483,6 +484,14 @@ describe('a request as players type it, and what the bot saw', () => {
       ['bank some logs', 'done', ['+ Bank: logs +2'], [{ bag: { ...axe, Logs: 3 } }, { bag: { ...axe, Logs: 1 }, bank: { Logs: 2 } }]],
       ['bank a few logs', 'unverified', ['? The bank got 2 of them. You asked for a few.'], [{ bag: { ...axe, Logs: 3 } }, { bag: { ...axe, Logs: 1 }, bank: { Logs: 2 } }]],
       ['bank at varrock', 'done', ['+ Bank: Shrimps +3'], [{ bag: { Shrimps: 3 } }, { bag: {}, bank: { Shrimps: 3 }, at: V }]],
+      // "Chop logs and bank" leaves the axe in the backpack. "Bank everything" does not.
+      ...['chop 5 logs and bank', 'chop 5 logs, then go bank', 'chop 5 logs and bank it all', 'pls chop 5 logs and bank em all thx', 'chop 5 logs and bank them all in varrock!'].flatMap((request): Row[] => [
+        [request, 'done', ['+ Logs +5', '+ Bank: Logs +5'], [{ bag: axe }, chopped, { bag: axe, bank: { Logs: 5 }, at: V }]],
+        [request, 'unverified', ['+ Logs +5', '? The bank got 3 of them.'], [{ bag: axe }, chopped, { bag: { ...axe, Logs: 2 }, bank: { Logs: 3 }, at: V }]],
+      ]),
+      ...['chop 5 logs and bank everything', 'kill 3 cows and bank', 'go bank'].map((request): Row => [request, 'unverified',
+        [...(request.startsWith('chop') ? ['+ Logs +5'] : request.startsWith('kill') ? ['+ 3 cows fell'] : []), '? The bank holds more now, but the backpack still holds 1 used slot.'],
+        [{ bag: axe }, chopped, { bag: axe, bank: { Logs: 5 }, at: V }], { felled: { Cow: 3 } }]),
       // The bed of trees is near a bank. That is no withdrawal.
       ['get 5 logs from the trees near the bank', 'done', ['+ Logs +5'], [{ bag: axe }, { bag: { ...axe, Logs: 5 } }]],
     ]);

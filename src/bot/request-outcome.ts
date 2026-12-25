@@ -507,11 +507,12 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
   if (move && !move.out && after) {
     const { min, name: what } = amount(move.what);
     const both = /^(?:everything )?in (?:the |your |our )?(?:pack|bag|backpack|inventory) and worn$/.test(what);
-    const pronoun = PRONOUN.test(what);
-    const vague = both || pronoun || EVERYTHING.test(what);
+    const vague = both || PRONOUN.test(what) || EVERYTHING.test(what);
     const moved = Object.entries(did.banked).filter(([, n]) => n > 0);
     // What the step before brought must be in the bank: other items prove nothing about it.
     const { names: own, min: ownMin } = vague ? brought(parts, i, did) : { names: [], min: 1 };
+    // "Chop 5 logs and bank" means the logs. The axe can stay in the backpack.
+    const pronoun = PRONOUN.test(what) || (own.length > 0 && /^(?:it all)?$/.test(what));
     const missing = own.filter(name => !moved.some(([item]) => item === name) && did.gained[name]! > askedLater(parts, i, name));
     if (missing.length) return unknown('I did not see the ' + missing.join(' and the ').toLowerCase() + ' go into the bank.');
     // The next steps can fill the backpack again, so an earlier step needs what stayed in it at the bank.
