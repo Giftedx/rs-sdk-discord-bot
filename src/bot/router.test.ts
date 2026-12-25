@@ -2594,6 +2594,58 @@ describe('nobody talks to a wall', () => {
     t.db.close();
   });
 
+  test('an edit of a message that is not the whole request changes nothing, and says so once', async () => {
+    const said = async (first: string) => {
+      const t = talk();
+      t.past('robin', 'get inside the castle', 'blocked');
+      t.db.enqueueInstruction(t.guild, 'Sam', 'kill 20 cows', 'instruction', { userId: 'sam' });
+      t.ctx.runNext();
+      if (first !== 'yes') return { t, m: await t.say('robin', first, { to: 'result-1' }) };
+      t.script.answers = async () => '{"answer":"It is locked.","action":"try the gate"}';
+      await t.say('robin', 'can we get in?', { kind: 'question' });
+      return { t, m: await t.say('robin', first) };
+    };
+    for (const [first, text] of [['the west gate', 'get inside the castle\nPlayer clarification: the west gate'], ['yes', 'try the gate']] as const) {
+      const { t, m } = await said(first);
+      expect(t.queue()).toEqual(['Sam: kill 20 cows', `Robin: ${text}`]);
+      for (const words of [`${first}\n`, 'the north gate', 'the south gate']) await t.router.onMessageEdit(m.message, words);
+      expect(m.replies.map(r => r.content)).toEqual(['I kept the original text of your request, because your message is not the whole request. To change it, cancel it and send a new one.']);
+      expect(t.queue()).toEqual(['Sam: kill 20 cows', `Robin: ${text}`]);
+      await t.router.onMessageEdit(m.message, 'cancel');
+      expect([m.reacts.at(-1), t.queue()]).toEqual(['\u274c', ['Sam: kill 20 cows']]);
+      t.db.close();
+    }
+    // Under way, it is the same as for every request.
+    const { t, m } = await said('the west gate');
+    t.finish('done');
+    t.ctx.runNext();
+    for (const words of ['The west gate', 'the north gate']) await t.router.onMessageEdit(m.message, words);
+    expect(m.replies.map(r => r.content)).toEqual([expect.stringContaining('already started with the old text')]);
+    t.db.close();
+  });
+
+  test('new words while the model sorts the message count for an answer, an offer and a question too', async () => {
+    const t = talk();
+    t.past('robin', 'get inside the castle', 'blocked');
+    const edited = async (...[uid, from, to, opts]: [string, string, string, Parameters<typeof t.say>[2]?]) => {
+      const release = t.hold();
+      const m = t.say(uid, from, opts);
+      await Bun.sleep(0);
+      await t.router.onMessageEdit({ id: t.lines.at(-1)!.id } as Message, to);
+      release();
+      return m;
+    };
+    await edited('robin', 'the west gate', 'the north gate', { to: 'result-1' });
+    expect(t.queue()).toEqual(['Robin: get inside the castle\nPlayer clarification: the north gate']);
+    t.script.answers = async () => '{"answer":"It is locked.","action":"try the gate"}';
+    await edited('sam', 'can we go in', 'can we climb over?', { kind: 'question' });
+    expect(t.script.asked.at(-1)).toContain('can we climb over?');
+    await edited('sam', 'yes', 'no');
+    expect(t.queue()).toHaveLength(1);
+    expect((await edited('mia', 'chop logs', '')).replies.map(r => r.content)).toEqual([ADMIT_TEXT.empty]);
+    t.db.close();
+  });
+
   test('an edit counts from the moment that the request waits', async () => {
     const t = talk({ paused: true });
     let seen = '';

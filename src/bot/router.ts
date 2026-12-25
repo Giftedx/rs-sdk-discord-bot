@@ -275,7 +275,7 @@ export function createGuildRouter(ctx: GuildContext) {
   /** The cooldown text for a typed message: it need not be typed again. */
   function typedTooSoon(userId: string): string {
     const text = refusalText('cooldown', userId);
-    const editable = db.listQueue(guildCfg.name).some(r => r.userId === userId && r.status === 'waiting' && asked.get(db.messageIdOf(r.id) ?? '') === true);
+    const editable = db.listQueue(guildCfg.name).some(r => r.userId === userId && r.status === 'waiting' && asked.get(db.messageIdOf(r.id) ?? '') === r.text);
     return editable ? text.replace(/\.$/, ', or edit your waiting request.') : `${text} Then react ${PROMOTE_EMOJI} to your message, and I take it.`;
   }
   const welcomeLimit = createRateLimit(WELCOMES_PER_GUILD_MINUTE, 60_000);
@@ -597,25 +597,29 @@ export function createGuildRouter(ctx: GuildContext) {
 
   /** The author changed the message of a waiting request: the request takes the new text. */
   async function onMessageEdit(message: Pick<Message, 'id' | 'react' | 'reply'>, text: string): Promise<void> {
+    const next = text.trim();
     const early = inWork.get(message.id);
-    if (early) { early.text = text.trim(); return; }
+    if (early) {
+      if (takesBack(next)) early.takenBack = true;
+      else early.text = next;
+      return;
+    }
     const missed = promotable.get(message.id);
-    if (missed) missed.text = text.trim();
-    if (ctx.stopping || asked.get(message.id) !== true) return;
+    if (missed) missed.text = next;
+    const said = asked.get(message.id);
+    // Discord also calls it an edit when it adds the preview of a link.
+    if (ctx.stopping || said === undefined || next === said) return;
     const requested = () => {
       const id = db.waitingByMessage(guildCfg.name, message.id);
       return id === null ? null : db.getInstruction(id);
     };
     let row = requested();
-    const next = text.trim();
     if (!row) {
       // The request, or its next step, is under way with the words from before.
       const step = db.listQueue(guildCfg.name).find(r => db.messageIdOf(requestOf(r) ?? r.id) === message.id);
-      const old = step && db.getInstruction(requestOf(step) ?? step.id);
-      // Discord also calls it an edit when it adds the preview of a link.
-      if (old && (next.toLowerCase() === old.text.toLowerCase() || !mayReplyRefusal(old.userId ?? message.id, 'limit'))) return;
+      if (step && (next.toLowerCase() === said.toLowerCase() || !mayReplyRefusal(step.userId ?? message.id, 'limit'))) return;
       asked.delete(message.id);
-      if (old) {
+      if (step) {
         await message.reply({
           content: 'I already started with the old text. To change it, press **Stop** on my work message and send the new request.',
           allowedMentions: { parse: [], repliedUser: false },
@@ -632,13 +636,13 @@ export function createGuildRouter(ctx: GuildContext) {
       row = requested();
       if (!may || !row || ctx.stopping) return;
     }
-    if (next === row.text) return;
     if (takesBack(next) && stopper.removeWaiting(row, requesterOf(row))) {
       asked.delete(message.id);
       await message.react('\u274c').catch(() => {});
       return;
     }
-    const keep = next === '' ? 'the new text is empty'
+    const keep = said !== row.text ? 'your message is not the whole request'
+      : next === '' ? 'the new text is empty'
       : next.length > MAX_INSTRUCTION_CHARS ? 'the new text is too long'
       : db.countQueueVotes(row.id) > 0 ? 'other players voted for it'
       : queue.needsConfirm(next) ? 'the new text needs a confirmation'
@@ -653,6 +657,7 @@ export function createGuildRouter(ctx: GuildContext) {
       return;
     }
     if (!db.updateWaitingText(row.id, next)) return;
+    asked.set(message.id, next);
     ctx.instructionHistory?.delete(row.id);
     log(`instruction ${row.id} changed by an edit of its message`);
     void ctx.card?.update();
@@ -1039,6 +1044,8 @@ export function createGuildRouter(ctx: GuildContext) {
     }
 
     const uid = message.author.id;
+    // The player can change the words while the model sorts them.
+    const words = inHand?.text ?? text;
     if ((offers.get(uid)?.expiresAt ?? 0) <= Date.now()) offers.delete(uid);
     const offer = offers.get(uid);
     const target = message.reference?.messageId;
@@ -1046,33 +1053,33 @@ export function createGuildRouter(ctx: GuildContext) {
     const line = target ? history.find(l => l.id === target) : history.at(-1);
     const matches = offer && line?.isBot &&
       line.id === offer.messageId && line.text === offer.content;
-    if (matches && /^(?:no|nope|nah|decline)\b[\s,]*(?:thanks|thank you)?[\s.!]*$/i.test(text.trim())) {
+    if (matches && /^(?:no|nope|nah|decline)\b[\s,]*(?:thanks|thank you)?[\s.!]*$/i.test(words.trim())) {
       offers.delete(uid);
       return;
     }
     const isRequest = addr.kind === 'instruction';
     // Right after an offer, "go on" takes the offer.
-    const approval = matches && resumeReply(text)?.detail === null ? 'accept' : offerReply(text);
+    const approval = matches && resumeReply(words)?.detail === null ? 'accept' : offerReply(words);
     const further = (matches && approval) || !(direct || isRequest) ? null
-      : furtherByWords(uid, text, isRequest, target, line?.isBot ? line.id : undefined);
+      : furtherByWords(uid, words, isRequest, target, line?.isBot ? line.id : undefined);
     let asks: Omit<PlayerRequest, 'userId' | 'author' | 'messageId'> | { refuse: string; board?: true };
     if (further) {
-      asks = 'refuse' in further ? further : { ...further, history };
+      asks = 'refuse' in further ? further : { ...further, said: words, history };
     } else if (approval === 'accept' || (approval === 'clarify' && isRequest)) {
       // An acknowledgement in ambient conversation is not permission to play.
       if (!direct && !isRequest) { remember(); return; }
-      asks = approval === 'accept' && offer && matches ? { text: offer.action }
+      asks = approval === 'accept' && offer && matches ? { text: offer.action, said: words }
         : { refuse: approval === 'accept' && queue.confirming(uid) ? 'Press **Confirm** under my question to send that request.'
           : 'Please tell me what you want me to do in the game, including any limits.' };
     } else if (isRequest) {
-      asks = { text, editable: true, history };
+      asks = { text: words, history };
     } else {
       if (inHand) inHand.question = true;
-      await handleQuestion(message, text, author, history, direct, addr.card, reply, refuse, content => direct ? turnDown(content) : miss());
+      await handleQuestion(message, words, author, history, direct, addr.card, reply, refuse, content => direct ? turnDown(content) : miss());
       return;
     }
 
-    // The player changed, took back or deleted the message while the model sorted it.
+    // The player deleted the message or took it back while the model sorted it.
     if (inHand?.deleted) return;
     if (inHand?.takenBack) {
       await message.react('\u274c').catch(() => {});
@@ -1081,13 +1088,6 @@ export function createGuildRouter(ctx: GuildContext) {
     if ('refuse' in asks) {
       await turnDown(asks.refuse, 'refusal', asks.board ? boardRow() : []);
       return;
-    }
-    if (inHand?.text && asks.editable) {
-      if (takesBack(inHand.text)) {
-        await message.react('\u274c').catch(() => {});
-        return;
-      }
-      asks.text = inHand.text;
     }
 
     // From here on, the row holds the words: an edit goes there, also while Discord takes the reaction.

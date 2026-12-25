@@ -125,7 +125,7 @@ For votes and cancellations, react to the original message or the bot's public q
 
 - **👍 Vote.** Move another player's request up one place. Votes cannot displace automatic safety checks. Each player gets one vote per request. Votes survive a restart.
 - **❌ or ✖️ Cancel.** Remove your own request before it starts. You can also choose **Cancel** in **Status**.
-- **Edit or delete.** While your request waits, edit your message to change it. ✏️ means that the bot took the new text. Delete the message, or change its text to `cancel`, to remove the request. An edit cannot change a request that has votes, that needs a confirmation or that has started. The bot tells you when it keeps the old text. After a bot restart, neither changes the request. Use `/cancel` then.
+- **Edit or delete.** While your request waits, edit your message to change it. ✏️ means that the bot took the new text. Delete the message, or change its text to `cancel`, to remove the request. An edit cannot change a request that has votes, that needs a confirmation or that has started, nor one that you sent as an answer, `yes` or `continue`. The bot tells you when it keeps the old text. After a bot restart, neither changes the request. Use `/cancel` then.
 
 ## Read the status card
 

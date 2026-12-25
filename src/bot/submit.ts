@@ -93,8 +93,8 @@ export interface PlayerRequest {
   text: string;
   /** The message of the player. Votes, ❌, an edit and a delete act on the request through it. */
   messageId?: string;
-  /** The text of that message is the request itself, so an edit of the message changes the request. */
-  editable?: boolean;
+  /** The words of that message when they are not the request itself: an answer, "continue" or "yes". */
+  said?: string;
   /** The result that this request takes further. */
   resumeId?: number;
   /** An answer to a question of the bot: the player may give it at once. */
@@ -120,8 +120,8 @@ export function createSubmitter(ctx: GuildContext, forgetOffer: (userId: string)
   // The prompts that wait for Confirm, by the token in their buttons. Never persisted.
   const staged = new Map<string, { request: PlayerRequest; expiresAt: number }>();
   let lastToken = 0;
-  /** The messages of players that asked for a row, and whether the text of the message is the request itself. */
-  const asked = new Map<string, boolean>();
+  /** The words of each message that asked for a row. An edit changes the request when they are the text of the row. */
+  const asked = new Map<string, string>();
 
   const needsConfirm = (text: string): boolean =>
     cfg.confirmDestructive === true && guildCfg.allowedRoleId === null && DESTRUCTIVE_RE.test(text);
@@ -165,7 +165,7 @@ export function createSubmitter(ctx: GuildContext, forgetOffer: (userId: string)
       map.set(key, value);
     };
     if (ctx.instructionHistory && req.history?.length) put(ctx.instructionHistory, id, req.history.slice(-6));
-    if (req.messageId) put(asked, req.messageId, req.editable === true);
+    if (req.messageId) put(asked, req.messageId, (req.said ?? req.text).trim());
   }
 
   /** Keeps a destructive request until its player confirms it. Null when too many of their prompts are open. */
