@@ -41,6 +41,9 @@ import {
 } from './next-moves';
 import { endNextSteps, requestOf } from './next-steps';
 import { friendlyTabNote, restingCardNote, type CardRequest } from './receipt';
+import { ADMIT_TEXT, CANCEL_INST_PREFIX, CONFIRM_INST_PREFIX, createSubmitter, MAX_INSTRUCTION_CHARS, type PlayerRequest, type RefusalReason, type Submitted } from './submit';
+
+export { ADMIT_TEXT, CANCEL_INST_PREFIX, CONFIRM_INST_PREFIX, createAdmission, DEFAULT_MAX_QUEUED_PER_USER, MAX_INSTRUCTION_CHARS } from './submit';
 
 const SMALL_TIMEOUT_MS = 30_000;
 const QUESTION_COOLDOWN_MS = 5_000;
@@ -48,11 +51,6 @@ const BUTTON_COOLDOWN_MS = 5_000;
 const ROLE_CACHE_TTL_MS = 30_000;
 const REFUSAL_REPLY_USER_MS = 30_000;
 const REFUSAL_REPLIES_PER_GUILD_MINUTE = 10;
-const CONFIRM_TTL_MS = 60_000;
-const MAX_PENDING_CONFIRMS = 256;
-const MAX_PENDING_CONFIRMS_PER_USER = 4;
-const MAX_INSTRUCTION_HISTORY = 64;
-const DESTRUCTIVE_RE = /\b(?:drop(?:ping|ped)?|discard(?:ing|ed|s)?|(?:throw(?:ing|n|s)?|threw)\s+away|(?:giv(?:e|es|ing|en)|gave)\s+away|destroy(?:ing|ed|s)?|(?:high\s*|low\s*)?alch(?:ing|ed|s)?|sell(?:ing|s)?\s+(?:my|all|everything|gear|items)|empt(?:y|ies|ied|ying)|clear(?:ing|ed|s)?\s+(?:my\s+|the\s+|your\s+)?(?:inv(?:entory)?|bag|backpack|bank|gear|equipment|items?|all|everything|notes?|scripts?)|wilderness|wildy|stak(?:e|es|ed|ing)|reset(?:ting|s)?|delet(?:e|es|ed|ing)|trad(?:e|es|ed|ing)|pk(?:ing|ed|s)?|pvp(?:ing)?)\b/i;
 
 // A failed sort drops a plain message. During an API outage that is every message, so the guild
 // gets one notice per window instead of silence (2026-11-28: 23 messages dropped with no reply).
@@ -62,76 +60,6 @@ export const SORT_FAILED_NOTICE = 'I could not read that message, so I may have 
 // within this window (2026-12-03: "get all the items you need for goblin diplomacy" sorted as chat).
 export const PROMOTE_WINDOW_MS = 10 * 60_000;
 const MAX_PROMOTABLE = 256;
-/** The longest instruction text that the queue takes. */
-export const MAX_INSTRUCTION_CHARS = 1_000;
-export const DEFAULT_MAX_QUEUED_PER_USER = 2;
-
-export type AdmitResult = { ok: true; text: string } | { ok: false; reason: 'full' | 'cooldown' | 'empty' | 'too_long' | 'user_limit' };
-
-export interface AdmissionCheck {
-  (userId: string, text: string, waiting: number, userWaiting?: number, opts?: { commit?: boolean }): AdmitResult;
-  check(userId: string, text: string, waiting: number, userWaiting?: number): AdmitResult;
-  commit(userId: string): void;
-  cooldownLeftMs(userId: string): number;
-}
-
-/** Checks a new instruction against length, cooldown, queue cap, and per-user queue limit. */
-export function createAdmission(opts: { max: number; userCooldownMs: number; now?: () => number; maxTrackedUsers?: number; maxPerUser?: number }): AdmissionCheck {
-  const now = opts.now ?? Date.now;
-  const maxTracked = opts.maxTrackedUsers ?? 4_096;
-  const maxPerUser = opts.maxPerUser ?? DEFAULT_MAX_QUEUED_PER_USER;
-  const lastByUser = new Map<string, number>();
-
-  function check(userId: string, text: string, waiting: number, userWaiting = 0): AdmitResult {
-    const t = text.trim();
-    if (t === '') return { ok: false, reason: 'empty' };
-    if (t.length > MAX_INSTRUCTION_CHARS) return { ok: false, reason: 'too_long' };
-    const ts = now();
-    const last = lastByUser.get(userId);
-    if (last !== undefined && ts - last < opts.userCooldownMs) return { ok: false, reason: 'cooldown' };
-    if (waiting >= opts.max) return { ok: false, reason: 'full' };
-    if (userWaiting >= maxPerUser) return { ok: false, reason: 'user_limit' };
-    return { ok: true, text: t };
-  }
-
-  function cooldownLeftMs(userId: string): number {
-    const last = lastByUser.get(userId);
-    if (last === undefined) return 0;
-    return Math.max(0, opts.userCooldownMs - (now() - last));
-  }
-
-  function commit(userId: string): void {
-    const ts = now();
-    // Prune expired cooldown entries once the map grows so unique callers cannot accumulate forever.
-    if (lastByUser.size >= 256) {
-      const cutoff = ts - opts.userCooldownMs;
-      for (const [k, at] of lastByUser) {
-        if (at <= cutoff) lastByUser.delete(k);
-      }
-    }
-    lastByUser.delete(userId);
-    lastByUser.set(userId, ts);
-    while (lastByUser.size > maxTracked) lastByUser.delete(lastByUser.keys().next().value as string);
-  }
-
-  const fn = ((userId: string, text: string, waiting: number, userWaiting = 0, callOpts?: { commit?: boolean }): AdmitResult => {
-    const res = check(userId, text, waiting, userWaiting);
-    if (res.ok && callOpts?.commit !== false) commit(userId);
-    return res;
-  }) as AdmissionCheck;
-  fn.check = check;
-  fn.commit = commit;
-  fn.cooldownLeftMs = cooldownLeftMs;
-  return fn;
-}
-
-export const ADMIT_TEXT: Record<Exclude<AdmitResult, { ok: true }>['reason'], string> = {
-  full: 'The queue is full. Try again later.',
-  cooldown: 'Wait a little before your next instruction.',
-  empty: 'Try telling me what to do or asking a question! For example: "chop some oak trees" or "what\'s in your bank?". Run /help or click **How to Play** for more ideas.',
-  too_long: `That request is too long (max ${MAX_INSTRUCTION_CHARS.toLocaleString('en-US')} characters). Please shorten it a bit.`,
-  user_limit: `You already have ${DEFAULT_MAX_QUEUED_PER_USER} requests waiting in the queue — use /cancel (or react ❌) to cancel one first.`,
-};
 
 export const STORY_BTN_ID = 'story';
 export const SKILLS_BTN_ID = 'skills';
@@ -155,8 +83,6 @@ export const RESUME_BTN_ID = 'resume_bot';
 const PAUSED_PREFIX = '**[PAUSED]**\n';
 export const CANCEL_BTN_PREFIX = 'cancel_wait:';
 export const CANCEL_TIMER_BTN_PREFIX = 'cancel_timer:';
-export const CONFIRM_INST_PREFIX = 'confirm_inst:';
-export const CANCEL_INST_PREFIX = 'cancel_inst:';
 
 /** A due time as the Status list shows it, e.g. `14:05 UTC`. */
 const utcClock = (ms: number): string => `${new Date(ms).toISOString().slice(11, 16)} UTC`;
@@ -272,7 +198,6 @@ const hasManagePerms = (member: RoleCheckMember): boolean => {
 export function createGuildRouter(ctx: GuildContext) {
   const { cfg, guildCfg, db, budget, link, clean, cleanUntrusted, log } = ctx;
   const operatorRoleId = guildCfg.operatorRoleId ?? cfg.operatorRoleId ?? null;
-  const admit = createAdmission({ max: cfg.queueMax, userCooldownMs: cfg.userCooldownMs });
   const classifyLimit = createRateLimit(10, 60_000);
   const ambientClassifyLimit = createRateLimit(6, 60_000);
   const ambientClassifySemaphore = createSemaphore(1, 4);
@@ -284,11 +209,16 @@ export function createGuildRouter(ctx: GuildContext) {
   const promoteReactLimit = createRateLimit(5, 10_000);
   const dedicatedChannel = guildCfg.dedicatedChannel ?? cfg.dedicatedChannel ?? false;
   const offers = new Map<string, { messageId: string; content: string; action: string; expiresAt: number }>();
-  let generation = 0;
-  function clearOffers(): void {
-    generation++;
-    offers.clear();
+  // The messages in work. They have no row yet, so an edit or a delete of one is kept here until it has one.
+  // `noOffer`: the answer that is being written may not end in an offer any more.
+  const inWork = new Map<string, { userId: string; deleted?: boolean; text?: string; noOffer?: boolean }>();
+  /** A request ends the offer of its player. A stop and the pause (no `userId`) end every offer. */
+  function endOffers(userId?: string): void {
+    if (userId === undefined) offers.clear();
+    else offers.delete(userId);
+    for (const m of inWork.values()) if (userId === undefined || m.userId === userId) m.noOffer = true;
   }
+  const { submit, asked, ...queue } = createSubmitter(ctx, endOffers);
   const resume = /^(?:continue|keep going|carry on)(?:[.!]| with (.+))?$/i;
   /** Messages the bot did not take, by message id: the author can send one with a 🤖 reaction. Never persisted. */
   const promotable = new Map<string, {
@@ -318,15 +248,13 @@ export function createGuildRouter(ctx: GuildContext) {
     const resetDate = new Date(periodBounds(new Date(), cfg.spendResetDay).end).toISOString().slice(0, 10);
     return `My monthly spend cap is reached, so I cannot take new requests until it resets on ${resetDate}.`;
   };
-  const admitMessage = (reason: Exclude<AdmitResult, { ok: true }>['reason'], userId: string): string => {
-    if (reason === 'cooldown') {
-      const secs = Math.max(1, Math.ceil(admit.cooldownLeftMs(userId) / 1000));
-      return `Please wait ${secs}s before sending another request.`;
-    }
+  const refusalText = (reason: RefusalReason, userId: string): string => {
+    if (reason === 'cap') return capReachedMessage();
+    if (reason === 'taken') return 'Somebody already took that further, or it is older than 24 hours.';
+    if (reason === 'confirmations') return 'You already have too many pending confirmations. Confirm or cancel one first.';
+    if (reason === 'cooldown') return `Please wait ${Math.max(1, Math.ceil(queue.cooldownLeftMs(userId) / 1000))}s before sending another request.`;
     return ADMIT_TEXT[reason];
   };
-  const pendingConfirms = new Map<string, { userId: string; author: string; text: string; messageId?: string; resumeId?: number; history?: ChannelLine[]; expiresAt: number }>();
-  let confirmSeq = 0;
   const welcomeLimit = createRateLimit(WELCOMES_PER_GUILD_MINUTE, 60_000);
 
   /**
@@ -809,18 +737,13 @@ export function createGuildRouter(ctx: GuildContext) {
     return ctx.current ? 'You have no request in the queue. To end the work of another player, say stop.' : 'You have no request in the queue.';
   }
 
-  // The messages of players that asked for a row, and whether their text is the request itself: an accepted offer or a
-  // resumed request has other text. The notice of the bot for a /queue request is not here.
-  const asked = new Map<string, boolean>();
-  // The messages that the small model sorts now. They have no row yet, so an edit or a delete is kept here until then.
-  const sorting = new Map<string, { deleted?: boolean; text?: string }>();
   // The newest edit of each message whose role check runs now.
   const editing = new Map<string, string>();
   const takesBack = (text: string): boolean => isUnambiguousStop(text) || isOwnRequestCancel(text);
 
   /** The author changed the message of a waiting request: the request takes the new text. */
   async function onMessageEdit(message: Pick<Message, 'id' | 'react' | 'reply'>, text: string): Promise<void> {
-    const early = sorting.get(message.id);
+    const early = inWork.get(message.id);
     if (early) { early.text = text.trim(); return; }
     if (ctx.stopping || asked.get(message.id) !== true) return;
     const requested = () => {
@@ -851,7 +774,7 @@ export function createGuildRouter(ctx: GuildContext) {
     const keep = next === '' ? 'the new text is empty'
       : next.length > MAX_INSTRUCTION_CHARS ? 'the new text is too long'
       : db.countQueueVotes(row.id) > 0 ? 'other players voted for it'
-      : needsConfirm(next) ? 'the new text needs a confirmation'
+      : queue.needsConfirm(next) ? 'the new text needs a confirmation'
       : null;
     if (keep) {
       if (mayReplyRefusal(row.userId ?? message.id, 'limit')) {
@@ -871,7 +794,7 @@ export function createGuildRouter(ctx: GuildContext) {
 
   /** The message of a waiting request is gone: the player took the request back. */
   function onMessageDelete(messageId: string): void {
-    const early = sorting.get(messageId);
+    const early = inWork.get(messageId);
     if (early) early.deleted = true;
     const byPlayer = asked.delete(messageId);
     if (ctx.stopping) return;
@@ -903,7 +826,7 @@ export function createGuildRouter(ctx: GuildContext) {
    * like the [Stop] button binds its row: a late stop never aborts an instruction that started since.
    */
   function stopCurrentWork(target: number | null): { stopped: boolean; replyText: string } {
-    clearOffers();
+    endOffers();
     // A stop of an autopilot run, or a stop while nothing else runs, also ends the autopilot. A stop of a
     // player's request that came between autopilot runs ends only that request.
     const runningRow = ctx.current?.row ?? null;
@@ -971,36 +894,6 @@ export function createGuildRouter(ctx: GuildContext) {
     await interaction.reply({ content: goalText(), flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
   }
 
-  function rememberInstructionHistory(id: number, history?: readonly ChannelLine[]): void {
-    const map = ctx.instructionHistory;
-    if (!map || !history?.length) return;
-    while (map.size >= MAX_INSTRUCTION_HISTORY) {
-      const oldest = map.keys().next().value;
-      if (oldest === undefined) break;
-      map.delete(oldest);
-    }
-    map.set(id, history.slice(-6));
-  }
-
-  function enqueueAndRun(author: string, text: string, userId: string, messageId?: string, resumeId?: number, history?: readonly ChannelLine[], editableText = false): number {
-    clearOffers();
-    admit.commit(userId);
-    const id = db.raw.transaction(() => {
-      const next = db.enqueueInstruction(guildCfg.name, author, text, 'instruction', { userId });
-      if (messageId) db.setMessageId(next, messageId);
-      if (resumeId) db.markResumed(resumeId, next);
-      return next;
-    })();
-    rememberInstructionHistory(id, history);
-    if (messageId) {
-      if (asked.size >= MAX_INSTRUCTION_HISTORY) asked.delete(asked.keys().next().value!);
-      asked.set(messageId, editableText);
-    }
-    void ctx.card?.update();
-    ctx.runNext();
-    return id;
-  }
-
   // Ephemeral replies cannot be edited through the channel. Keep only recent, private
   // edit handles, never persist them, and never send new operator data to a past viewer.
   const panels = new Map<string, { refresh(): Promise<void>; timer: ReturnType<typeof setTimeout> }>();
@@ -1012,7 +905,7 @@ export function createGuildRouter(ctx: GuildContext) {
   function applyPaused(paused: boolean, reason?: string, sourceId?: string): string {
     db.setPaused(guildCfg.name, paused);
     if (paused) {
-      clearOffers();
+      endOffers();
       ctx.stopAutopilot('the bot was paused');
       endNextSteps(ctx, { summary: 'Stopped: the bot was paused.', why: 'An operator paused the bot, so I stopped here.' });
     }
@@ -1021,63 +914,6 @@ export function createGuildRouter(ctx: GuildContext) {
     void ctx.card?.update();
     if (reason) log(`bot ${paused ? 'paused' : 'resumed'} (${reason})`);
     return paused ? 'Bot paused. No new instructions or wakes will start until resumed.' : 'Bot resumed.';
-  }
-
-  const needsConfirm = (text: string): boolean =>
-    cfg.confirmDestructive === true && guildCfg.allowedRoleId === null && DESTRUCTIVE_RE.test(text);
-
-  type DestructiveConfirmOutcome =
-    | { kind: 'prompt'; payload: { content: string; components: [ActionRowBuilder<ButtonBuilder>] } }
-    | { kind: 'limit'; content: string };
-
-  function createDestructiveConfirm(req: {
-    userId: string;
-    author: string;
-    text: string;
-    messageId?: string;
-    resumeId?: number;
-    history?: readonly ChannelLine[];
-  }): DestructiveConfirmOutcome | null {
-    if (!needsConfirm(req.text)) return null;
-    const now = Date.now();
-    let userActive = 0;
-    for (const [k, v] of pendingConfirms) {
-      if (v.expiresAt <= now) pendingConfirms.delete(k);
-      else if (v.userId === req.userId) userActive++;
-    }
-    if (userActive >= MAX_PENDING_CONFIRMS_PER_USER) {
-      return {
-        kind: 'limit',
-        content: 'You already have too many pending confirmations. Confirm or cancel one first.',
-      };
-    }
-    while (pendingConfirms.size >= MAX_PENDING_CONFIRMS) {
-      const oldest = pendingConfirms.keys().next().value;
-      if (oldest === undefined) break;
-      pendingConfirms.delete(oldest);
-    }
-    const token = `${++confirmSeq}`;
-    pendingConfirms.set(token, {
-      userId: req.userId,
-      author: req.author,
-      text: req.text,
-      ...(req.resumeId ? { resumeId: req.resumeId } : {}),
-      ...(req.messageId ? { messageId: req.messageId } : {}),
-      ...(req.history?.length ? { history: req.history.slice(-6) } : {}),
-      expiresAt: now + CONFIRM_TTL_MS,
-    });
-    const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
-      new ButtonBuilder().setCustomId(`${CONFIRM_INST_PREFIX}${token}`).setLabel('Confirm').setStyle(ButtonStyle.Danger),
-      new ButtonBuilder().setCustomId(`${CANCEL_INST_PREFIX}${token}`).setLabel('Cancel').setStyle(ButtonStyle.Secondary),
-    );
-    const preview = neutralizeLinks(sliceCodePoints(cleanUntrusted(req.text), 140));
-    return {
-      kind: 'prompt',
-      payload: {
-        content: neutralizeLinks(`Confirm potentially destructive request: "${preview}"?`),
-        components: [row],
-      },
-    };
   }
 
   async function replyStatus(
@@ -1219,12 +1055,12 @@ export function createGuildRouter(ctx: GuildContext) {
   }
 
   async function onMessage(...args: Parameters<typeof takeMessage>): Promise<void> {
-    const id = args[0].id;
-    sorting.set(id, {});
+    const { id, author } = args[0];
+    inWork.set(id, { userId: author.id });
     try {
       await takeMessage(...args);
     } finally {
-      sorting.delete(id);
+      inWork.delete(id);
     }
   }
 
@@ -1239,8 +1075,8 @@ export function createGuildRouter(ctx: GuildContext) {
     if (ctx.stopping) return;
     // A stop aims at the instruction running now, not at whichever one runs when the sort returns.
     const stopTarget = ctx.current?.row.id ?? null;
+    const inHand = inWork.get(message.id);
     // `untrusted` marks a small-model answer: its links are neutralised, not just its secrets and names.
-    const beforeQuestion = generation;
     const reply = async (content: string, files: AttachmentBuilder[] = [], untrusted = false, components: ActionRowBuilder<ButtonBuilder>[] = [], proposed?: string | null) => {
       const sent = await message.reply({
         content: untrusted ? cleanUntrusted(content) : clean(content),
@@ -1248,7 +1084,7 @@ export function createGuildRouter(ctx: GuildContext) {
         ...(components.length > 0 ? { components } : {}),
         allowedMentions: { parse: [], repliedUser: false },
       }).catch(() => {});
-      if (untrusted && proposed && sent?.content && beforeQuestion === generation && offeredAction(sent.content) === proposed) {
+      if (untrusted && proposed && sent?.content && !inHand?.noOffer && offeredAction(sent.content) === proposed) {
         for (const [id, o] of offers) if (o.expiresAt <= Date.now()) offers.delete(id);
         if (offers.size >= 100) offers.delete(offers.keys().next().value!);
         offers.set(message.author.id, { messageId: sent.id, content: sent.content, action: proposed, expiresAt: Date.now() + 120_000 });
@@ -1406,50 +1242,28 @@ export function createGuildRouter(ctx: GuildContext) {
     }
 
     // The player changed or deleted the message while the model sorted it.
-    const early = sorting.get(message.id);
-    if (early?.deleted) return;
-    if (early?.text && !resumeId && !acceptedOffer) {
-      if (takesBack(early.text)) {
+    if (inHand?.deleted) return;
+    if (inHand?.text && !resumeId && !acceptedOffer) {
+      if (takesBack(inHand.text)) {
         await message.react('\u274c').catch(() => {});
         return;
       }
-      text = early.text;
+      text = inHand.text;
     }
 
-    // C13: Re-check budget cap after small-model classification before enqueuing.
-    if (budget.overCap()) {
-      await refuse(capReachedMessage());
-      return;
+    const taken = submit({
+      userId: uid, author, text, messageId: message.id,
+      ...(resumeId ? { resumeId } : { editable: !acceptedOffer }),
+      ...(acceptedOffer ? {} : { history }),
+    });
+    if (taken.kind === 'refused') {
+      // Limit replies spend no further model call, so they are bounded like refusals (per user and per guild).
+      await refuse(refusalText(taken.reason, uid), taken.reason === 'cap' ? 'refusal' : 'limit');
+    } else if (taken.kind === 'confirm') {
+      await message.reply({ ...taken.prompt, allowedMentions: { parse: [], repliedUser: false } }).catch(() => {});
+    } else {
+      await message.react(db.isPaused(guildCfg.name) ? '⏸️' : taken.started ? '✅' : '⏳').catch(() => {});
     }
-
-    // Limit replies spend no further model call, so they are bounded like refusals (per user and per guild).
-    const ok = admit.check(message.author.id, text, db.countWaiting(guildCfg.name), db.countWaitingByUser(guildCfg.name, message.author.id));
-    if (!ok.ok) {
-      await refuse(admitMessage(ok.reason, message.author.id), 'limit');
-      return;
-    }
-
-    // Consume only after admission, before any await. A cooldown can be retried.
-    offers.delete(uid);
-    const chatHistory = acceptedOffer ? undefined : history;
-    const confirmOutcome = createDestructiveConfirm({ userId: message.author.id, author, text: ok.text, messageId: message.id, ...(resumeId ? { resumeId } : {}), ...(chatHistory ? { history: chatHistory } : {}) });
-    if (confirmOutcome) {
-      if (confirmOutcome.kind === 'limit') {
-        await refuse(confirmOutcome.content, 'limit');
-      } else {
-        await message.reply({
-          ...confirmOutcome.payload,
-          allowedMentions: { parse: [], repliedUser: false },
-        }).catch(() => {});
-      }
-      return;
-    }
-
-    const wasBusy = ctx.current !== null;
-    const id = enqueueAndRun(author, ok.text, message.author.id, message.id, resumeId, chatHistory, !resumeId && !acceptedOffer);
-    const startedNow = !wasBusy && ctx.current?.row.id === id;
-    const reactEmoji = db.isPaused(guildCfg.name) ? '⏸️' : startedNow ? '✅' : '⏳';
-    await message.react(reactEmoji).catch(() => {});
   }
 
   async function handleQuestion(
@@ -1606,9 +1420,8 @@ export function createGuildRouter(ctx: GuildContext) {
   ): Promise<void> {
     const isConfirm = interaction.customId.startsWith(CONFIRM_INST_PREFIX);
     const token = interaction.customId.slice(isConfirm ? CONFIRM_INST_PREFIX.length : CANCEL_INST_PREFIX.length);
-    const pending = pendingConfirms.get(token);
-    if (!pending || pending.expiresAt <= Date.now()) {
-      pendingConfirms.delete(token);
+    const pending = queue.stagedRequest(token);
+    if (!pending) {
       await interaction.reply({ content: 'That confirmation prompt has expired.', flags: MessageFlags.Ephemeral }).catch(() => {});
       return;
     }
@@ -1616,7 +1429,7 @@ export function createGuildRouter(ctx: GuildContext) {
       await interaction.reply({ content: 'Only the requester or an operator can confirm or cancel that.', flags: MessageFlags.Ephemeral }).catch(() => {});
       return;
     }
-    pendingConfirms.delete(token);
+    queue.unstage(token);
     const clearConfirmButtons = async (content: string) => {
       const opts = { content, allowedMentions: { parse: [] as [] } };
       if (typeof interaction.update === 'function') {
@@ -1626,25 +1439,10 @@ export function createGuildRouter(ctx: GuildContext) {
         await interaction.reply({ ...opts, flags: MessageFlags.Ephemeral }).catch(() => {});
       }
     };
-    if (!isConfirm) {
-      await clearConfirmButtons('Request cancelled.');
-      return;
-    }
-    if (budget.overCap()) {
-      await clearConfirmButtons(capReachedMessage());
-      return;
-    }
-    const ok = admit.check(pending.userId, pending.text, db.countWaiting(guildCfg.name), db.countWaitingByUser(guildCfg.name, pending.userId));
-    if (!ok.ok) {
-      await clearConfirmButtons(admitMessage(ok.reason, pending.userId));
-      return;
-    }
-    if (pending.resumeId && !db.resumeTarget(guildCfg.name, pending.resumeId)) {
-      await clearConfirmButtons('This request expired or was already resumed.');
-      return;
-    }
-    enqueueAndRun(pending.author, ok.text, pending.userId, pending.messageId, pending.resumeId, pending.history);
-    await clearConfirmButtons(cleanUntrusted(`Confirmed and queued: ${ok.text}`));
+    const taken = isConfirm ? submit(pending, true) : null;
+    await clearConfirmButtons(taken?.kind === 'queued' ? cleanUntrusted(`Confirmed and queued: ${taken.text}`)
+      : taken?.kind === 'refused' ? refusalText(taken.reason, pending.userId)
+      : 'Request cancelled.');
   }
 
   async function replyHelp(
@@ -1664,11 +1462,10 @@ export function createGuildRouter(ctx: GuildContext) {
   type Press = ButtonInteraction | ModalSubmitInteraction;
 
   /**
-   * Queues a request for the member who pressed a button, with the same role, rate, spend, queue and
-   * confirmation checks as `/queue`, and the same public notice that others can vote on. The request
-   * comes after the checks, because each press reads the game again.
+   * Queues a request for the member who pressed a button, with the same limits as `/queue`. The request
+   * comes after the role and rate checks, because each press reads the game again.
    */
-  async function queueFromPress(interaction: Press, member: RoleCheckMember, userId: string | undefined, request: () => { text: string; resumeId?: number; note?: string } | { refuse: string }): Promise<void> {
+  async function queueFromPress(interaction: Press, member: RoleCheckMember, userId: string | undefined, request: () => Pick<PlayerRequest, 'text' | 'resumeId'> & { note?: string } | { refuse: string }): Promise<void> {
     const ephemeral = (content: string) => interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
     if (!allowed(member)) {
       await ephemeral(ROLE_REFUSAL_MSG);
@@ -1679,57 +1476,51 @@ export function createGuildRouter(ctx: GuildContext) {
       await ephemeral('Too many requests right now; wait a moment before sending another.');
       return;
     }
-    if (budget.overCap()) {
-      await ephemeral(capReachedMessage());
-      return;
-    }
     const wanted = request();
     if ('refuse' in wanted) {
       await ephemeral(wanted.refuse);
       return;
     }
-    const { resumeId } = wanted;
-    const already = db.listQueue(guildCfg.name).find(r => r.text === wanted.text && (r.status === 'waiting' || r.status === 'running'));
+    const { note, ...asks } = wanted;
+    const already = db.listQueue(guildCfg.name).find(r => r.text === asks.text);
     if (already) {
       await ephemeral(`Already on it: request #${already.id} asks for the same.`);
       return;
     }
-    const ok = admit.check(uid, wanted.text, db.countWaiting(guildCfg.name), db.countWaitingByUser(guildCfg.name, uid));
-    if (!ok.ok) {
-      await ephemeral(admitMessage(ok.reason, uid));
-      return;
-    }
     const author = (member as { displayName?: string } | null)?.displayName ?? interaction.user?.username ?? 'user';
-    const confirm = createDestructiveConfirm({ userId: uid, author, text: ok.text, ...(resumeId ? { resumeId } : {}) });
-    if (confirm) {
-      if (confirm.kind === 'limit') await ephemeral(confirm.content);
-      else await interaction.reply({ ...confirm.payload, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
+    // A resumed result needs its button no more.
+    const spent = asks.resumeId && (interaction.isButton() || interaction.isFromMessage()) ? interaction : null;
+    await answerSubmitted(interaction, uid, author, submit({ userId: uid, author, ...asks }), { note, ...(spent ? { spent: () => spent.update({ components: [] }) } : {}) });
+  }
+
+  /**
+   * Tells the member who pressed a button or used `/queue`, and the channel, what became of the request.
+   * `spent` takes the buttons of a message away, and that is then the answer to the member.
+   */
+  async function answerSubmitted(interaction: Press | ChatInputCommandInteraction, userId: string, author: string, taken: Submitted, opts: { note?: string; spent?: () => Promise<unknown> } = {}): Promise<void> {
+    const ephemeral = (content: string) => interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
+    if (taken.kind === 'refused') {
+      await ephemeral(refusalText(taken.reason, userId));
       return;
     }
-    clearOffers();
-    admit.commit(uid);
-    const id = db.raw.transaction(() => {
-      const next = db.enqueueInstruction(guildCfg.name, author, ok.text, 'instruction', { userId: uid });
-      if (resumeId) db.markResumed(resumeId, next);
-      return next;
-    })();
-    const preview = capCodePoints(cleanUntrusted(ok.text).replace(/\s+/g, ' '), 200);
-    const pubContent = cleanUntrusted(`Queued (#${id}) by ${clean(author)}: ${preview} · React 👍 to vote it up`);
-    const pubSend = ctx.channel?.send({ content: pubContent, allowedMentions: { parse: [] } })
-      .then(pubMsg => {
-        const pubId = (pubMsg as { id?: string } | null | undefined)?.id;
-        if (pubId) db.setMessageId(id, pubId);
+    if (taken.kind === 'confirm') {
+      await interaction.reply({ ...taken.prompt, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
+      return;
+    }
+    const { id, started } = taken;
+    const preview = capCodePoints(cleanUntrusted(taken.text).replace(/\s+/g, ' '), 200);
+    // The "Working on" message tells the channel about a request that started at once: nobody can vote on it.
+    const notice = started ? null : ctx.channel?.send({ content: cleanUntrusted(`Queued (#${id}) by ${clean(author)}: ${preview} · React 👍 to vote it up`), allowedMentions: { parse: [] } })
+      .then(sent => {
+        const messageId = (sent as { id?: string } | null | undefined)?.id;
+        if (messageId) db.setMessageId(id, messageId);
       })
       .catch(() => {});
-    // A resumed result needs its button no more.
-    const spent = resumeId && (interaction.isButton() || interaction.isFromMessage()) ? interaction : null;
     await Promise.all([
-      pubSend,
-      spent ? spent.update({ components: [] }).catch(() => {})
-        : ephemeral(cleanUntrusted(`Queued (#${id}): ${preview}.${wanted.note ? ' ' + wanted.note : ''}`)),
+      notice,
+      opts.spent ? opts.spent().catch(() => {})
+        : ephemeral(cleanUntrusted(`${started ? 'I start now' : `Queued (#${id})`}: ${preview}${opts.note ? `\n${opts.note}` : ''}`)),
     ]);
-    void ctx.card?.update();
-    ctx.runNext();
   }
 
   /** The request of a result that a button takes further. Anyone who may play may press it. */
@@ -1875,14 +1666,14 @@ export function createGuildRouter(ctx: GuildContext) {
       const target = cur && (cur.row.id === rowId || laterStepOf(cur.row, rowId)) ? cur : null;
       if (!target || !target.agent) {
         const cancelled = cancelNextSteps(rowId) > 0;
-        if (cancelled) clearOffers();
+        if (cancelled) endOffers();
         const content = cancelled
           ? 'That step already ended. Its next step will not run.'
           : 'That instruction is no longer running.';
         await interaction.reply({ content, flags: MessageFlags.Ephemeral }).catch(() => {});
         return;
       }
-      clearOffers();
+      endOffers();
       target.abort.abort('user');
       // The Stop button of an autopilot run ends the autopilot; on a player's request it ends only that request.
       const apOff = target.row.wake === 'autopilot' && ctx.stopAutopilot('stopped by a user');
@@ -1962,45 +1753,11 @@ export function createGuildRouter(ctx: GuildContext) {
       await interaction.reply({ content: 'Too many requests right now; wait a moment before sending another.', flags: MessageFlags.Ephemeral }).catch(() => {});
       return;
     }
-    if (budget.overCap()) {
-      await interaction.reply({ content: capReachedMessage(), flags: MessageFlags.Ephemeral }).catch(() => {});
-      return;
-    }
     if (resume.test(raw.trim()) || offerReply(raw) === 'accept') {
       await interaction.reply({ content: 'Reply to the original message in the channel or enter the full request.', flags: MessageFlags.Ephemeral }).catch(() => {});
       return;
     }
-    const ok = admit.check(uid, raw, db.countWaiting(guildCfg.name), db.countWaitingByUser(guildCfg.name, uid));
-    if (!ok.ok) {
-      await interaction.reply({ content: admitMessage(ok.reason, uid), flags: MessageFlags.Ephemeral }).catch(() => {});
-      return;
-    }
-    const confirmOutcome = createDestructiveConfirm({ userId: uid, author, text: ok.text });
-    if (confirmOutcome) {
-      if (confirmOutcome.kind === 'limit') {
-        await interaction.reply({ content: confirmOutcome.content, flags: MessageFlags.Ephemeral }).catch(() => {});
-      } else {
-        await interaction.reply({ ...confirmOutcome.payload, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
-      }
-      return;
-    }
-    clearOffers();
-    admit.commit(uid);
-    const id = db.enqueueInstruction(guildCfg.name, author, ok.text, 'instruction', { userId: uid });
-    const preview = capCodePoints(cleanUntrusted(ok.text).replace(/\s+/g, ' '), 200);
-    const pubContent = cleanUntrusted(`Queued (#${id}) by ${clean(author)}: ${preview} · React 👍 to vote it up`);
-    const pubSend = ctx.channel?.send({ content: pubContent, allowedMentions: { parse: [] } })
-      .then(pubMsg => {
-        const pubId = (pubMsg as { id?: string } | null | undefined)?.id;
-        if (pubId) db.setMessageId(id, pubId);
-      })
-      .catch(() => {});
-    await Promise.all([
-      pubSend,
-      interaction.reply({ content: clean(`Queued (#${id}): ${ok.text}`), flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {}),
-    ]);
-    void ctx.card?.update();
-    ctx.runNext();
+    await answerSubmitted(interaction, uid, author, submit({ userId: uid, author, text: raw }));
   }
 
   async function onCommand(interaction: ChatInputCommandInteraction): Promise<void> {
@@ -2099,9 +1856,8 @@ export function createGuildRouter(ctx: GuildContext) {
     stop(): void {
       for (const id of [...panels.keys()]) forgetPanel(id);
       promotable.clear();
-      asked.clear();
-      clearOffers();
-      pendingConfirms.clear();
+      queue.clear();
+      endOffers();
     },
   };
 }

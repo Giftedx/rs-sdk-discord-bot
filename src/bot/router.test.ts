@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import type Anthropic from '@anthropic-ai/sdk';
-import { MessageFlags, PermissionFlagsBits, type ButtonInteraction, type ModalBuilder, type ModalSubmitInteraction, type ChatInputCommandInteraction, type Message, type TextChannel } from 'discord.js';
+import {
+  ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, PermissionFlagsBits,
+  type ButtonInteraction, type ModalBuilder, type ModalSubmitInteraction, type ChatInputCommandInteraction, type Message, type TextChannel,
+} from 'discord.js';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,10 +13,13 @@ import { createBudget } from '../orchestrator/budget';
 import { openDb } from '../orchestrator/db';
 import { createWakeCoordinator } from '../orchestrator/wakes';
 import { createKeyedLock, createSemaphore } from '../shared/concurrency';
+import { continuationText, parseContinuation } from '../shared/continuation';
 import { createDeedsWatcher } from './deeds';
 import { loadBotConfig } from './config';
+import { rowDisplayText } from './executor';
 import { createQuestBook } from './quests';
 import type { GuildContext } from './guild-context';
+import { STOP_BTN_PREFIX } from './next-moves';
 import { createItemIdBook } from './receipt';
 import { drawInspection, inspectionArt, nearbyPoints } from './inspection-art';
 import { validateCardData } from '../cards/schema';
@@ -1625,5 +1631,163 @@ describe('/story', () => {
     f.db.addFeat(f.ctx.guildCfg.name, { kind: 'request' }, { user: 'Robin', userId: 'u1' });
     expect((await run(f)).content).toBe('You do not have the role that can see that.');
     expect((await run(f, true)).content).toStartWith('Done.');
+  });
+});
+
+type Shown = { id: string; content: string; components: { custom_id?: string; label?: string }[] };
+
+/**
+ * A channel with several players. `say` scripts how the model sorts the message, `answers` what it answers to a
+ * question, and the queue starts work like the executor does. `finish` ends the work that runs.
+ */
+function talk(opts: Parameters<typeof makeRouterFixture>[0] & { paused?: boolean } = {}) {
+  let sortAs = 'instruction';
+  const script = { answers: async (): Promise<string> => '{"answer":"Fine.","action":null}', sorts: 0, asked: [] as string[] };
+  const fx = makeRouterFixture({
+    ...opts,
+    anthropicCreate: async params => {
+      const { system, messages } = params as { system: string; messages: { content: string }[] };
+      const isQuestion = system.includes('<bot_guide>');
+      if (isQuestion) script.asked.push(messages[0]!.content);
+      else script.sorts++;
+      const text = isQuestion ? await script.answers() : JSON.stringify({ to_bot: sortAs !== 'none', kind: sortAs, card: null });
+      return { content: [{ type: 'text', text }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn', model: fx.ctx.cfg.smallModel };
+    },
+  });
+  const { ctx, db, router } = fx;
+  const guild = ctx.guildCfg.name;
+  if (opts.paused) db.setPaused(guild, true);
+  const lines: { id: string; author: string; isBot: boolean; text: string }[] = [];
+  const shown = new Map<string, Shown>();
+  let n = 0;
+  const nameOf = (uid: string) => uid[0]!.toUpperCase() + uid.slice(1);
+  const buttons = (rows: unknown): Shown['components'] =>
+    ((rows ?? []) as { toJSON(): { components: Shown['components'] } }[]).flatMap(r => r.toJSON().components);
+  const show = (id: string, p: { content?: string; components?: unknown }): Shown => {
+    const s = { id, content: p.content ?? '', components: buttons(p.components) };
+    shown.set(id, s);
+    lines.push({ id, author: 'rs-bot', isBot: true, text: s.content });
+    return s;
+  };
+  Object.assign(ctx.channel!, {
+    send: async (p: { content: string; components?: unknown }) => { const s = show(`bot-${++n}`, p); fx.channelSent.push(s); return { id: s.id, edit: async () => ({}) }; },
+    messages: {
+      fetch: async (id: string) => {
+        const s = shown.get(id);
+        if (!s) throw new Error('Unknown Message');
+        return { ...s, components: [{ components: s.components.map(c => ({ customId: c.custom_id })) }], edit: async (p: { content: string; components?: unknown }) => { show(id, p); } };
+      },
+    },
+  });
+  ctx.stopAutopilot = () => false;
+  ctx.runNext = () => {
+    const row = ctx.current || db.isPaused(guild) ? null : db.nextWaiting(guild);
+    if (!row) return;
+    db.startInstruction(row.id);
+    ctx.current = { row: db.getInstruction(row.id)!, abort: new AbortController(), agent: true } as unknown as GuildContext['current'];
+    void ctx.channel!.send({ content: `**Working on** (from ${row.user}): ${row.text}`, components: [new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder().setCustomId(`${STOP_BTN_PREFIX}${row.id}`).setLabel('Stop').setStyle(ButtonStyle.Danger),
+    )] });
+  };
+  const base = (uid: string, roles: string[]) => ({ user: { id: uid, username: uid }, member: { displayName: nameOf(uid), roles } });
+  return {
+    ...fx, guild, script, shown, lines,
+    /** The requests that wait or run, as "player: text". */
+    queue: () => db.listQueue(guild).map(r => `${r.user}: ${rowDisplayText(r)}`),
+    say: async (uid: string, text: string, o: { kind?: string; to?: string; ambient?: boolean; roles?: string[] } = {}) => {
+      const id = `${uid}-${++n}`;
+      const replies: Shown[] = [], reacts: string[] = [];
+      const message = {
+        id, channel: {}, author: base(uid, []).user, member: base(uid, o.roles ?? []).member,
+        ...(o.to ? { reference: { messageId: o.to } } : {}),
+        react: async (e: string) => { reacts.push(e); },
+        reply: async (p: { content: string; components?: unknown }) => { const s = show(`bot-${++n}`, p); replies.push(s); return { id: s.id, content: s.content }; },
+      } as unknown as Message;
+      sortAs = o.kind ?? 'instruction';
+      const before = lines.slice();
+      lines.push({ id, author: nameOf(uid), isBot: false, text });
+      await router.onMessage(message, text, !o.ambient, async () => before, 'rs-bot');
+      return { id, message, replies, reacts };
+    },
+    press: async (uid: string, customId: string, o: { on?: string; roles?: string[] } = {}) => {
+      const replies: Shown[] = [], updates: Shown[] = [], modals: string[] = [];
+      const on = o.on ? shown.get(o.on) : undefined;
+      await router.onButton({
+        customId, ...base(uid, o.roles ?? []), isButton: () => true, message: on && { id: on.id, content: on.content },
+        reply: async (p: { content: string }) => { replies.push({ id: '', content: p.content, components: [] }); },
+        update: async (p: { content?: string; components?: unknown }) => { updates.push({ id: '', content: p.content ?? '', components: buttons(p.components) }); },
+        showModal: async (m: ModalBuilder) => { modals.push(JSON.stringify(m.toJSON())); },
+      } as unknown as ButtonInteraction);
+      return { replies, updates, modals };
+    },
+    command: async (uid: string, name: string, options: Record<string, unknown> = {}, roles: string[] = []) => {
+      const replies: Shown[] = [];
+      const get = (k: string) => options[k] ?? null;
+      await router.onCommand({
+        commandName: name, ...base(uid, roles), options: { getString: get, getInteger: get, getBoolean: get },
+        reply: async (p: { content: string; components?: unknown }) => { replies.push({ id: '', content: p.content, components: buttons(p.components) }); },
+      } as unknown as ChatInputCommandInteraction);
+      return replies;
+    },
+    finish: (outcome: string, summary = 'Half done.') => {
+      const { row } = ctx.current!;
+      const before = parseContinuation(row.text);
+      const root = before?.rootId ?? row.id;
+      ctx.current = null;
+      db.finishInstruction(row.id, outcome === 'stopped' ? 'stopped' : 'done', summary, 0);
+      db.saveRequestOutcome(row.id, root, outcome);
+      const receipt = show(`result-${row.id}`, { content: `**${outcome}** (from ${row.user}): ${row.text}\n${summary}` }).id;
+      db.linkReceipt(row.id, receipt);
+      if (outcome === 'continuing') {
+        db.enqueueInstruction(guild, row.user, continuationText({ rootId: root, step: (before?.step ?? 0) + 1, maxSteps: 6, request: before?.request ?? row.text, lastSummary: summary }), 'continue', { userId: row.userId });
+      }
+      return { id: row.id, receipt };
+    },
+  };
+}
+
+test('a request that starts at once gets no notice to vote on, and one that waits does', async () => {
+  const t = talk();
+  const bank = await t.press('mia', CHECK_BANK_BTN_ID);
+  expect(bank.replies.map(r => r.content)).toEqual([`I start now: ${CHECK_BANK_INSTRUCTION}\nPress **Bank** again after I get there.`]);
+  expect(t.channelSent.map(c => c.content)).toEqual([`**Working on** (from Mia): ${CHECK_BANK_INSTRUCTION}`]);
+  const [copper] = await t.command('sam', 'queue', { instruction: 'mine copper' });
+  expect(copper!.content).toBe('Queued (#2): mine copper');
+  expect(t.channelSent.at(-1)!.content).toBe('Queued (#2) by Sam: mine copper · React 👍 to vote it up');
+  t.db.close();
+});
+
+describe('offers', () => {
+  const offer = async () => '{"answer":"I have an idea.","action":"try the gate"}';
+
+  test('a request ends the offer of its own player and leaves the offers of others open', async () => {
+    const t = talk({ paused: true });
+    t.script.answers = offer;
+    const bob = await t.say('bob', 'any idea how we get in?', { kind: 'question' });
+    expect(bob.replies[0]!.content).toEndWith('Shall I try the gate?');
+    const eve = await t.say('eve', 'any idea how we get in?', { kind: 'question' });
+    // The same offer to two players. Three more ask for something, each in another way.
+    await t.say('alice', 'chop logs');
+    await t.press('mia', CHECK_BANK_BTN_ID);
+    await t.say('eve', 'mine iron');
+    await t.command('sam', 'queue', { instruction: 'mine copper' });
+    await t.say('bob', 'yes', { to: bob.replies[0]!.id });
+    expect(t.queue()).toEqual(['Alice: chop logs', `Mia: ${CHECK_BANK_INSTRUCTION}`, 'Eve: mine iron', 'Sam: mine copper', 'Bob: try the gate']);
+    const again = await t.say('eve', 'yes', { to: eve.replies[0]!.id });
+    expect(again.replies[0]!.content).toContain('what you want me to do');
+    t.db.close();
+  });
+
+  test('an offer that is being written holds when others ask for something, and not when its own player does', async () => {
+    const t = talk({ paused: true });
+    t.script.answers = async () => { await t.say('alice', 'chop logs'); return offer(); };
+    const bob = await t.say('bob', 'any idea how we get in?', { kind: 'question' });
+    await t.say('bob', 'yes', { to: bob.replies[0]!.id });
+    expect(t.queue()).toEqual(['Alice: chop logs', 'Bob: try the gate']);
+    t.script.answers = async () => { await t.say('sam', 'mine copper'); return offer(); };
+    const sam = await t.say('sam', 'any idea how we get in?', { kind: 'question' });
+    await t.say('sam', 'yes', { to: sam.replies[0]!.id });
+    expect(t.queue()).toEqual(['Alice: chop logs', 'Bob: try the gate', 'Sam: mine copper']);
+    t.db.close();
   });
 });
