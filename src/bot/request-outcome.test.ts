@@ -336,6 +336,12 @@ describe('checkCompletion proves the short requests that players write', () => {
     expect(run('walk to the nearest bank and open it', {}, at(3185, 3440))?.finishStatus).toBe('unverified');
   });
 
+  test('a word that JavaScript knows is a plain word', () => {
+    for (const request of ['go to constructor', 'go to the __proto__ bank', 'talk to constructor', 'enter the constructor cave', 'get 5 constructor xp', 'train constructor']) {
+      expect([request, run(request, {}, empty)?.finishStatus]).toEqual([request, 'unverified']);
+    }
+  });
+
   test('a timer keeps its time, and the AI reports it', () => {
     const ask = (request: string) => judgeRequest(request, { gainedItems: {}, bank: {} } as unknown as RunningInstruction, null, empty, noQuests, { ...done, changedBy: 'set_timer' });
     for (const request of ['remind me in 10 minutes to check the furnace', 'set a timer for 2 hours']) expect([request, ask(request)]).toEqual([request, { correction: null, proof: [] }]);

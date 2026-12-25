@@ -251,12 +251,12 @@ function leftover(parts: string[], i: number, f: Facts): string | null {
 /** The most tiles between the account and the stand tile of a bank that still count as "at the bank". */
 const AT_BANK_TILES = 10;
 const AT_TILE = 3;
-const PLACE_NICKNAMES: Record<string, string> = {
+const PLACE_NICKNAMES = new Map(Object.entries({
   ardy: 'ardougne', fally: 'falador', cammy: 'camelot', lumby: 'lumbridge', barb: 'barbarian', edge: 'edgeville', wiz: 'wizards', tav: 'taverley',
-};
+}));
 // "seers" and "seers' village" both mean the bank "Seers' Village".
 const stems = (s: string) => normalize(s).replace(/[()]/g, ' ').split(' ').filter(w => w && !/^(?:village|the|town|city|of)$/.test(w))
-  .map(w => (PLACE_NICKNAMES[w] ?? w).replace(/'?s?'?$/, ''));
+  .map(w => (PLACE_NICKNAMES.get(w) ?? w).replace(/'?s?'?$/, ''));
 /** The banks that a player can mean: "varrock west" gives one, "varrock" gives two and no words give all. */
 const namedBanks = (place: string) => {
   const words = stems(place);
