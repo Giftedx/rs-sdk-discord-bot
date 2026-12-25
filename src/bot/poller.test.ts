@@ -262,6 +262,14 @@ describe('createGuildPoller', () => {
     fx.poller.tick();
     expect(fx.wakeTicks.at(-1)?.hasFood).toBe(false);
 
+    // Nightshade, a rock cake and a poorly cooked karambwan have the option "Eat" too, but they hurt.
+    fx.setState(makeWorldState({
+      inventory: [[2398, 'Nightshade'], [2379, 'Rock cake'], [3146, 'Cooked karambwan']].map(([id, name], slot) =>
+        ({ slot, id: id as number, name: name as string, count: 1, optionsWithIndex: [{ text: 'Eat', opIndex: 1 }] })),
+    }));
+    fx.poller.tick();
+    expect(fx.wakeTicks.at(-1)?.hasFood).toBe(false);
+
     // Inventory lacking optionsWithIndex metadata -> hasFood omitted (undefined).
     fx.setState(makeWorldState({
       inventory: [{ slot: 0, id: 995, name: 'Coins', count: 50 }],

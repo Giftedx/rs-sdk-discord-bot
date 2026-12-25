@@ -117,7 +117,8 @@ const wildyLevel = (x: number, z: number, plane = 0): number => {
 const HARMFUL_FOOD = /^(?:nightshade|rock cake)$/;
 /** Its name is "Cooked karambwan" too, but it is poorly cooked and poisons for 5 HP (poison_karambwan.rs2). */
 const POOR_KARAMBWAN_ID = 3146;
-const canConsume = (item: InventoryItem): boolean => {
+/** The bot asks this too, before it leaves a hurt account in a fight (src/bot/poller.ts). */
+export const canConsume = (item: Pick<InventoryItem, 'id' | 'name' | 'optionsWithIndex'>): boolean => {
   const key = item.name.toLowerCase();
   if (HARMFUL_FOOD.test(key) || item.id === POOR_KARAMBWAN_ID) return false;
   if (item.optionsWithIndex.some(o => /^eat$/i.test(o.text))) return true;

@@ -1,5 +1,6 @@
 // Per-guild state polling tick: state snapshots, event diffing, death-frame preservation,
 // seen-window tracking, wake scheduling, and frame capture lifecycle.
+import { canConsume } from '../box/protections';
 import { compactState, type CompactState } from '../events/compact';
 import { createDeathEnricher, diffStates, guessKiller } from '../events/diff';
 import { createQuestWatcher } from '../events/quest';
@@ -30,13 +31,14 @@ const LOG_LINES: Partial<Record<WakeEventKind, string>> = {
   low_hp: '❤️ Our health is low.',
 };
 
+/** Whether the running job can eat something from the bag. `undefined`: the game did not say what an item can do. */
 function hasEdibleFood(s: BotWorldState): boolean | undefined {
   if (s.inventory.length === 0) return false;
   let hasOptionsMeta = false;
   for (const it of s.inventory) {
     if (!Array.isArray(it.optionsWithIndex)) continue;
     hasOptionsMeta = true;
-    if (it.optionsWithIndex.some(op => /^eat$/i.test(op.text.trim()))) return true;
+    if (canConsume(it)) return true;
   }
   return hasOptionsMeta ? false : undefined;
 }
