@@ -791,6 +791,7 @@ describe('the troubleshooting table of running-the-bot.md', () => {
     ['src/bot/main.ts', 'Discord does not accept DISCORD_TOKEN'],
     ['src/bot/main.ts', 'start refused: cannot open the database '],
     ['src/bot/main.ts', 'Discord login failed ('],
+    ['src/bot/config.ts', 'the bot does not know the setting '],
   ];
 
   test('holds the words of each line that asks the operator to act', () => {

@@ -1264,6 +1264,19 @@ describe('runBot lifecycle, routing, and resilience', () => {
     expect(existsSync(join(dataDir, 'bot.lock'))).toBe(false);
   });
 
+  test('the start line shows the monthly cap, and an unknown setting gets one warning with its name only', async () => {
+    const ctx = makeDeps();
+    writeFileSync(join(ctx.deps.root!, '.env.example'), '#AI_MODEL=claude-sonnet-5-5\n#AI_MONTHLY_CAP_USD=30\n#DISCORD_TOKEN=\n#DISCORD_CHANNEL_ID=\n#DISCORD_ALLOWED_ROLE_ID=\n');
+    ctx.deps.env = { ...ctx.deps.env, AI_MONTHLY_CAP: 'five-dollars' };
+    const handle = await runBot(ctx.deps);
+    expect(ctx.logs.find(l => l.includes('guild(s), model'))).toContain('1 guild(s), model claude-sonnet-5-5, escalation off, effort medium, monthly cap $30.00, jobs up to 15 min');
+    expect(ctx.logs.filter(l => l.includes('does not know the setting'))).toEqual([
+      expect.stringContaining('warning: the bot does not know the setting AI_MONTHLY_CAP, so it has no effect. Did you mean AI_MONTHLY_CAP_USD?'),
+    ]);
+    expect(ctx.logs.join('\n')).not.toContain('five-dollars');
+    await handle.shutdown(0);
+  });
+
   test('a DATA_DIR that cannot be made is refused in one line that names it', async () => {
     const ctx = makeDeps();
     const file = join(ctx.deps.root!, 'a-file');

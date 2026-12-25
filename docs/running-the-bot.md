@@ -133,6 +133,7 @@ BOX_USER=rsbox
 | `start refused: Discord does not accept DISCORD_TOKEN` (exit 2) | The token is wrong, or somebody replaced it. In the [developer portal](https://discord.com/developers/applications), use **Bot > Reset Token**. Put the new token in the environment file of the bot, then start the bot again. |
 | `start refused: cannot open the database <file>` (exit 2) | Do the step that the line names: install the newer build again, [restore a backup](deploy-server.md#restore-a-backup), or give the file back to the user that runs the bot. Do not delete the file: it holds the queue, the story and the spend. |
 | `Discord login failed (<reason>); try <n> in <s> s` | The bot waits for Discord. It tries again, at most 60 s apart, until the login works. For `HTTP 5xx` or `no answer in time`, look at <https://discordstatus.com>. For `EAI_AGAIN` or `ENOTFOUND`, check the DNS of the server. |
+| `the bot does not know the setting <name>` | The name is misspelled or old, so the setting has no effect. Take the name from the [settings reference](#settings-reference), or delete the line from the environment file. Only names that start with `AI_` or `DISCORD_` get this warning. |
 | `/help` is missing | Check the channel, `applications.commands` scope and `DISCORD_REGISTER_SLASH_COMMANDS`. Check the log for `slash command registration failed`. |
 | The bot answers mentions only | Check `DISCORD_READ_ALL` and **Message Content Intent**. If Discord refuses that intent at login, the bot retries without it. Mention the bot user directly. |
 | The status card stays unpinned | Check **Pin Messages**, **Read Message History** and space for a pin. After 50 newer messages, a restart can create a new card if the old one has no pin. |
@@ -217,9 +218,9 @@ The bot [estimates spend](../src/agent/spend.ts) from token counts. The [budget]
 | `AI_CONTINUE_MAX_USD` | | `1.5` | Continuation threshold (0 to 100 USD). The first step uses `AI_MAX_INSTRUCTION_USD`. A continuation needs at least $0.10 left after earlier steps. Its limit is the smaller of the balance and `AI_MAX_INSTRUCTION_USD`. |
 | `AI_MAX_JOB_MIN` | | `15` | Longest job timeout in minutes (1 to 60). |
 | `NOTES_REVIEW_HOUR_UTC` | | unset | UTC hour (0 to 23) for the daily notes review. It uses `ESCALATION_MODEL` when available and only the tools in `REVIEW_TOOLS`. |
-| `AI_MONTHLY_CAP_USD` | | `30` | Monthly UTC spend cap across all guilds (0 to 10000). At 80% of a guild share or the cap, the loop drops to `SMALL_MODEL` with no escalation. |
+| `AI_MONTHLY_CAP_USD` | | `30` | Monthly UTC spend cap across all guilds (0 to 10000). The first line of the log shows it. At 80% of a guild share or the cap, the loop drops to `SMALL_MODEL` with no escalation. |
 | `SPEND_RESET_DAY` | | `1` | Day of the month (1 to 28) when the spend period resets. |
-| `ESCALATION_MODEL` | | `claude-opus-5-5` | Model used after `escalate` and for trigger wakes (`low_hp`, `death`). Set `none` to disable escalation. |
+| `ESCALATION_MODEL` | | `claude-opus-5-5` | Model used after `escalate` and for trigger wakes (`low_hp`, `death`). Set `off` or `none` to disable escalation. |
 | `SMALL_MODEL` | | `claude-haiku-5-5` | Model that filters channel messages and answers short questions. |
 
 ### Message handling

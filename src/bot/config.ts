@@ -1,6 +1,7 @@
 // Settings of the Discord bot. Error messages name the variable only, never a value.
 import { readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
+import { editDistance } from '../agent/world-data';
 import { parseNotesReviewHour } from '../orchestrator/wakes';
 import {
   absPath, access, checkDemo, ConfigError, DEFAULT_MAX_JOB_MIN, int, loadConfig, MAX_JOB_MIN, num, parseBoolFlag,
@@ -99,9 +100,9 @@ export function loadBotConfig(
   if (!EFFORTS.includes(effort)) throw new ConfigError(`AI_EFFORT must be one of ${EFFORTS.join(', ')}`);
   const model = env.AI_MODEL || 'claude-sonnet-5-5';
   if (!/^[a-z0-9.-]+$/.test(model)) throw new ConfigError('AI_MODEL must be a model ID');
-  // ESCALATION_MODEL=none turns escalation off.
+  // ESCALATION_MODEL=off or none turns escalation off.
   const escRaw = env.ESCALATION_MODEL || 'claude-opus-5-5';
-  const escalationModel = escRaw === 'none' ? null : escRaw;
+  const escalationModel = /^(off|none)$/i.test(escRaw) ? null : escRaw;
   const smallModel = env.SMALL_MODEL || 'claude-haiku-5-5';
   if (!/^[a-z0-9.-]+$/.test(smallModel)) throw new ConfigError('SMALL_MODEL must be a model ID');
   if (escalationModel !== null && !/^[a-z0-9.-]+$/.test(escalationModel)) throw new ConfigError('ESCALATION_MODEL must be a model ID');
@@ -236,6 +237,21 @@ export function loadBotConfig(
     cards,
     gamelink,
   };
+}
+
+/**
+ * One warning for each AI_ or DISCORD_ variable that .env.example does not list. A test keeps that
+ * file in step with the code. Other prefixes stay out: each guild picks its own passwordEnv name.
+ */
+export function unknownSettings(env: Record<string, string | undefined>, envExample: string): string[] {
+  const known = [...envExample.matchAll(/^#?\s*([A-Z][A-Z0-9_]+)=/gm)].map(m => m[1]!);
+  // A missing end (AI_MONTHLY_CAP) or an extra start (AI_SMALL_MODEL) first, then up to 3 wrong letters.
+  const nearest = (name: string) => known.find(k => k.startsWith(name) || name.endsWith(k))
+    ?? [1, 2, 3].flatMap(d => known.filter(k => editDistance(name, k, d) <= d))[0];
+  return Object.keys(env).filter(name => /^(AI|DISCORD)_/.test(name) && !known.includes(name)).map(name => {
+    const near = nearest(name);
+    return `warning: the bot does not know the setting ${name}, so it has no effect.${near ? ` Did you mean ${near}?` : ''}`;
+  });
 }
 
 /** The UTC hour of the daily recap when DISCORD_RECAP_HOUR_UTC is unset or empty. */

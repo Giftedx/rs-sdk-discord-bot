@@ -5,7 +5,7 @@
 // Start: bun src/bot/main.ts (docs/running-the-bot.md).
 import Anthropic from '@anthropic-ai/sdk';
 import { Client, DiscordjsErrorCodes, Events, SlashCommandBuilder, type Interaction, type Message } from 'discord.js';
-import { chmodSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { ACCOUNT_LIMIT_SUMMARY } from '../agent/api-errors';
 import { createKnowledgePack, waitKnowledgeReady } from '../agent/knowledge';
@@ -29,7 +29,7 @@ import { sdNotify, startWatchdog, type WatchdogHandle } from '../shared/sd-notif
 import { shouldFastSkipAmbient, type ChannelLine } from './addressee';
 import { discordClientOptions } from './client-options';
 import { startDiscordArt } from './discord-art';
-import { boxLockKey, loadBotConfig, type BotConfig } from './config';
+import { boxLockKey, loadBotConfig, unknownSettings, type BotConfig } from './config';
 import { watchModelCalls } from './model-watch';
 import { isPermanentDiscordError, startGuild, type Guild } from './guild';
 import { isResting } from './idle-logout';
@@ -912,7 +912,9 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
   }
 
   try {
-    log(`${cfg.guilds.length} guild(s), model ${cfg.model}, effort ${cfg.effort}, jobs up to ${cfg.maxJobMin} min${cfg.notesReviewHourUtc !== null ? `, notes review ${cfg.notesReviewHourUtc}:00 UTC` : ''}${cfg.escalationModel ? `, escalation ${cfg.escalationModel}` : ''}`);
+    log(`${cfg.guilds.length} guild(s), model ${cfg.model}, escalation ${cfg.escalationModel ?? 'off'}, effort ${cfg.effort}, monthly cap $${cfg.monthlyCapUsd.toFixed(2)}, jobs up to ${cfg.maxJobMin} min${cfg.notesReviewHourUtc !== null ? `, notes review ${cfg.notesReviewHourUtc}:00 UTC` : ''}`);
+    const settingsList = join(root, '.env.example');
+    if (existsSync(settingsList)) unknownSettings(env, readFileSync(settingsList, 'utf8')).forEach(log);
     await lifecycle.trackStartup((async () => {
       if (cfg.gamelink) {
         if (straySplitPasswords.names.length > 0) {
