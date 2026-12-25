@@ -390,9 +390,30 @@ describe('the message of a request across stops and restarts', () => {
       expect(b.said).toEqual([{ id: a.said[0]!.id, text: `**Restarted** (from sam): ${waits}`, buttons: [] }]);
       expect(b.db.getInstruction(id)!.status).toBe('waiting');
       second.setPaused(false);
-      await waitFor(() => b.said.length === 2, 'the new work message');
-      expect(b.said[1]!.text).toBe('**Working on** (from sam): chop 20 oak logs');
+      await waitFor(() => b.said.length === 3, 'the new work message');
+      expect(b.said.slice(1)).toEqual([
+        { id: expect.stringMatching(/^b-/), text: '**Working on** (from sam): chop 20 oak logs', buttons: ['Stop'] },
+        { id: a.said[0]!.id, text: '**Restarted** (from sam): chop 20 oak logs\nI go on with this request below.', buttons: [] },
+      ]);
     } finally { await second.stop(); b.db.close(); }
+  });
+
+  test('a cut request that somebody takes out of the queue during a pause does not promise to go on', async () => {
+    const a = boot(':memory:', 'a', { betaCreate: endless });
+    const id = ask(a.db, a.guildName);
+    a.db.startInstruction(id);
+    a.db.setSeen(a.guildName, 'working', { row: id, message: 'old' });
+    a.db.recoverAfterRestart();
+    a.db.setPaused(a.guildName, true);
+    const guild = await a.start();
+    expect(a.said).toEqual([{ id: 'old', text: expect.stringContaining('goes on when an operator resumes me'), buttons: [] }]);
+    a.db.cancelWaiting(id);
+    ask(a.db, a.guildName, 'mine copper');
+    guild.setPaused(false);
+    await waitFor(() => a.said.length === 3, 'the end of the cut request');
+    expect(a.said[2]).toEqual({ id: 'old', text: '**Stopped** (from sam): chop 20 oak logs\nRemoved from the queue.', buttons: [] });
+    await guild.stop();
+    a.db.close();
   });
 
   test('a result that is saved while the bot stops arrives as text, without a wait for a picture', async () => {
@@ -626,6 +647,29 @@ describe('the message of a request across stops and restarts', () => {
     await waitFor(() => a.said.length > 0, 'the new work message');
     expect(a.said[0]!.text).toStartWith('**Working on** (from sam): chop 20 oak logs');
     expect(a.logs.some(l => l.includes('was not changed: Discord is down'))).toBe(true);
+    await guild.stop();
+    a.db.close();
+  });
+
+  test('a message that Discord did not change at the start loses its Stop button when the request runs again', async () => {
+    const a = boot(':memory:', 'a', { betaCreate: endless });
+    const id = ask(a.db, a.guildName);
+    a.db.startInstruction(id);
+    a.db.setSeen(a.guildName, 'working', { row: id, message: 'old' });
+    a.db.recoverAfterRestart();
+    const edit = a.channel.messages.edit.bind(a.channel.messages) as unknown as (id: string, p: unknown) => Promise<unknown>;
+    let refused = 0;
+    Object.assign(a.channel.messages, { edit: async (message: string, p: unknown) => {
+      if (!refused++) throw new Error('500 Internal Server Error');
+      return edit(message, p);
+    } });
+    const guild = await a.start();
+    await waitFor(() => a.said.length === 2, 'both messages');
+    expect(a.said).toEqual([
+      { id: expect.stringMatching(/^a-/), text: '**Working on** (from sam): chop 20 oak logs', buttons: ['Stop'] },
+      { id: 'old', text: '**Restarted** (from sam): chop 20 oak logs\nI go on with this request below.', buttons: [] },
+    ]);
+    expect(working(a.db, a.guildName)).toEqual({ row: id, message: a.said[0]!.id });
     await guild.stop();
     a.db.close();
   });
