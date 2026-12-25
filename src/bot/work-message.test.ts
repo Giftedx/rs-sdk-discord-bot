@@ -70,12 +70,13 @@ describe('deliverResult', () => {
   test('a refused picture stays out, and a refused call leaves the result in its message or for a later try', async () => {
     const done = { content: 'the result', components: [], files: ['card'], allowedMentions: { parse: [] } } as unknown as Parameters<typeof deliverResult>[2];
     const call = { ...done, content: 'the call' };
-    /** The ways that Discord takes, as "send" or "edit" and "+" for a picture. `gone`: somebody deleted the message. */
-    const tried = async (takes: string[], o: { call?: boolean; msg?: boolean; gone?: boolean }) => {
+    /** The ways that Discord takes, as "send" or "edit" and "+" for a picture. `gone`: somebody deleted the message. `never`: it takes no call at all. */
+    const tried = async (takes: string[], o: { call?: boolean; msg?: boolean; gone?: boolean; never?: boolean }) => {
       const tries: string[] = [];
       const way = (kind: string, id: string) => async (p: { content?: unknown; files?: readonly unknown[] }) => {
         const name = `${kind}${p.files?.length ? '+' : ''}`;
         tries.push(`${name} ${p.content}`);
+        if (o.never && p.content === 'the call') throw Object.assign(new Error('Cannot reply without permission to read message history'), { code: 160002, status: 400 });
         if (!takes.includes(name)) throw Object.assign(new Error('refused'), o.gone && kind === 'edit' ? { code: 10008 } : {});
         return { id };
       };
@@ -86,6 +87,8 @@ describe('deliverResult', () => {
     expect(await tried(['send'], { call: true, msg: true })).toEqual(['new', 'send+ the call', 'send the call']);
     expect(await tried(['edit'], { call: true, msg: true })).toEqual(['old', 'send+ the call', 'send the call', 'edit+ the result', 'edit the result']);
     expect(await tried([], { call: true })).toEqual([undefined, 'send+ the call', 'send the call']);
+    expect(await tried(['send+'], { call: true, never: true })).toEqual(['new', 'send+ the call', 'send the call', 'send+ the result']);
+    expect(await tried(['send+'], { call: true, never: true, msg: true })).toEqual(['new', 'send+ the call', 'send the call', 'edit+ the result', 'edit the result', 'send+ the result']);
     expect(await tried(['edit+'], { msg: true })).toEqual(['old', 'edit+ the result']);
     expect(await tried(['send'], { msg: true })).toEqual(['new', 'edit+ the result', 'edit the result', 'send+ the result', 'send the result']);
     expect(await tried(['send+'], { msg: true, gone: true })).toEqual(['new', 'edit+ the result', 'send+ the result']);

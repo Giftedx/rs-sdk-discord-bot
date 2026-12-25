@@ -61,19 +61,25 @@ export interface EditableMessage {
  * new message. Pictures that Discord refuses stay out. Returns the ID of the message that shows the result.
  */
 export async function deliverResult(msg: EditableMessage | null, ch: TextChannel, done: ResultMessage, log: (line: string) => void, call: MessageCreateOptions | null = null): Promise<string | undefined> {
+  let refused = false;
   const attempt = async <P extends { files?: readonly unknown[] }>(what: string, p: P, way: (p: P) => Promise<string>): Promise<string | undefined> => {
     try {
       return await way(p);
     } catch (err) {
       log(`${what} failed: ${errText(err)}`);
-      return cardIsGone(err) || !p.files?.length ? undefined : way({ ...p, files: [] }).catch(() => undefined);
+      if (p.files?.length && !cardIsGone(err)) return attempt(what, { ...p, files: [] }, way);
+      const status = (err as { status?: number } | null)?.status ?? 0;
+      refused = status >= 400 && status < 500;
+      return undefined;
     }
   };
   const send = (p: MessageCreateOptions) => ch.send(p).then(m => m.id);
   const called = call && await attempt('send', call, send);
   if (called) return called;
-  if (!msg) return call ? undefined : attempt('send', done, send);
-  return await attempt('edit', done, p => msg.edit({ ...p, attachments: [] }).then(() => msg.id)) ?? attempt('send', call ?? done, send);
+  // Without the right to read older messages, Discord takes no reply at all. The result must not wait for that.
+  const next = refused ? done : call ?? done;
+  if (!msg) return next === call ? undefined : attempt('send', done, send);
+  return await attempt('edit', done, p => msg.edit({ ...p, attachments: [] }).then(() => msg.id)) ?? attempt('send', next, send);
 }
 
 /** A player who asked this long ago can be in another channel, or in another app. */
