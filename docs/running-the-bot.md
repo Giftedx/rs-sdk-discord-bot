@@ -130,6 +130,7 @@ BOX_USER=rsbox
 | The local stack fails to start | Check the ports and the [log for the failed part](development.md#local-stack). |
 | `No usable sandbox!` | Follow the [Chromium checks](development.md#tests-that-launch-chromium). Keep the sandbox on. |
 | `start refused: another bot runs` (exit 2) | Check the PID in the log. Stop the other instance before you retry. A dead process leaves a lock the bot can reclaim. |
+| `Discord login failed (<reason>); try <n> in <s> s` | The bot waits for Discord. It tries again, at most 60 s apart, until the login works. For `HTTP 5xx` or `no answer in time`, look at <https://discordstatus.com>. For `EAI_AGAIN` or `ENOTFOUND`, check the DNS of the server. |
 | `/help` is missing | Check the channel, `applications.commands` scope and `DISCORD_REGISTER_SLASH_COMMANDS`. Check the log for `slash command registration failed`. |
 | The bot answers mentions only | Check `DISCORD_READ_ALL` and **Message Content Intent**. If Discord refuses that intent at login, the bot retries without it. Mention the bot user directly. |
 | The status card stays unpinned | Check **Pin Messages**, **Read Message History** and space for a pin. After 50 newer messages, a restart can create a new card if the old one has no pin. |

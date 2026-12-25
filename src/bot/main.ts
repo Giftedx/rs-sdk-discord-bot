@@ -51,6 +51,11 @@ const PSS_SPIKE_MB = 2_048;
 const SNAPSHOT_KEEP_MS = 7 * 24 * 3_600_000;
 const EVENT_KEEP_MS = 14 * 24 * 3_600_000;
 const SHUTDOWN_CAP_MS = 28_000;
+const LOGIN_DELAY_MS = 5_000;
+const LOGIN_DELAY_MAX_MS = 60_000;
+// Longer than one login try plus the delay after it. discord.js gives up on a try after at most
+// 165 s: 4 REST requests of 15 s, then 30 s, 60 s and 15 s for the steps of the gateway.
+const LOGIN_EXTEND_MS = 300_000;
 const HISTORY_LINES = 8;
 const HISTORY_SEED_RETRY_MS = 30_000;
 
@@ -223,17 +228,27 @@ export interface BotMainDeps {
   healthPollMs?: number;
   shutdownCapMs?: number;
   gamelinkRetry?: { deadlineMs?: number; delayMs?: number };
-  discordLoginRetry?: { deadlineMs?: number; delayMs?: number };
+  /** The wait between two tries of the Discord login. */
+  loginSleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   revisionFs?: { read(p: string): string; remove(p: string): void };
   now?: () => number;
 }
 
 const TRANSIENT_NET_RE = /EAI_AGAIN|ENOTFOUND|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|UND_ERR_CONNECT_TIMEOUT|socket hang up|fetch failed/i;
 
-/** True for a DNS or socket error that can go away by itself (not a bad token or a refused intent). */
+const isTimeoutError = (err: unknown) => ['AbortError', 'TimeoutError'].includes((err as Error | null)?.name ?? '');
+
+/** True for a DNS or socket error, no answer in time, or an HTTP 5xx: it can go away by itself (not a bad token or a refused intent). */
 export function isTransientNetworkError(err: unknown): boolean {
-  const code = (err as { code?: unknown } | null)?.code;
-  return (typeof code === 'string' && TRANSIENT_NET_RE.test(code)) || TRANSIENT_NET_RE.test(errText(err));
+  const { code, status } = (err ?? {}) as { code?: unknown; status?: unknown };
+  return (typeof status === 'number' && status >= 500) || isTimeoutError(err)
+    || (typeof code === 'string' && TRANSIENT_NET_RE.test(code)) || TRANSIENT_NET_RE.test(errText(err));
+}
+
+function loginFailure(err: unknown): string {
+  const status = (err as { status?: unknown } | null)?.status;
+  if (typeof status === 'number') return `HTTP ${status} ${errText(err)}`;
+  return isTimeoutError(err) ? 'no answer in time' : errText(err);
 }
 
 function collectStraySplitPasswords(
@@ -359,6 +374,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
   const exit = deps.exit ?? (code => process.exit(code));
   const writeErr = deps.writeErr ?? (line => console.error(line));
   const nowFn = deps.now ?? Date.now;
+  const notifySystemd = deps.notify ?? ((state: string) => sdNotify(state, { env }));
 
   let cfg: BotConfig;
   try {
@@ -1050,18 +1066,20 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
           markSessionEstablished = attachHandlers(discord);
         }
         clientFresh = false;
+        // TimeoutStartSec=180 would end the wait for Discord, so each try asks systemd for more time.
+        notifySystemd(`EXTEND_TIMEOUT_USEC=${LOGIN_EXTEND_MS * 1000}`);
         await discord.login(cfg.discordToken);
       };
-      // A short DNS or network outage at start (29 Nov 2026: EAI_AGAIN for 2 min) must not stop
-      // the bot: 3 fast exits use up StartLimitBurst and systemd then stops restarting it.
-      // The deadline stays inside TimeoutStartSec=180 after the 120 s gamelink wait.
-      const loginDelayMs = deps.discordLoginRetry?.delayMs ?? 5_000;
+      // An outage at start (29 Nov 2026: EAI_AGAIN for 2 min) must not stop the bot: 3 fast exits
+      // use up StartLimitBurst and systemd then stops restarting it. So it tries until Discord is back.
+      const loginDelay = (n: number) => Math.min(LOGIN_DELAY_MS * 2 ** (n - 1), LOGIN_DELAY_MAX_MS);
       const login = () => retryUntil(loginOnce, {
-        deadlineMs: deps.discordLoginRetry?.deadlineMs ?? 45_000,
-        delayMs: loginDelayMs,
+        deadlineMs: Infinity,
+        delayMs: loginDelay,
+        sleep: deps.loginSleep,
         signal: lifecycle.startupSignal,
         shouldRetry: err => !lifecycle.isShuttingDown() && isTransientNetworkError(err),
-        onRetry: (err, n) => log(`Discord login failed (${errText(err)}); try ${n + 1} in ${Math.round(loginDelayMs / 1000)} s`),
+        onRetry: (err, n) => log(`Discord login failed (${loginFailure(err)}); try ${n + 1} in ${loginDelay(n) / 1000} s`),
       });
       try {
         await login();
@@ -1274,7 +1292,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
 
   // Start ticker and READY=1 only after discord.login AND ClientReady/attach complete.
   ticker = setInterval(tick, deps.tickMs ?? TICK_MS);
-  (deps.notify ?? (s => sdNotify(s, { env })))('READY=1');
+  notifySystemd('READY=1');
   watchdog = deps.startWatchdog
     ? deps.startWatchdog(() => !lifecycle.isShuttingDown())
     : startWatchdog({ env, onTick: () => !lifecycle.isShuttingDown() });

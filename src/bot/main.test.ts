@@ -1,7 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
-import { Events, type Client } from 'discord.js';
+import { DefaultRestOptions, DefaultWebSocketManagerOptions, Events, type Client } from 'discord.js';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -178,7 +178,8 @@ function makeDeps(over: Partial<BotMainDeps> & {
       clients.push(c);
       return c as unknown as Client;
     },
-    notify: s => { notifications.push(s); return true; },
+    // Each login try also asks systemd for more time: the C11 outage test pins that.
+    notify: s => { if (!s.startsWith('EXTEND_TIMEOUT_USEC=')) notifications.push(s); return true; },
     startWatchdog: () => ({ stop: () => { watchdogStopped = true; } }),
     exit: code => { exits.push(code); },
     writeErr: l => logs.push(l),
@@ -330,25 +331,62 @@ describe('runBot lifecycle, routing, and resilience', () => {
     expect(ctx2.clients).toHaveLength(1);
   });
 
-  test('C11: a network error at login (DNS EAI_AGAIN) retries with a new client instead of stopping the bot', async () => {
+  test('C11: an outage at login (DNS, HTTP 5xx, no answer) is waited out with a new client for each try, however long it takes', async () => {
+    const http503 = Object.assign(new Error('Service Unavailable'), { name: 'HTTPError', status: 503 });
+    const failures = [
+      Object.assign(new Error('getaddrinfo EAI_AGAIN discord.com'), { code: 'EAI_AGAIN' }),
+      http503,
+      new DOMException('The operation was aborted.', 'AbortError'),
+      new DOMException('The operation timed out.', 'TimeoutError'),
+      http503,
+      http503,
+    ];
+    const sent: string[] = [];
+    const waits: number[] = [];
     let tries = 0;
     const ctx = makeDeps({
-      discordLoginRetry: { deadlineMs: 1_000, delayMs: 1 },
+      notify: s => { sent.push(s); return true; },
+      loginSleep: async ms => { waits.push(ms); },
       loginFn: async c => {
-        tries++;
-        if (tries <= 2) throw Object.assign(new Error('getaddrinfo EAI_AGAIN discord.com'), { code: 'EAI_AGAIN' });
+        const err = failures[tries++];
+        if (err) throw err;
         c.emit(Events.ClientReady, c);
       },
     });
     const h = await runBot(ctx.deps);
-    expect(tries).toBe(3);
-    expect(ctx.clients).toHaveLength(3);
-    expect(ctx.clients.slice(0, 2).every(c => c.destroyed)).toBe(true);
-    expect(ctx.clients.map(c => c.contentIntent)).toEqual([true, true, true]);
-    expect(ctx.notifications).toEqual(['READY=1']);
+    expect(tries).toBe(7);
+    expect(ctx.clients).toHaveLength(7);
+    expect(ctx.clients.slice(0, 6).every(c => c.destroyed)).toBe(true);
+    expect(ctx.clients.every(c => c.contentIntent)).toBe(true);
     expect(ctx.exits).toEqual([]);
-    expect(ctx.logs.filter(l => l.includes('Discord login failed (getaddrinfo EAI_AGAIN discord.com)'))).toHaveLength(2);
+    expect(waits).toEqual([5_000, 10_000, 20_000, 40_000, 60_000, 60_000]);
+    expect(ctx.logs.flatMap(l => /Discord login failed.*/.exec(l) ?? [])).toEqual([
+      'Discord login failed (getaddrinfo EAI_AGAIN discord.com); try 2 in 5 s',
+      'Discord login failed (HTTP 503 Service Unavailable); try 3 in 10 s',
+      'Discord login failed (no answer in time); try 4 in 20 s',
+      'Discord login failed (no answer in time); try 5 in 40 s',
+      'Discord login failed (HTTP 503 Service Unavailable); try 6 in 60 s',
+      'Discord login failed (HTTP 503 Service Unavailable); try 7 in 60 s',
+    ]);
+    // Each try moves the start limit of systemd on by more than the longest try and the wait after it.
+    expect(sent).toEqual([...Array(7).fill(sent[0]), 'READY=1']);
+    const ws = DefaultWebSocketManagerOptions;
+    const longestTry = DefaultRestOptions.timeout * (DefaultRestOptions.retries + 1) + ws.handshakeTimeout! + ws.helloTimeout! + ws.readyTimeout!;
+    expect(Number(/^EXTEND_TIMEOUT_USEC=(\d+)$/.exec(sent[0]!)![1]) / 1000).toBeGreaterThan(longestTry + Math.max(...waits));
     await h.shutdown(0);
+  });
+
+  test('C11: a stop during a Discord outage ends the wait at once, without another try', async () => {
+    let tries = 0;
+    const ctx = makeDeps({
+      loginFn: async () => { tries++; throw Object.assign(new Error('Bad Gateway'), { name: 'HTTPError', status: 502 }); },
+    });
+    const botPromise = runBot(ctx.deps);
+    while (!ctx.logs.some(l => l.includes('try 2 in 5 s'))) await Bun.sleep(1);
+    ctx.signals().onTerm();
+    await botPromise;
+    expect(tries).toBe(1);
+    expect(ctx.exits).toEqual([0]);
   });
 
   test('C11: a login error that is not a network error (bad token) stops the bot without a retry', async () => {
@@ -356,7 +394,6 @@ describe('runBot lifecycle, routing, and resilience', () => {
     let resolveDone!: () => void;
     const done = new Promise<void>(r => { resolveDone = r; });
     const ctx = makeDeps({
-      discordLoginRetry: { deadlineMs: 1_000, delayMs: 1 },
       exit: code => { ctx.exits.push(code); resolveDone(); },
       loginFn: async () => { tries++; throw new Error('An invalid token was provided.'); },
     });

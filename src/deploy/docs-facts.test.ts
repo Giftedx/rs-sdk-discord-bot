@@ -788,6 +788,7 @@ describe('the troubleshooting table of running-the-bot.md', () => {
     ['scripts/server-restore-test.sh', 'the newest backup is '],
     ['scripts/backup-pull.ps1', 'the newest backup is '],
     ['scripts/server-deploy-check.sh', 'the timer is not active'],
+    ['src/bot/main.ts', 'Discord login failed ('],
   ];
 
   test('holds the words of each line that asks the operator to act', () => {
