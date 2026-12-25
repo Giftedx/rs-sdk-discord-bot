@@ -1199,16 +1199,14 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       const drawn = ctx.stopping ? undefined : await untilStop(drawPictures(ctx.lastReceipt)
         .catch(err => { log(`pictures not drawn: ${errText(err)}`); return undefined; }));
       const { files, onCard } = drawn ?? { files: [], onCard: false };
-      const b = budget.status();
-      const period = `$${b.periodSpentUsd.toFixed(2)} of $${b.monthlyCapUsd.toFixed(2)} spent this period`;
       const cleanedSummary = cleanUntrusted(result.summary);
       // A blocked end asks the players something: its summary is in the text, not only on the card.
       const fullOnCard = onCard && (ended === 'done' || ended === 'reply' || ended === 'continuing') && cleanedSummary.length <= RECEIPT_SUMMARY_MAX && receiptLines(cleanedSummary) <= RECEIPT_LINES_MAX;
       const head = requestHead(ctx, RECEIPT_LABELS[ended], { ...row, wake });
-      const contLine = continuationNote(cont);
-      const text = (fullOnCard
-        ? `${head}\n-# ${period}`
-        : `${head}\n${result.summary}\n-# ${result.turns} turns, $${result.usd.toFixed(2)} · ${period}`) + (contLine ? `\n${contLine}` : '');
+      const b = budget.status();
+      const cost = fullOnCard ? '' : `${result.turns} turn${result.turns === 1 ? '' : 's'}, $${result.usd.toFixed(2)} · `;
+      const spendLine = cfg.showSpend && `-# ${cost}$${b.periodSpentUsd.toFixed(2)} of $${b.monthlyCapUsd.toFixed(2)} spent this period`;
+      const text = [head, !fullOnCard && result.summary, spendLine, continuationNote(cont)].filter(Boolean).join('\n');
       // Without a card the facts go in the text.
       const factLine = !onCard && facts.length ? '\n-# ' + facts.map(p => `${PROOF_MARK[p.state]} ${p.text}`).join(' · ') : '';
       const highlights = ctx.art?.highlights(ctx.lastReceipt);

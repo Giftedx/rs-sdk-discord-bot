@@ -223,6 +223,28 @@ describe('createGuildExecutor', () => {
     }
   });
 
+  test('a result shows turns and dollars only with DISCORD_SHOW_SPEND, and the log always has them', async () => {
+    for (const showSpend of [false, true]) {
+      for (const cards of [false, true]) {
+        const { ctx, db, logs, channelMessages } = makeContext(async () => ({
+          content: [{ type: 'text', text: 'I am in Lumbridge.' }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn', model: 'claude-sonnet-5-5',
+        }));
+        Object.assign(ctx.cfg, { showSpend, cards });
+        ctx.draw = async () => new Uint8Array([1]);
+        const id = db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'say where we are', 'instruction', { userId: 'u1' });
+        const executor = createGuildExecutor(ctx);
+        executor.runNext();
+        await until(() => channelMessages.length > 1 && ctx.current === null, 3_000);
+        // A result that fits on the card is not repeated in the text.
+        const text = `**Reply** (from alice): say where we are${cards ? '' : '\nI am in Lumbridge.'}`;
+        expect(channelMessages.at(-1)).toBe(text + (showSpend ? `\n-# ${cards ? '' : '1 turn, $0.00 · '}$0.00 of $100.00 spent this period` : ''));
+        expect(logs.some(l => l.startsWith(`instruction ${id} ended: no_tools, 1 turns, $0.0`))).toBe(true);
+        await executor.stopRunning();
+        db.close();
+      }
+    }
+  });
+
   test('review wakes post quietly to advLog without main-channel Working on or Done spam', async () => {
     const { ctx, db, channelMessages, advLogLines } = makeContext(async () => ({
       content: [{ type: 'text', text: 'Tidied notes.' }],

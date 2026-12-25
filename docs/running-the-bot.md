@@ -148,7 +148,7 @@ See [Play in Discord](playing-in-discord.md) for a first request, commands, vote
 ### Output channels and status card
 
 - **Status card.** One message per guild, normally pinned, shows the goal, current step, health, queue and a recent frame. During an instruction the bot checks for changes every 15 seconds. It skips edits when the content stays the same. Two rows of buttons expand to three when both threads exist. **Status** opens a private reply with the queue, timers and any operator controls.
-- **Instruction.** The bot edits the **Working on** message as the job progresses. The receipt can include a PNG frame up to 700,000 bytes. If the frame cannot fit or the card fails, the bot can attach the frame separately. Public completion messages include period spend and the cap even with `DISCORD_SHOW_SPEND=0`.
+- **Instruction.** The bot edits the **Working on** message as the job progresses. The receipt can include a PNG frame up to 700,000 bytes. If the frame cannot fit or the card fails, the bot can attach the frame separately. The text of a result shows its turns, its cost and the spend of the period only with `DISCORD_SHOW_SPEND=1`; the bot's log has the turns and the cost of each request. The drawn receipt card always shows the turns and the cost.
 - **Adventure log.** The bot groups item gains over 60 seconds. It appends consecutive lines to the same thread message for up to 2 minutes.
 - **Gallery.** The bot posts portraits or frames for deaths, finished quests, skill milestones and major total levels. A death strip can include up to two earlier frames from that instruction. The limit is 6 posts per hour.
 - **Main channel.** `DISCORD_POSTS_PER_HOUR` limits skill milestones and deaths. Quest and goal posts bypass this count, but zero disables them too. Quest posts have their own limit of 6 per hour. The recap runs separately at 18 UTC by default. It includes a 24-hour XP chart and skips days with no events or XP.
@@ -248,7 +248,7 @@ The bot [estimates spend](../src/agent/spend.ts) from token counts. The [budget]
 | `DISCORD_POSTS_PER_HOUR` | | `4` | Hourly cap for main-channel milestone and death posts per guild (0 to 60). Zero also disables quest and goal posts. Receipts and the daily recap are separate. |
 | `MILESTONE_LEVELS` | | `10,25,50,75,90,99` | Comma-separated skill levels (2 to 99) that trigger main-channel posts. |
 | `DISCORD_RECAP_HOUR_UTC` | | `18` | UTC hour (0 to 23) for the daily recap post. `off` disables the recap. |
-| `DISCORD_SHOW_SPEND` | | `0` | `1` shows spend on the status card and in player `/status` replies. Operators always see spend in `/status`. This setting does not hide spend on public completion messages. |
+| `DISCORD_SHOW_SPEND` | | `0` | `1` shows turns and dollars in the text of results, and the month's spend on the status card and in player `/status` replies. Operators always see the month's spend in `/status`. |
 | `DISCORD_WELCOME` | | `1` | `0` disables the [one-time welcome](#playing-in-discord) for new members who address the bot. |
 | `DISCORD_LOG_THREAD` | | `adventure-log` | Thread name for the adventure log. |
 | `DISCORD_GALLERY_THREAD` | | `gallery` | Thread name for the gallery. Must differ from `DISCORD_LOG_THREAD`. |
