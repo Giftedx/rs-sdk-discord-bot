@@ -211,7 +211,7 @@ The [bot](../src/bot/config.ts) and [gamelink](../src/shared/game-config.ts) sha
 
 ### AI and spend limits
 
-The bot [estimates spend](../src/agent/spend.ts) from token counts. The [budget](../src/orchestrator/budget.ts) divides the monthly cap equally unless you override a guild’s share. The global cap still applies.
+The bot [estimates spend](../src/agent/spend.ts) from token counts. A model call that ends at its time limit has no counts, so the estimate leaves it out, and the log has a line `a model call timed out` for it. The [budget](../src/orchestrator/budget.ts) divides the monthly cap equally unless you override a guild’s share. The global cap still applies.
 
 | Variable | Required | Default | Meaning |
 |---|---|---|---|
