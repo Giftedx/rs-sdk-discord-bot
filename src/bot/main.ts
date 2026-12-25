@@ -285,6 +285,7 @@ function databaseAdvice(err: unknown): string | null {
   if (/is newer than this program/.test(errText(err))) return `Install the newer build again, or restore a backup from before the update ${backup}.`;
   if (/^SQLITE_(NOTADB|CORRUPT)/.test(code)) return `The file is damaged. Restore a backup ${backup}.`;
   if (/^SQLITE_(CANTOPEN|READONLY|PERM|IOERR|FULL)/.test(code)) return 'Check the owner of the file and the free space on its disk.';
+  if (/^SQLITE_BUSY/.test(code)) return 'Another program uses the file, for example sqlite3. Close it, then start the bot again.';
   return null;
 }
 

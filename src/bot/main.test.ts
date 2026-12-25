@@ -1362,6 +1362,13 @@ describe('runBot lifecycle, routing, and resilience', () => {
     expect(existsSync(join(dataDir, 'bot.lock'))).toBe(false);
   });
 
+  test('a start while another program holds the database is refused in one line that says so', async () => {
+    const ctx = makeDeps({ openDb: () => { throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' }); } });
+    await runBot(ctx.deps);
+    expect(ctx.exits).toEqual([2]);
+    expect(ctx.logs).toEqual([expect.stringMatching(/start refused: cannot open the database .*bot\.sqlite: database is locked\. Another program uses the file, for example sqlite3\. Close it, then start the bot again\.$/)]);
+  });
+
   test('a database error that nobody expects still ends the start with its stack, and releases the lock', async () => {
     const ctx = makeDeps({ openDb: () => { throw new TypeError('bug in a migration'); } });
     const dataDir = ctx.deps.loadConfig!(ctx.deps.env!, ctx.deps.root!).dataDir;
