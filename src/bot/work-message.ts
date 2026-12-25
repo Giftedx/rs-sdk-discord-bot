@@ -134,13 +134,13 @@ export function savedResult(ctx: Ctx, row: InstructionRow): ResultMessage {
 /**
  * Brings the message in line with its row: a row that a restart cut goes on, and a row that ended shows its
  * result. When another message has the result, this one goes away. Failures are only logged. The ID stays then,
- * so the next stop, start or request tries again.
+ * so a later try can do it. Returns false when Discord did not take the change.
  */
-export async function settleWorkMessage(ctx: Ctx, work: WorkMessage): Promise<void> {
+export async function settleWorkMessage(ctx: Ctx, work: WorkMessage): Promise<boolean> {
   const { db } = ctx;
   try {
     const ch = ctx.channel;
-    if (!ch?.messages) return;
+    if (!ch?.messages) return true;
     const message: EditableMessage = { id: work.message, edit: payload => ch.messages.edit(work.message, payload) };
     // A message that somebody deleted promises nothing.
     const orGone = (err: unknown) => { if (!cardIsGone(err)) throw err; };
@@ -150,20 +150,20 @@ export async function settleWorkMessage(ctx: Ctx, work: WorkMessage): Promise<vo
       const waits = row.status === 'waiting';
       // At the monthly cap the queue ends a row that waits, and then the message can say so. The newest message of
       // a row that runs is right. An older one is from before the restart.
-      if (waits ? ctx.budget.overCap() : keptWorkMessage(ctx)?.message === work.message) return;
+      if (waits ? ctx.budget.overCap() : keptWorkMessage(ctx)?.message === work.message) return true;
       const paused = waits && db.isPaused(ctx.guildCfg.name);
       const stopping = waits && ctx.stopping;
       const next = paused ? 'I am paused. This request goes on when an operator resumes me.'
         : stopping ? 'I go on with this request right after.' : 'I go on with this request below.';
       await say(ctx.cleanUntrusted(`${requestHead(ctx, stopping ? 'Restarting' : 'Restarted', row)}\n${next}`));
       // This is not the last word: the next start says where the work goes on, and a pause can end without it.
-      if (stopping || paused) return;
+      if (stopping || paused) return true;
     } else if (row) {
       const done = savedResult(ctx, row);
       const receipt = db.receiptOf(row.id);
       if (!receipt && db.requestOutcome(row.id)) {
         const shown = await deliverResult(message, ch, done, ctx.log);
-        if (!shown) return;
+        if (!shown) return false;
         linkResult(ctx, row.id, shown);
       } else if (!receipt) {
         // Nobody asked for this work.
@@ -172,7 +172,9 @@ export async function settleWorkMessage(ctx: Ctx, work: WorkMessage): Promise<vo
     }
     // The next row can have its own message by now.
     if (keptWorkMessage(ctx)?.message === work.message) db.setSeen(ctx.guildCfg.name, KEY, null);
+    return true;
   } catch (err) {
     ctx.log(`the message of the last request was not changed: ${errText(err)}`);
+    return false;
   }
 }

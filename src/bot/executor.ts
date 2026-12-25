@@ -137,6 +137,8 @@ export function lastInstructionText(row: { wake?: string; text: string; summary:
   return `Last instruction: "${oneLine(rowDisplayText(row), 150).replace(/"/g, "'")}" → ${row.outcome ? row.outcome + ': ' : row.status === 'stopped' ? 'stopped: ' : ''}${outcome}`;
 }
 
+/** Between two tries to bring a result to the channel. */
+const RESULT_RETRY_MS = 60_000;
 /** The longest wait for the quest list at the start and the end of a request. A normal read takes a few milliseconds. */
 const QUEST_LIST_MS = 3_000;
 
@@ -308,8 +310,13 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     settling = settling.then(step).catch(err => log(`an older message was not brought up to date: ${errText(err)}`));
     return settling;
   };
+  /** When the results that Discord did not take get the next try. The next request can be hours away. */
+  let retryAt = Infinity;
+  const retryLater = (): void => { retryAt = Math.min(retryAt, Date.now() + RESULT_RETRY_MS); };
   // The kept message is read at once, because the next request keeps its own message in the same place.
-  const settle = (work = keptWorkMessage(ctx)): Promise<void> => work ? inTurn(() => settleWorkMessage(ctx, work)) : settling;
+  const settle = (work = keptWorkMessage(ctx)): Promise<void> => work ? inTurn(async () => {
+    if (!await settleWorkMessage(ctx, work)) retryLater();
+  }) : settling;
 
   /** Posts each result that no message shows: Discord took no message of the request, or the third restart ended it. */
   const showMissing = (): Promise<void> => inTurn(async () => {
@@ -324,7 +331,10 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
   /** `message` shows the result of this row now, or no message does. */
   function showed(row: InstructionRow, message: string | undefined): void {
     if (message) resultShown(ctx, row.id, message);
-    else log(`the result of instruction ${row.id} is not in the channel`);
+    else {
+      log(`the result of instruction ${row.id} is not in the channel`);
+      retryLater();
+    }
   }
 
   /** This message says that the row runs. Discord takes messages now, so the results that it did not take get one more try. */
@@ -848,6 +858,11 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     const ch = ctx.channel;
     if (ctx.stopping || ctx.current || !ch) return;
     endLostRuns();
+    if (Date.now() >= retryAt) {
+      retryAt = Infinity;
+      void settle();
+      void showMissing();
+    }
     const overCap = budgetSnap ? budgetSnap.blocked === 'month_cap' : budget.overCap();
     if (overCap) return endQueue(ch);
     if (paused ?? db.isPaused(guildCfg.name)) return;

@@ -592,6 +592,43 @@ describe('the message of a request across stops and restarts', () => {
     a.db.close();
   });
 
+  test('a result that Discord did not take gets a try each minute, also when nobody asks for more', async () => {
+    const t0 = Date.now();
+    const { discord, ...a } = failingDiscord();
+    const tries: string[] = [];
+    const take = <A extends unknown[], R>(name: string, f: (...args: A) => Promise<R>) => async (...args: A): Promise<R> => {
+      if (discord.fails) { tries.push(name); throw new Error('500 Internal Server Error'); }
+      return f(...args);
+    };
+    const send = take('send', a.channel.send as unknown as (p: unknown) => Promise<{ id: string; edit(p: unknown): Promise<void> }>);
+    Object.assign(a.channel, { send: async (p: unknown) => { const m = await send(p); return { ...m, edit: take('edit', m.edit) }; } });
+    Object.assign(a.channel.messages, { edit: take('edit', a.channel.messages.edit as unknown as (id: string, p: unknown) => Promise<void>) });
+    const id = ask(a.db, a.guildName);
+    const guild = await a.start();
+    const after = async (ms: number) => { setSystemTime(new Date(t0 + ms)); guild.tick(); await Bun.sleep(5); };
+    try {
+      await waitFor(() => a.logs.filter(l => l.includes('edit failed: 500')).length === 2, 'both tries at the end');
+      await Bun.sleep(5);
+      const before = tries.length;
+      await after(30_000);
+      expect(tries).toHaveLength(before);
+      await after(70_000);
+      expect(tries.length).toBeGreaterThan(before);
+      discord.fails = false;
+      await after(100_000);
+      expect(a.db.receiptOf(id)).toBeNull();
+      await after(140_000);
+      expect(a.db.receiptOf(id)).toBe(a.said[0]!.id);
+      // The same message has the result now, and nothing came twice.
+      expect(a.said.slice(1)).toEqual([{ id: a.said[0]!.id, text: result, buttons: ['Try again'] }]);
+      expect(working(a.db, a.guildName)).toBeNull();
+    } finally {
+      setSystemTime();
+      await guild.stop();
+      a.db.close();
+    }
+  });
+
   test('a request that Discord took no message of shows its result when the next request starts', async () => {
     const { discord, ...a } = failingDiscord();
     const send = a.channel.send.bind(a.channel) as unknown as (p: unknown) => Promise<unknown>;
