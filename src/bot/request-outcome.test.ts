@@ -256,7 +256,9 @@ describe('checkCompletion proves the short requests that players write', () => {
     expect(run('train fishing at Draynor until level 40', xp, here)?.summary).toBe('Fishing is level 20. The requested level was 40.');
     expect(run('train fishing until we hit 20', xp, here)).toBeNull();
     expect(run('train fishing at Draynor', xp, here)).toBeNull();
-    expect(run('cook the lobsters', xp, here)).toBeNull();
+    expect(run('cook the lobsters', { ...xp, gainedItems: { Lobster: 1 } }, here)).toBeNull();
+    // The XP does not say what was cooked.
+    expect(run('cook the lobsters', { ...xp, gainedItems: { Shrimps: 1 } }, here)?.finishStatus).toBe('unverified');
     expect(run('kill cows for cowhides', { ...xp, gainedItems: { Cowhide: 1 } }, here)).toBeNull();
     expect(run('kill cows for cowhides', xp, here)?.summary).toContain('I could not check "for cowhides"');
   });
@@ -496,10 +498,86 @@ describe('a request as players type it, and what the bot saw', () => {
       ['buy a bronze axe for 20 gp, then bank everything', 'done', ['+ Bought: bronze axe for at most 16 gp', '+ Bank: 2 kinds of items added'], [rich, bought, { bag: {}, bank: bought.bag, at: V }]],
       // The bot knows what both cost, and not what each cost.
       ['buy a bronze axe for 16 gp, then buy a tinderbox for 1 gp', 'unverified', ['? The request cost 17 gp in all, so I could not check the price of the bronze axe.', '? The request cost 17 gp in all, so I could not check the price of the tinderbox.'], [rich, bought, { bag: { ...bought.bag, Coins: 83, Tinderbox: 1 } }]],
-      ['buy a bronze axe for 16 gp and a tinderbox for 1 gp', 'unverified', [], [rich, bought, { bag: { ...bought.bag, Coins: 83, Tinderbox: 1 } }]],
+      ['buy a bronze axe for 16 gp and a tinderbox for 1 gp', 'unverified', ['? The request cost 17 gp in all, so I could not check the price of the bronze axe.', '? The request cost 17 gp in all, so I could not check the price of the tinderbox.'], [rich, bought, { bag: { ...bought.bag, Coins: 83, Tinderbox: 1 } }]],
       ['buy 2 bronze axes for 40 gp', 'done', ['+ Bought: 2 bronze axes for 32 gp'], [rich, { bag: { Coins: 68, 'Bronze axe': 2 } }]],
       ['buy 2 bronze axes for 20 gp', 'unverified', ['? The request cost 32 gp in all, so I could not check the price of the bronze axes.'], [rich, { bag: { Coins: 68, 'Bronze axe': 2 } }]],
       ['buy a bronze axe for 40 gp, then buy another bronze axe for 40 gp', 'unverified', ['+ Bought: bronze axe for at most 16 gp', '? I could not verify the purchase and price.'], [rich, bought]],
+    ]);
+  });
+
+  test('numbers, lists and "more" are read the way that players write them', () => {
+    const oak = (n: number): Look[] => [{ bag: axe }, { bag: { ...axe, 'Oak logs': n }, xp: { Woodcutting: n * 37 } }];
+    const mined = (copper: number, tin: number): Look[] => [{ bag: pick }, { bag: { ...pick, 'Copper ore': copper, 'Tin ore': tin }, xp: { Mining: 170 } }];
+    check([
+      ['can u chop twenty oak logs for me pls', 'done', ['+ Oak logs +20'], oak(20)],
+      ['chop twenty oak logs', 'unverified', ['? I only observed 19 of the requested 20 items gained.'], oak(19)],
+      ['chop at least 10 oak logs', 'done', ['+ Oak logs +12'], oak(12)],
+      ['chop at least 10 oak logs', 'unverified', ['? I only observed 9 of the requested 10 items gained.'], oak(9)],
+      ['chop 2 bags of oak logs', 'unverified', ['? I only observed 27 of the requested 40 items gained.'], oak(27)],
+      ['chop oak logs until the bag is full', 'done', ['+ Oak logs +27', '+ The backpack is full'], oak(27)],
+      ['chop oak logs until the bag is full', 'unverified', ['+ Oak logs +25', '? The backpack still has 2 free slots.'], oak(25)],
+      ['go kill a couple of goblins', 'done', ['+ 2 goblins fell'], [{}], { felled: { Goblin: 2 } }],
+      ['go kill a couple of goblins', 'unverified', ['? I saw 1 of 2 goblins fall.'], [{}], { felled: { Goblin: 1 } }],
+      ['make 10k', 'done', ['+ Coins +10,400'], [{ bag: { Coins: 5 } }, { bag: { Coins: 10_405 } }]],
+      ['make 10k', 'unverified', ['? I saw 400 of 10,000 new coins.'], [{ bag: { Coins: 5 } }, { bag: { Coins: 405 } }]],
+      ['mine 5 copper and 5 tin', 'done', ['+ Copper +5', '+ Tin +5'], mined(5, 5)],
+      ['mine 5 copper and 5 tin', 'unverified', ['+ Copper +5', '? I only observed 4 of the requested 5 items gained.'], mined(5, 4)],
+      // "Them" is the copper too.
+      ['mine 5 copper and 5 tin, then bank them', 'done', ['+ Copper +5', '+ Tin +5', '+ Bank: 2 kinds of items added'], [...mined(5, 5), { bag: pick, bank: { 'Copper ore': 5, 'Tin ore': 5 } }]],
+      ['mine 5 copper and 5 tin, then bank them', 'unverified', ['+ Copper +5', '+ Tin +5', '? I did not see the copper ore go into the bank.'], [...mined(5, 5), { bag: { ...pick, 'Copper ore': 5 }, bank: { 'Tin ore': 5 } }]],
+      ['kill cows and goblins', 'done', ['+ 3 cows fell', '+ 1 goblin fell'], [{}], { felled: { Cow: 3, Goblin: 1 } }],
+      ['kill 5 of the goblins', 'unverified', ['? I saw 4 of 5 goblins fall.'], [{}], { felled: { Goblin: 4 } }],
+      ['kill cows and goblins', 'unverified', ['+ 3 cows fell', '? I could not check "kill goblins" in the game.'], [{}], { felled: { Cow: 3 } }],
+      ['kill 5 cows, then 5 more', 'done', ['+ 10 cows fell', '+ 10 cows fell'], [{}], { felled: { Cow: 10 } }],
+      ['kill 5 cows, then 5 more', 'unverified', ['+ 5 cows fell', '? I saw 5 of 10 cows fall.'], [{}], { felled: { Cow: 5 } }],
+      // The bot does not know what "more" is here, so it counts nothing.
+      ['kill 5 more', 'unverified', [], [{}], { felled: { Cow: 5 } }],
+      ['kill 5 cows or goblins', 'unverified', [], [{}], { felled: { Goblin: 5 } }],
+    ]);
+  });
+
+  test('a word for a kind of item means each item of that kind', () => {
+    const [oak, willow] = [{ 'Oak logs': 5 }, { 'Willow logs': 5 }];
+    const cows = { felled: { Cow: 5 } };
+    check([
+      ['chop 5 logs', 'done', ['+ Oak logs +5'], [{ bag: axe }, { bag: { ...axe, ...oak }, xp: { Woodcutting: 187 } }]],
+      ['catch 5 fish', 'done', ['+ Raw salmon and Raw trout +5'], [{}, { bag: { 'Raw trout': 3, 'Raw salmon': 2 }, xp: { Fishing: 290 } }]],
+      ['get 5 lobsters', 'done', ['+ Raw lobster +5'], [{}, { bag: { 'Raw lobster': 5 } }]],
+      ['cook some fish', 'unverified', [], [{}, { bag: { 'Raw trout': 3 }, xp: { Fishing: 150 } }]],
+      ['make 5 iron bars', 'unverified', [], [{ bag: pick }, { bag: { ...pick, 'Iron ore': 5 }, xp: { Mining: 175 } }]],
+      ['bank the logs', 'done', ['+ Bank: Oak logs and Willow logs +10'], [{ bag: { ...axe, ...oak, ...willow } }, { bag: axe, bank: { ...oak, ...willow } }]],
+      ['bank the logs', 'unverified', ['? The bank holds more now, but the backpack still holds 5 of them.'], [{ bag: { ...axe, ...oak, ...willow } }, { bag: { ...axe, ...willow }, bank: oak }]],
+      ['kill 5 cows and bank the hides', 'done', ['+ 5 cows fell', '+ Bank: Cowhide +5'], [{}, { bag: { Cowhide: 5 } }, { bag: {}, bank: { Cowhide: 5 } }], cows],
+      ['kill 5 cows and bank the hides', 'unverified', ['+ 5 cows fell', '? I could not check "bank the hides" in the game.'], [{}, { bag: { Cowhide: 5, Bones: 5 } }, { bag: { Cowhide: 5 }, bank: { Bones: 5 } }], cows],
+      ['kill 5 cows and loot their hides', 'unverified', ['+ 5 cows fell', '? I could not check "loot their hides" in the game.'], [{}], cows],
+    ]);
+  });
+
+  test('"fish at Draynor" names the work, and its XP proves it', () => {
+    const D: [number, number] = [3092, 3243];
+    const xp = { Fishing: 40, Mining: 40, Firemaking: 40, Attack: 40 };
+    check([
+      ['fish at draynor', 'done', ['+ Fishing +40 xp'], [{ at: D }, { xp }]],
+      ['fish at draynor', 'unverified', ['+ Fishing +40 xp', '? I did not see the account near Draynor Village.'], [{}, { at: [2965, 3380], xp }]],
+      ['fish at draynor', 'unverified', ['? I saw no new Fishing XP.'], [{ at: D }]],
+      ['mine for 10 minutes', 'unverified', ['+ Mining +40 xp', '? I could not check "for 10 minutes".'], [{}, { xp }]],
+      ['mine near (3285, 3365)', 'unverified', ['+ Mining +40 xp', '? I did not see the account near (3285, 3365).'], [{}, { xp }]],
+      ['chop 5 logs near (3230, 3240)', 'done', ['+ Logs +5'], [{ bag: axe }, { bag: { ...axe, Logs: 5 }, xp: { Woodcutting: 125 } }]],
+      ['fish until lvl 40', 'done', ['+ Fishing is level 40'], [{}, { xp, level: { Fishing: 40 } }]],
+      ['fish until lvl 40', 'unsuccessful', ['x Fishing is level 39. The requested level was 40.'], [{}, { xp, level: { Fishing: 39 } }]],
+      ['go fishing until level 40', 'unsuccessful', ['x Fishing is level 39. The requested level was 40.'], [{}, { xp, level: { Fishing: 39 } }]],
+      ['get our mining level to 20', 'done', ['+ Mining is level 20'], [{}, { xp, level: { Mining: 20 } }]],
+      ['get level 20 in mining', 'unsuccessful', ['x Mining is level 19. The requested level was 20.'], [{}, { xp, level: { Mining: 19 } }]],
+      // Two hours are enough for this one.
+      ['fish for 2 hours or until level 40', 'unverified', ['+ Fishing +40 xp', '? I could not check "for 2 hours or until level 40".'], [{}, { xp, level: { Fishing: 39 } }]],
+      ['light a fire', 'done', ['+ Firemaking +40 xp'], [{ bag: { Logs: 2 } }, { bag: { Logs: 1 }, xp }]],
+      ['train attack on goblins', 'done', ['+ Attack +40 xp', '+ 2 goblins fell'], [{}, { xp }], { felled: { Goblin: 2 } }],
+      ['train attack on goblins', 'unverified', ['+ Attack +40 xp', '? I could not check "fight goblins" in the game.'], [{}, { xp }], { felled: { Cow: 2 } }],
+      ['train woodcutting on oaks', 'unverified', ['+ Woodcutting +40 xp', '? I could not check "for oaks".'], [{ bag: axe }, { bag: { ...axe, Logs: 1 }, xp: { Woodcutting: 40 } }]],
+      ['train combat', 'done', ['+ Attack +40 xp'], [{}, { xp }]],
+      ['train combat', 'unverified', ['? I saw no new combat XP.'], [{}, { xp: { Fishing: 40 } }]],
+      ['wield a rune scimitar', 'done', ['+ Worn: rune scimitar'], [{ bag: { 'Rune scimitar': 1 } }, { bag: {}, worn: { 'Rune scimitar': 1 } }]],
+      ['kill 5 goblins with magic', 'unverified', ['+ 5 goblins fell', '? I could not check "with magic".'], [{}], { felled: { Goblin: 5 } }],
     ]);
   });
 
@@ -510,6 +588,8 @@ describe('a request as players type it, and what the bot saw', () => {
       ['chop 5 logs in varrock', 'done', ['+ Logs +5'], [{ bag: axe }, { ...cut, at: V }, { at: L }]],
       ['chop 5 logs in varrock', 'unverified', ['+ Logs +5', '? I did not see the account near Varrock.'], [{ bag: axe }, cut]],
       ['kill 5 goblins near lumbridge', 'unverified', ['+ 5 goblins fell', '? I did not see the account near Lumbridge.'], [{ at: F }], { felled: { Goblin: 5 } }],
+      ['visit falador', 'done', ['+ At Falador'], [{}, { at: F }]],
+      ['visit falador', 'unverified', ['? The account ended at Lumbridge (3222, 3218). That is not the requested place.'], [{ at: F }, { at: L }]],
       // Near means near, a dungeon lies below its place, and a name that the map does not have can be anywhere.
       ['kill 5 cows near lumbridge', 'done', ['+ 5 cows fell'], [{ at: [3258, 3290] }], { felled: { Cow: 5 } }],
       ['kill 5 hill giants at edgeville', 'done', ['+ 5 hill giants fell'], [{ at: [3115, 9840] }], { felled: { 'Hill Giant': 5 } }],
@@ -520,5 +600,43 @@ describe('a request as players type it, and what the bot saw', () => {
       ['chop 5 logs by tonight', 'unverified', ['+ Logs +5', '? I could not check "by tonight".'], [{ bag: axe }, cut]],
       ['kill 5 goblins without dying', 'done', ['+ 5 goblins fell', '? I did not check the limits in your request.'], [{}], { felled: { Goblin: 5 } }],
     ]);
+  });
+
+  test('a long message without sense is judged quickly', () => {
+    const started = performance.now();
+    for (const word of ['at ', 'at at in ', 'for me ', 'kill x, y, ', 'mine 5 x and 5 y ', ' ']) play('kill 5 cows ' + word.repeat(Math.ceil(4000 / word.length)), [{}], { felled: { Cow: 5 } });
+    expect(performance.now() - started).toBeLessThan(1500);
+  });
+
+  test('a number, a step or a way of working that no rule knows never gets a seal', () => {
+    const sealed: string[] = [];
+    const ask = (request: string, looks: Look[], rest?: Rest) => {
+      const { ended, facts } = play(request, looks, rest);
+      if (ended === 'done' && facts.every(fact => fact.startsWith('+ '))) sealed.push(request);
+    };
+    const work: [verb: string, what: string, looks: Look[], rest?: Rest][] = [
+      ['chop', 'oak logs', [{ bag: axe }, { bag: { ...axe, 'Oak logs': 9 }, xp: { Woodcutting: 337 } }]],
+      ['mine', 'iron', [{ bag: pick }, { bag: { ...pick, 'Iron ore': 9 }, xp: { Mining: 315 } }]],
+      ['kill', 'cows', [{}, { xp: { Attack: 300 } }], { felled: { Cow: 9 } }],
+      ['cook', 'shrimps', [{ bag: { 'Raw shrimps': 9 } }, { bag: { Shrimps: 9 }, xp: { Cooking: 270 } }]],
+      ['bank', 'coal', [{ bag: { Coal: 9 } }, { bag: {}, bank: { Coal: 9 }, at: V }]],
+    ];
+    for (const [verb, what, looks, rest] of work) {
+      ask(verb + ' ' + what, looks, rest);
+      expect(sealed.splice(0)).toEqual([verb + ' ' + what]);
+      // The game showed nine.
+      for (const ten of ['10', 'ten', 'at least 10', 'about ten', 'a total of 10', 'another 10', '10+', '10-15', '10 to 15', '10x', 'x10', 'up to 10', 'exactly 10', 'a dozen', '10 of the', 'all 10']) {
+        for (const request of [`${verb} ${ten} ${what}`, `${verb} ${what}, ${ten}`, `${verb} ${what} at lumbridge ${ten}`, `${verb} ${what} for me ${ten}`, `${verb} ${what} until we have ${ten}`]) ask(request, looks, rest);
+      }
+      // The game showed the first step only.
+      for (const join of [' and ', ', ', '. ', '\n', ' - ', ' > ', ' & ', ' + ', ' n ', ' plus ', ' then ', ', later ', ' and finally ', ' and when done ', ' followed by ', ' but first ', ' near lumbridge and ', ' for me and ', ' and please ', ' and dont forget to ']) {
+        for (const next of ['kill 5 chickens', 'sell them', 'go to falador', 'smith a sword', 'dance', 'do it again', 'use the furnace']) ask(verb + ' ' + what + join + next, looks, rest);
+      }
+      // The bot cannot see any of this.
+      for (const way of ['with magic', 'at night', 'in 5 minutes', 'all day', 'twice', '3 times', 'without dying', 'but keep the axe', 'before noon', 'only if it is safe', 'like last time', 'and stay there']) {
+        ask(verb + ' ' + what + ' ' + way, looks, rest);
+      }
+    }
+    expect(sealed).toEqual([]);
   });
 });

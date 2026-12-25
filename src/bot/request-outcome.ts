@@ -10,7 +10,7 @@ import { BANKS, formatPlace, regionName } from '../shared/regions';
 import { worldKnowledge } from '../shared/world-knowledge';
 import { addDeeds, TRAIL_MAX, type Deeds } from './deeds';
 import type { RunningInstruction } from './guild-context';
-import { amount, BAG, bankMove, END, FOR_ITEMS, gatherStep, hasLimit, normalize, plainWords, requestSteps, withoutPlace } from './request-words';
+import { amount, BAG, bankMove, bare, FILLED, FOR_ITEMS, FOR_NAME, gatherStep, hasLimit, normalize, PLAIN, plainWords, requestSteps, UNSEEN } from './request-words';
 
 const plural = (n: number) => n.toLocaleString('en-US');
 
@@ -147,20 +147,26 @@ function share(all: Counts, taken: Map<string, number>, match: (item: string) =>
   return { n, need };
 }
 
+/** Words for a group of items, and the names in it: "20 logs" can be oak logs, and "20 fish" any catch. */
+const GROUPS: [RegExp, RegExp][] = [
+  [/^logs?$/, /(?:^| )logs$/], [/^ores?$/, / ore$/], [/^bars?$/, / bar$/], [/^bones$/, /(?:^| )bones$/], [/^hides?$/, /hide$/],
+  [/^fish(?:es)?$/, /^raw (?!beef|chicken|rabbit|.*meat)/], [/^axes?$/, / axe$/], [/^pickaxes?$/, / pickaxe$/], [/^arrows?$/, / arrow$/], [/^runes?$/, / rune$/],
+];
+const groupOf = (name: string): RegExp | undefined => GROUPS.find(([words]) => words.test(name))?.[1];
 // "Iron" can mean the ore or the bar, and "lobsters" the raw ones. The fact shows the real name.
 const KIND = /^(?:raw|ores?|logs?|bars?)$/;
-/** The items that a player can mean: the exact name, else the raw ones ("20 lobsters") or each kind ("20 logs"). */
+/** The items that a player can mean: the group, the exact name, or else the raw ones ("20 lobsters"). */
 function itemsLike(items: Counts, name: string): string[] {
   const all = [...items].map(([key]) => key);
+  const group = groupOf(name);
+  if (group) return all.filter(key => group.test(normalize(key)));
   const joined = (s: string) => normalize(s).replaceAll(' ', '');
   const exact = all.filter(key => sameName(joined(key), joined(name)));
   if (exact.length) return exact;
   const words = name.split(' ');
   return all.filter(key => {
     const have = normalize(key).split(' ');
-    if (words.length === 1 && KIND.test(name)) return sameName(have.at(-1)!, name);
-    const rest = have.filter(w => !words.some(x => sameName(w, x)));
-    return rest.length === have.length - words.length && rest.every(w => KIND.test(w));
+    return words.every(x => have.some(w => sameName(w, x))) && have.every(w => KIND.test(w) || words.some(x => sameName(w, x)));
   });
 }
 /** Is the NPC one that the player asked for? A "Giant rat" is a rat. A baby dragon is no dragon. */
@@ -168,13 +174,17 @@ const sameNpc = (npc: string, name: string): boolean => sameName(npc, name) ||
   (!npc.startsWith('baby ') && forms(name).some(n => npc.endsWith(' ' + n)));
 
 /** The name a player uses for a gathered item: "catch 5 shrimps" gives Raw shrimps, "mine 5 iron" gives Iron ore. */
-const GATHER_AFFIX: Record<string, RegExp> = { catch: /^raw /, fish: /^raw /, mine: / ore$/, chop: / logs$/, cut: / logs$/, smelt: / bar$/ };
+const GATHER_AFFIX: Record<string, RegExp> = { cook: /^cooked /, catch: /^raw /, fish: /^raw /, mine: / ore$/, chop: / logs$/, cut: / logs$/, smelt: / bar$/ };
 /** The gained items that a step means. The raw item wins: a cooked one with the same name is the same catch again. */
 const gathered = (items: Record<string, number>, verb: string, name: string): string[] => {
+  // What a skill works on is not what it makes: a raw fish is not cooked.
+  const names = Object.keys(items).filter(k => !INPUT[verb]?.test(normalize(k)));
+  const group = groupOf(name);
+  if (group) return names.filter(k => group.test(normalize(k)));
   const affix = GATHER_AFFIX[verb];
-  const names = Object.keys(items);
   const short = affix ? names.filter(k => affix.test(normalize(k)) && sameName(normalize(k).replace(affix, ''), name)) : [];
-  return short.length ? short : names.filter(k => sameName(normalize(k), name));
+  // "Get 10 lobsters" can mean raw ones. A skill makes only what its verb names.
+  return short.length ? short : affix || INPUT[verb] || verb === 'make' ? names.filter(k => sameName(normalize(k), name)) : itemsLike(names.map(k => [k, 1]), name);
 };
 
 /** What each skill works on. Holding this is no proof of the work: a bag of iron ore is not smelted. */
@@ -185,22 +195,36 @@ const INPUT: Record<string, RegExp> = {
 
 /** Steps after which "them" still means the same items. */
 const KEEPS_ITEMS = /^(?:walk|go|run|head|travel|return|teleport|leave|exit|enter|climb|open|talk|speak)\b/;
-/** What the gathering step before this one brought: "them" in "chop 10 oak logs, then bank them". No names when the bot cannot tell. */
+/** What the gathering steps before this one brought: "them" in "chop 10 oak logs, then bank them". No names when the bot cannot tell. */
 function brought(parts: string[], i: number, did: Facts['did']): { names: string[]; min: number } {
-  const step = gatherStep(parts.slice(0, i).findLast(p => !KEEPS_ITEMS.test(p)) ?? '');
-  return { names: step ? step.items.flatMap(item => gathered(did.gained, step.verb, item)) : [], min: step?.min ?? 1 };
+  const names: string[] = [];
+  let min = 0;
+  for (const part of parts.slice(0, i).filter(p => !KEEPS_ITEMS.test(p)).reverse()) {
+    const step = gatherStep(part);
+    if (!step || PRONOUN.test(step.name)) break;
+    names.push(...step.items.flatMap(item => gathered(did.gained, step.verb, item)));
+    min += step.min;
+    // Bars and meals used up what came before them.
+    if (INPUT[step.verb]) break;
+  }
+  return { names: [...new Set(names)], min: min || 1 };
 }
 
 /** "Cook them", "bury the bones": verbs that use one item for each action, so none of them stays when the step is done. */
-const USE_ALL = /^(cook|burn|bury|fletch|spin) (?:(?:all|both) (?:of )?)?(?:them|it|those|these|(?:the|your|our|my|all) (.+))$/;
+const USE_ALL = /^(cook|burn|bury|fletch|spin) (?:(?:all|both) (?:of )?)?(?:them|it|those|these|(?:the|your|our|my|their|all) (.+))$/;
+/** The items of the request that a player can mean with these words. */
+const seenLike = ({ before, after, did }: Facts, words: string): string[] =>
+  Object.keys({ ...before?.inventory, ...did.gained, ...did.banked, ...after?.inventory }).filter(name => itemsLike([[name, 1]], words).length > 0);
+/** Can the XP stand for these words? A named item must be one that the bot saw. A meal keeps its name, so the gains show it. */
+const xpShows = (verb: string, words: string | undefined, f: Facts): boolean => !words || /^(?:raw )?(?:food|meat|fish|catch|rest|fires?)$/.test(words) ||
+  verb !== 'cook' && words.split(/, | and /).every(item => seenLike(f, item).length > 0);
 /** What such a step left in the backpack. */
-function unused(parts: string[], i: number, { before, after, did }: Facts): string[] {
-  const [, verb, what] = USE_ALL.exec(withoutPlace(parts[i]!)) ?? [];
-  if (!verb || !after) return [];
-  const seen = Object.keys({ ...before?.inventory, ...did.gained, ...after.inventory });
+function unused(parts: string[], i: number, f: Facts): string[] {
+  const [, verb, what] = USE_ALL.exec(bare(parts[i]!)) ?? [];
+  if (!verb || !f.after) return [];
   // "The lobsters" leaves the raw sharks out of it. "The food" names no item, so it is all of them.
-  const meant = what ? seen.filter(name => itemsLike([[name, 1]], what).length > 0) : brought(parts, i, did).names;
-  return Object.entries(after.inventory).filter(([name]) => INPUT[verb]!.test(normalize(name)) && (!meant.length || meant.includes(name))).map(([name, n]) => plural(n) + ' ' + name);
+  const meant = what ? seenLike(f, what) : brought(parts, i, f.did).names;
+  return Object.entries(f.after.inventory).filter(([name]) => INPUT[verb]!.test(normalize(name)) && (!meant.length || meant.includes(name))).map(([name, n]) => plural(n) + ' ' + name);
 }
 
 // ---------- places ----------
@@ -263,8 +287,8 @@ function visit(target: string, f: Facts, last: boolean): Finding | null {
 }
 
 const CAVE = '(?:dungeon|caves?|cellar|basement|sewers?|crypt|tunnels?|underground)';
-const LEAVE = new RegExp(`^(?:leave|exit|escape(?: from)?|(?:get|go|climb|walk|(?:find|look for) (?:a|the|your) way)(?: back)?(?: up)? (?:out of|out|up from)) (?:the |this |that )?(.*?)\\s*${CAVE}$`);
-const ENTER = new RegExp(`^(?:enter|(?:go|get|climb|walk|head|return)(?: back)?(?: down)? (?:in|into|inside|to)) (?:the |a |that )?(.*?)\\s*${CAVE}$`);
+const LEAVE = new RegExp(`^(?:leave|exit|escape(?: from)?|(?:get|go|climb|walk|(?:find|look for) (?:a|the|your) way)(?: back)?(?: up)? (?:out of|out|up from)) (?:the |this |that )?((?:${PLAIN})?)${CAVE}$`);
+const ENTER = new RegExp(`^(?:enter|(?:go|get|climb|walk|head|return)(?: back)?(?: down)? (?:in|into|inside|to)) (?:the |a |that )?((?:${PLAIN})?)${CAVE}$`);
 
 /** The game puts every cave far north of the surface, so the tile proves on which side the account is. */
 function side(text: string, f: Facts, last: boolean): Finding | null {
@@ -288,6 +312,7 @@ const VERB_SKILL: Record<string, string> = {
 const GAIN_SKILL: Record<string, string> = {
   chop: 'Woodcutting', mine: 'Mining', catch: 'Fishing', fish: 'Fishing', cook: 'Cooking', smelt: 'Smithing', smith: 'Smithing', fletch: 'Fletching', spin: 'Crafting',
 };
+const MANY_SKILLS: Record<string, string[]> = { melee: ['Attack', 'Strength', 'Defence'], combat: ['Attack', 'Strength', 'Defence', 'Ranged'] };
 const xpLine = (skill: string, n: number) => skill + ' +' + plural(n) + ' xp';
 /** "3 cows" and "3 men": a name with a number before it. */
 const counted = (n: number, name: string) => plural(n) + ' ' + (n === 1 ? name.replace(/s$/, '') : /(?:s|men|sheep)$/.test(name) ? name : name + 's');
@@ -319,6 +344,8 @@ function questsByName(text: string, f: Facts): Finding | null {
 }
 
 const PRONOUN = /^(?:them|those|it|these|loot)$/;
+/** "Chop 10 more" after another request, "5 eggs and milk", "5 cows or goblins" and "10 to 15 logs": the bot does not know what to count. */
+const NO_NAME = /[^a-z' -]|\b(?:more|them|those|these|it|and|or|to|for|near|at|in|on|by|with|that|if|then|but)\b/;
 const EVERYTHING = /^(?:all|everything|it all|items|stuff|inventory|backpack|bag|pack|inv)?$/;
 /** Does another step of the request move the same items the other way? The bank count then shows only the difference. */
 const movedBack = (parts: string[], move: { out: boolean; what: string }): boolean => parts.some(p => {
@@ -330,7 +357,7 @@ const movedBack = (parts: string[], move: { out: boolean; what: string }): boole
 
 const TALK = /^(?:talk|speak)(?: again)? (?:to|with) (?:the |an? )?(.+?)(?: again)?(?: once)?$/;
 function speaker(part: string, did: Facts['did']): string | undefined {
-  const words = stems(withoutPlace(TALK.exec(part)?.[1] ?? ''));
+  const words = stems(bare(TALK.exec(part)?.[1] ?? ''));
   return did.deeds.talked.find(name => { const have = stems(name); return words.length > 0 && words.every(w => have.includes(w)); });
 }
 
@@ -341,11 +368,11 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
 
   // Equipping an item leaves the total held unchanged. Check the worn slot by
   // name, and for removal require the item to have returned to the backpack.
-  const gear = /^(equip|wear|put on|unequip|take off|remove) (?:the |my |your |our )?(.+)$/.exec(text);
+  const gear = /^(equip|wear|wield|put on|unequip|take off|remove) (?:(?:the|my|your|our|an?|some) )?(.+)$/.exec(text);
   if (gear && after?.equipment) {
     const item = gear[2]!;
     const worn = quantity(Object.entries(after.equipment), item);
-    if (['equip', 'wear', 'put on'].includes(gear[1]!)) {
+    if (['equip', 'wear', 'wield', 'put on'].includes(gear[1]!)) {
       if (worn > 0) return yes('Worn: ' + item);
     } else if (before?.equipment && !worn && quantity(Object.entries(before.equipment), item) > 0 &&
         quantity(Object.entries(after.inventory), item) > quantity(Object.entries(before.inventory), item)) {
@@ -353,8 +380,9 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
     }
   }
 
-  const level = /^(?:get|reach|train|raise|level)(?: us| me)?(?: to)? (?:level )?(\d{1,2}) ([a-z]+)$/.exec(text);
-  const skill = /^(?:get|reach|train|raise|level) ([a-z]+) to (?:level )?(\d{1,2})$/.exec(text);
+  const goal = bare(text.replace(/ in (?=[a-z]+$)/, ' '));
+  const level = /^(?:get|reach|train|raise|level)(?: up)?(?: us| me)?(?: to)? (?:level )?(\d{1,2}) ([a-z]+)$/.exec(goal);
+  const skill = /^(?:get|reach|train|raise|level)(?: up)?(?: our| your| my| the)? ([a-z]+)(?: level)?(?: up)? (?:to )?(?:level )?(\d{1,2})$/.exec(goal);
   const key = skillName(level?.[2] ?? skill?.[1] ?? '');
   if (key) {
     const target = Number(level?.[1] ?? skill?.[2]);
@@ -368,14 +396,16 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
   if (xpSkill) {
     const target = Number(xpGoal![1]!.replaceAll(',', ''));
     const n = did.xp[xpSkill] ?? 0;
-    return n >= target ? yes(xpLine(xpSkill, n)) : unknown('I saw ' + plural(n) + ' of ' + plural(target) + ' new ' + xpSkill + ' XP.');
+    const { need } = share([[xpSkill + ' xp', n]], f.taken.gained, item => item === xpSkill.toLowerCase() + ' xp', target);
+    return n >= need ? yes(xpLine(xpSkill, n)) : unknown('I saw ' + plural(n) + ' of ' + plural(need) + ' new ' + xpSkill + ' XP.');
   }
 
-  const train = /^(?:go|start|train|practi[cs]e|work on|do)(?: some| on| our| your| the)* ([a-z]+)(?: for .+| near .+| at .+| in .+)?$/.exec(text);
-  const trained = train && (train[1] === 'melee' ? ['Attack', 'Strength', 'Defence'] : [skillName(train[1]!)]);
+  // forItems() checks the items after "for".
+  const train = /^(?:go|start|train|practi[cs]e|work on|do)(?: some| on| our| your| the)* ([a-z]+)$/.exec(bare(text).replace(FOR_NAME, ''));
+  const trained = train && (MANY_SKILLS[train[1]!] ?? [skillName(train[1]!)]);
   if (trained?.[0]) {
     const [best] = trained.map(s => [s!, did.xp[s!] ?? 0] as const).sort((a, b) => b[1] - a[1]);
-    return best![1] > 0 ? yes(xpLine(best![0], best![1])) : unknown('I saw no new ' + best![0] + ' XP.');
+    return best![1] > 0 ? yes(xpLine(best![0], best![1])) : unknown('I saw no new ' + (trained.length > 1 ? train![1] : best![0]) + ' XP.');
   }
 
   const quests = /^(?:finish|complete|do) (\d+|an?|one|another|the)(?: (?:more|new|other))* quests?$/.exec(text);
@@ -453,11 +483,13 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
       // Nothing to bank is no failure. The empty backpack at the start and at the end shows it.
       if (!pronoun && kept === 0 && before && (before.slots ?? Object.keys(before.inventory).length) === 0) return yes('The backpack is empty. It was empty before');
     } else {
-      const named = moved.filter(([name]) => sameName(normalize(name), what));
+      const names = itemsLike(moved, what);
+      const named = moved.filter(([name]) => names.includes(name));
       const n = named.reduce((sum, [, count]) => sum + count, 0);
-      const kept = held(named);
-      if (kept > 0) return left(kept + ' of them.');
-      if (n > 0) return n >= min ? yes('Bank: ' + what + ' +' + plural(n)) : unknown('The bank got ' + n + ' ' + what + '. You asked for ' + (min === BAG ? 'a full bag.' : min + '.'));
+      // "The logs" are all of the logs, also a kind that did not go into the bank.
+      const kept = Math.max(held(named), last && groupOf(what) ? total(Object.entries(after.inventory), item => groupOf(what)!.test(item)) : 0);
+      if (n > 0 && kept > 0) return left(kept + ' of them.');
+      if (n > 0) return n >= min ? yes('Bank: ' + (quantity(named, what) ? what : names.join(' and ')) + ' +' + plural(n)) : unknown('The bank got ' + n + ' ' + what + '. You asked for ' + (min === BAG ? 'a full bag.' : min + '.'));
     }
   }
 
@@ -492,7 +524,7 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
 
   const kill = /^(kill|slay|defeat|beat|fight|attack) (.+?)$/.exec(text);
   if (kill) {
-    const { min, name } = amount(withoutPlace(kill[2]!).replace(/ for .+$/, ''));
+    const { min, name } = amount(bare(kill[2]!).replace(FOR_NAME, ''));
     const { n: fell, need } = share(Object.entries(did.deeds.felled), f.taken.felled, npc => sameNpc(npc, name), min);
     // "Kill 5 rats" shows "Giant rat: 5 fell", the name of the game.
     if (fell >= need && !quantity(Object.entries(did.deeds.felled), name)) {
@@ -501,14 +533,15 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
     if (fell >= need) return yes(counted(fell, name) + ' fell');
     const hits = total(Object.entries(did.deeds.hit), npc => sameNpc(npc, name));
     if (/^(?:fight|attack)$/.test(kill[1]!) && min === 1 && hits > 0) return yes('Hits on ' + name + ': ' + plural(hits));
-    if (fell > 0 || hits > 0 || need > 1) return unknown('I saw ' + fell + ' of ' + counted(need, name) + ' fall.');
+    if (fell > 0 || hits > 0 || need > 1 && !NO_NAME.test(name)) return unknown('I saw ' + fell + ' of ' + counted(need, name) + ' fall.');
   }
 
   // Coins that the work also spent are no income. The gains alone decide only when the bot missed the start.
   const made = did.coins ? (last ? did.coins.made : did.coins.most) : quantity(Object.entries(did.gained), 'coins');
   const income = (min: number): Finding => {
-    if (made >= min) return yes('Coins +' + plural(made));
-    if (made > 0) return unknown('I saw ' + plural(made) + ' of ' + plural(min) + ' new coins.');
+    const { need } = share([['coins', made]], f.taken.gained, item => item === 'coins', min);
+    if (made >= need) return yes('Coins +' + plural(made));
+    if (made > 0) return unknown('I saw ' + plural(made) + ' of ' + plural(need) + ' new coins.');
     return unknown(did.coins && did.coins.made < 0 ? 'The coins went from ' + plural(f.coinsNow - did.coins.made) + ' to ' + plural(f.coinsNow) + '.' : 'I saw no new coins.');
   };
   if (/^(?:make|earn|get)(?: us| me)? (?:some |more |a bit of )?(?:money|gp|gold|cash|coins)(?: in a safe way| safely)?$/.test(text)) return income(1);
@@ -520,11 +553,11 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
   const gather = gatherStep(text);
   if (gather) {
     const { verb, min, name, exact, items } = gather;
-    if (items.length === 1 && /^coins?$/.test(items[0]!)) return income(min);
-    if (items.some(item => INPUT[verb]?.test(item))) {
+    if (/^(?:coins?|gp|cash|money)$/.test(name) || /^(?:make|earn|get)$/.test(verb) && /^gold(?: coins| pieces)?$/.test(name)) return income(min);
+    if (items.some(item => INPUT[verb]?.test(item)) && xpShows(verb, name, f)) {
       const xp = did.xp[VERB_SKILL[verb]!];
       if (!xp) return unknown('I saw no new ' + VERB_SKILL[verb] + ' XP.');
-      return exact ? unknown('I could not count the ' + name + ' that I used.') : yes(xpLine(VERB_SKILL[verb]!, xp));
+      return exact || /\d/.test(name) ? unknown('I could not count the ' + name + ' that I used.') : yes(xpLine(VERB_SKILL[verb]!, xp));
     }
     const counts = items.map(item => {
       const names = gathered(did.gained, verb, item).map(normalize);
@@ -535,14 +568,20 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
     if (!short && skill && before?.skills[skill] && after?.skills[skill] && !did.xp[skill]) return unknown('I saw no new ' + skill + ' XP.');
     // Coins that came in during the work can hide the ones that went out.
     if (!short && verb === 'buy' && did.coins && did.coins.made >= 0 && !quantity(Object.entries(did.gained), 'coins')) return unknown('I saw no payment for it.');
-    if (!short) return yes(items.map((item, i) => item[0]!.toUpperCase() + item.slice(1) + ' +' + plural(counts[i]!.n)).join(', '));
+    // A name that the player did not use is the news: "Oak logs +20" for "20 logs", "Raw lobster +10" for "get 10 lobsters".
+    const shown = (item: string) => {
+      const names = gathered(did.gained, verb, item);
+      return groupOf(item) || !GATHER_AFFIX[verb] && !quantity(names.map(k => [k, 1]), item) ? names.join(' and ') : item[0]!.toUpperCase() + item.slice(1);
+    };
+    if (!short) return yes(items.map((item, i) => shown(item) + ' +' + plural(counts[i]!.n)).join(', '));
     // With a verb such as "get" or "make" the words can name something that is no item: "get 5 kills".
-    if (exact && (short.n > 0 || /^(?:gather|collect|catch|chop|mine)$/.test(verb))) return unknown('I only observed ' + short.n + ' of the requested ' + short.need + ' items gained.');
+    if (exact && short.n > 0) return unknown('I only observed ' + short.n + ' of the requested ' + short.need + ' items gained.');
+    if (exact && /^(?:gather|collect|catch|chop|mine)$/.test(verb) && !NO_NAME.test(name)) return unknown('I saw no new ' + name + '.');
   }
 
-  const work = /^([a-z]+)(?: (?:(?:all|both) (?:of )?)?(?:them|it|those|these|(?:the|your|our|all|any) .+))?$/.exec(text);
-  const workSkill = work && Object.hasOwn(VERB_SKILL, work[1]!) ? VERB_SKILL[work[1]!]! : null;
-  if (workSkill && did.xp[workSkill]) return yes(xpLine(workSkill, did.xp[workSkill]!));
+  const [, job, what] = /^([a-z]+)(?: (?:(?:all|both) (?:of )?)?(?:them|it|those|these|(?:the|your|our|my|their|all|any) (.+)))?$/.exec(bare(text)) ?? [];
+  const workSkill = job && Object.hasOwn(VERB_SKILL, job) ? VERB_SKILL[job]! : null;
+  if (workSkill && did.xp[workSkill] && xpShows(job!, what, f)) return yes(xpLine(workSkill, did.xp[workSkill]!));
 
   const cave = side(text, f, last);
   if (cave) return cave;
@@ -567,24 +606,36 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
 /** The items after "for" in "go fishing for lobsters" are among the gains. */
 function forItems(part: string, f: Facts): Finding[] {
   const wanted = FOR_ITEMS.exec(part)?.[1];
-  const step = wanted && gatherStep('get ' + wanted);
+  const step = wanted && !f.quests.state(wanted) && gatherStep('get ' + wanted);
   if (!step) return [];
   const got = Object.entries(f.did.gained).filter(entry => step.items.some(item => itemsLike([entry], item).length));
   const enough = step.items.every(item => itemsLike(got, item).length) && got.reduce((n, [, count]) => n + count, 0) >= step.min;
   return [enough ? yes(got.map(([name, n]) => name + ' +' + plural(n)).join(', ')) : unknown('I could not check "for ' + wanted + '".')];
 }
 
+const SLOTS = 28;
+/** "Until the bag is full": the backpack shows it now. When a later step emptied it, only the gain of a whole bag does. */
+function filled(part: string, last: boolean, { after, did }: Facts): Finding[] {
+  if (last && after?.slots !== undefined) return [after.slots >= SLOTS ? yes('The backpack is full') : unknown('The backpack still has ' + (SLOTS - after.slots) + ' free slots.')];
+  const step = gatherStep(part);
+  const n = step?.items.flatMap(item => gathered(did.gained, step.verb, item)).reduce((sum, name) => sum + did.gained[name]!, 0) ?? 0;
+  return n >= BAG ? [] : [unknown('I did not see a full backpack.')];
+}
+
 /** The most tiles outside a named place that still count as near it: the size of one map square. */
 const NEAR_PLACE_TILES = 64;
-const AT_PLACE = /^.* (?:near|at|in|by|around|outside|inside|close to|next to) (.+)$/;
-/** "Chop 5 logs in Varrock", and the account was never near it. Only a place that the map has by this very name can tell. */
+const AT_PLACE = /^.* (?:near|at|in|on|by|around|outside|inside|close to|next to) (.+)$/;
+/** "Chop 5 logs in Varrock", and the account was never near it. Only a tile or a place that the map has by this very name can tell. */
 function neverThere(part: string, { did }: Facts): Finding[] {
-  const words = stems(AT_PLACE.exec(part)?.[1] ?? '');
+  const asked = AT_PLACE.exec(part)?.[1] ?? '';
+  const words = stems(asked);
   const { trail } = did.deeds;
   // A full trail has lost its first places.
   if (!words.length || did.partial || !trail.length || trail.length >= TRAIL_MAX) return [];
-  const areas = worldKnowledge().areas().filter(a => { const have = stems(a.name); return words.every(w => have.includes(w)); });
-  const place = areas.find(a => stems(a.name).length === words.length);
+  const [, x, z] = /^\(?(\d{4}), ?(\d{4,5})\)?$/.exec(asked) ?? [];
+  const areas = x ? [{ name: `(${x}, ${z})`, rects: [[Number(x), Number(z), Number(x), Number(z)]] as const }]
+    : worldKnowledge().areas().filter(a => { const have = stems(a.name); return words.every(w => have.includes(w)); });
+  const place = x ? areas[0] : areas.find(a => stems(a.name).length === words.length);
   // A dungeon lies below the place with its name.
   const up = (z: number) => (z >= 6400 ? z - 6400 : z);
   const within = (n: number, low: number, high: number) => n >= low - NEAR_PLACE_TILES && n <= high + NEAR_PLACE_TILES;
@@ -605,8 +656,9 @@ function findingsFor(text: string, f: Facts): Finding[] {
     const found = judgePart(parts, i, f) ?? fallback(part);
     if (found.state !== 'yes') return [found];
     // The time of a timer is what the timer itself knows.
-    const end = /\b(?:timers?|remind)\b/.test(part) ? undefined : END.exec(part)?.[0];
-    return [found, ...(end ? [unknown('I could not check "' + end + '".')] : forItems(part, f)), ...(found.text ? neverThere(part, f) : [])];
+    const unseen = /\b(?:timers?|remind)\b/.test(part) ? undefined : UNSEEN.exec(part)?.[0];
+    const rest = unseen === FILLED ? filled(part, i === parts.length - 1, f) : unseen ? [unknown('I could not check "' + unseen + '".')] : forItems(part, f);
+    return [found, ...rest, ...(found.text ? neverThere(part, f) : [])];
   }) : [unknown(NOT_CHECKED)];
 }
 
