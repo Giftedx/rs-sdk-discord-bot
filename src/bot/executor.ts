@@ -36,7 +36,7 @@ import { progressText } from './progress-text';
 import { playerName, playerOf } from './story';
 import { nextIdeas, resultRow, STOP_BTN_PREFIX } from './next-moves';
 import { cancelWaiting, endNextSteps, promiseLine, refreshLate, refreshResult, requestOf, resultText } from './next-steps';
-import { addStepProgress, judgeRequest, xpBetween, type Finding, type StepProgress } from './request-outcome';
+import { addStepProgress, judgeRequest, NOT_CHECKED, xpBetween, type Finding, type StepProgress } from './request-outcome';
 import {
   buildReceipt, dayName, endedOf, observeBank, receiptChanges, receiptEvent, proofText, RECEIPT_LABELS, RECEIPT_LINES_MAX, RECEIPT_SUMMARY_MAX, receiptLines, tabLine, WAKE_LABELS, wakeLabel, type Ended,
 } from './receipt';
@@ -1417,7 +1417,8 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     showed(row, await deliverResult(msg, ch, done, log, over ? callPlayer(ctx, chainIn?.rootId ?? row.id, done) : null));
     // A stop or a pause that cancelled the next step while the pictures were drawn found no message to change.
     if (played && db.requestOutcome(row.id) !== ended) await refreshResult(ctx, row.id);
-    ctx.emit(receiptEvent(rowDisplayText(row), `${outcome}: ${result.summary}`, clean), true, wake === 'instruction' || wake === 'continue' ? row.user : undefined);
+    // The log line of an unverified request says this itself.
+    ctx.emit(receiptEvent(rowDisplayText(row), `${outcome}: ${result.summary.replace(`\n${NOT_CHECKED}`, '')}`, clean), true, wake === 'instruction' || wake === 'continue' ? row.user : undefined);
     const endGoal = ctx.goalProgress();
     if (
       !ctx.stopping

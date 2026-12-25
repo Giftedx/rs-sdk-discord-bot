@@ -2,6 +2,7 @@ import { afterEach, describe, expect, setSystemTime, test } from 'bun:test';
 import Anthropic, { APIUserAbortError } from '@anthropic-ai/sdk';
 import type { TextChannel } from 'discord.js';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { logLine } from '../discord/adventure-log';
 import { GameArt } from '../discord/game-art';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1437,6 +1438,20 @@ describe('continue mode', () => {
         expect(rowCount(db)).toBe(1);
       } finally { await executor.stopRunning(); db.close(); }
     }
+  });
+
+  test('the result says that the game was not checked, and the log line does not say it twice', async () => {
+    const { ctx, db, channelMessages } = stepContext(async () => finishReply({ summary: 'I opened the gate.', status: 'done' }));
+    const events: GameEvent[] = [];
+    ctx.emit = e => { events.push(e); };
+    const executor = createGuildExecutor(ctx);
+    db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'open the gate');
+    try {
+      executor.runNext();
+      await settle(db, ctx);
+      expect(channelMessages.at(-1)).toContain('I opened the gate.\nI could not check this in the game.');
+      expect(events.filter(e => e.kind === 'instruction_done').map(e => logLine(e, 'alice'))).toEqual(['❔ I could not verify "open the gate" for alice. I opened the gate.']);
+    } finally { await executor.stopRunning(); db.close(); }
   });
 
   test('one job cannot prove a single attempt without exactly one forwarded action', async () => {
