@@ -1418,7 +1418,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
     expect(err).toContain('DISCORD_TOKEN');
   });
 
-  test('F-018 + F-019: alertChannelCache retries after transient fetch failure, and pollHealth alerts on browser disconnect, authFailures, and proxyAuthFailures', async () => {
+  test('F-018 + F-019: the alert channel is fetched again after a transient failure, and pollHealth alerts on browser disconnect, authFailures, and proxyAuthFailures', async () => {
     let nowMs = 2_000_000;
     let fetchAttempt = 0;
     const alertMessages: string[] = [];
