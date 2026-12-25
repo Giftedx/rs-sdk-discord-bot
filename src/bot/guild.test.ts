@@ -2023,9 +2023,9 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     expect(msgReplies.at(-1)).toBe('I am not doing anything right now.');
 
     await sendChat('m-op-instr', opMember, 'chop oak trees');
-    expect(msgReplies.at(-1)).toBe('You need the player role to send commands, but you can watch the Adventure Log, Gallery, and Status Card!');
+    expect(msgReplies.at(-1)).toBe('You need the <@&111111111111111111> role to send requests. You can watch the status card, the Adventure Log and the Gallery.');
     await sendChat('m-op-q', opMember, 'what level am I?');
-    expect(msgReplies.at(-1)).toBe('You need the player role to send commands, but you can watch the Adventure Log, Gallery, and Status Card!');
+    expect(msgReplies.at(-1)).toBe('You need the <@&111111111111111111> role to send requests. You can watch the status card, the Adventure Log and the Gallery.');
     expect(smallCalls).toBe(0);
 
     // F-017: in role-gated channel, outsider cannot click [Stop], while allowed teammate CAN stop an autonomous (userId: null) job.
@@ -2043,7 +2043,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
       user: { id: 'outsider' },
       reply: async (p: { content: string }) => { stopBtnReplies.push(p); },
     } as unknown as ButtonInteraction);
-    expect(stopBtnReplies.at(-1)?.content).toBe('You do not have permission to stop that.');
+    expect(stopBtnReplies.at(-1)?.content).toBe('You need the <@&111111111111111111> role to stop that.');
 
     await guild.onButton({
       customId: stopCustomId,
@@ -2108,7 +2108,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
     } as unknown as ButtonInteraction);
     expect(rejected).toHaveLength(1);
     expect(rejected[0]!.flags).toBe(MessageFlags.Ephemeral);
-    expect(rejected[0]!.content).toBe('You do not have the role that can see that.');
+    expect(rejected[0]!.content).toBe('You need the <@&111111111111111111> role to see that.');
 
     await guild.stop();
     db.close();
@@ -4070,7 +4070,7 @@ describe('refusal and limit replies', () => {
     const replies: string[] = [];
     try {
       for (let i = 0; i < 20; i++) await guild.onMessage(outsiderSays('u-out', `m-${i}`, replies), `chop trees ${i}`, true, async () => [], 'bot');
-      expect(replies).toEqual(['You need the player role to send commands, but you can watch the Adventure Log, Gallery, and Status Card!']);
+      expect(replies).toEqual([`You need the <@&${ALLOWED_ROLE}> role to send requests. You can watch the status card, the Adventure Log and the Gallery.`]);
       setSystemTime(new Date(Date.now() + 31_000));
       await guild.onMessage(outsiderSays('u-out', 'm-later', replies), 'chop trees later', true, async () => [], 'bot');
       expect(replies).toHaveLength(2);
@@ -4908,7 +4908,7 @@ describe('/goal and the autopilot controls', () => {
   test('/goal shows the goal and the autopilot to allowed members only, ephemerally', async () => {
     const t = await goalFixture();
     await t.guild.onCommand(t.cmd('goal', { roles: [] }));
-    expect(t.replies.at(-1)!.content).toContain('do not have the role');
+    expect(t.replies.at(-1)!.content).toBe('You need the <@&223456789012345678> role to see or stop the goal.');
     await t.guild.onCommand(t.cmd('goal', member));
     const text = t.replies.at(-1)!.content!;
     expect(t.replies.at(-1)!.flags).toBe(MessageFlags.Ephemeral);

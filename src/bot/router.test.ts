@@ -738,7 +738,7 @@ describe('createGuildRouter', () => {
       for (const b of ['board', 'answer:' + id, 'next:' + id, 'idea:try:1']) await p.press('u2', b);
       await p.answer('u2', 'answer_form:' + id, 'the west gate');
       expect(p.sent).toHaveLength(5);
-      for (const s of p.sent) expect(s.content).toContain('player role');
+      for (const s of p.sent) expect(s.content).toStartWith('You need the <@&523456789012345678> role to send requests.');
       expect(p.modals).toEqual([]);
       expect(fx.db.countWaiting(fx.ctx.guildCfg.name)).toBe(0);
       fx.db.close();
@@ -755,7 +755,7 @@ describe('createGuildRouter', () => {
       member: { displayName: 'u1', roles: [] },
       reply: async (p: { content: string }) => { replies.push(p); },
     } as unknown as ButtonInteraction);
-    expect(replies[0]!.content).toContain('player role');
+    expect(replies[0]!.content).toStartWith(`You need the <@&${ROLE}> role to send requests.`);
     expect(fx.db.countWaiting(fx.ctx.guildCfg.name)).toBe(0);
 
     for (let i = 0; i < fx.ctx.cfg.queueMax; i++) fx.db.enqueueInstruction(fx.ctx.guildCfg.name, 'x', `chop ${i}`, 'instruction', { userId: `x${i}` });
@@ -1629,7 +1629,7 @@ describe('/story', () => {
   test('a member without the player role sees no story but can still remove their name', async () => {
     const f = makeRouterFixture({ allowedRoleId: '223456789012345678' });
     f.db.addFeat(f.ctx.guildCfg.name, { kind: 'request' }, { user: 'Robin', userId: 'u1' });
-    expect((await run(f)).content).toBe('You do not have the role that can see that.');
+    expect((await run(f)).content).toBe('You need the <@&223456789012345678> role to see that.');
     expect((await run(f, true)).content).toStartWith('Done.');
   });
 });
@@ -1743,6 +1743,11 @@ function talk(opts: Parameters<typeof makeRouterFixture>[0] & { paused?: boolean
         showModal: async (m: ModalBuilder) => { modals.push(JSON.stringify(m.toJSON())); },
       } as unknown as ButtonInteraction);
       return { replies, updates, modals };
+    },
+    /** The author reacts with the robot on a request. */
+    robot: async (uid: string, messageId: string) => {
+      sortAs = 'instruction';
+      await router.onReaction({ messageId, userId: uid, userIsBot: false, emoji: '🤖' });
     },
     /** Sends the form that `customId` names. */
     submitForm: async (uid: string, customId: string, text: string) => {
@@ -2221,6 +2226,188 @@ describe('a question of the bot, and "continue"', () => {
     const [late] = await t.submitForm('sam', form, 'the north gate');
     expect(late!.content).toContain('already picked up');
     expect(late!.content).toEndWith('Your answer was: the north gate');
+    t.db.close();
+  });
+});
+
+describe('nobody talks to a wall', () => {
+  const ROBOT = '\u{1f916}', STOPWATCH = '\u23f1\ufe0f';
+
+  test('a plain message over the limit gets a robot to press, in a dedicated channel only', async () => {
+    for (const dedicatedChannel of [true, false]) {
+      const t = talk({ dedicatedChannel, paused: true });
+      for (let i = 0; i < 6; i++) expect((await t.say(`p${i}`, 'nice weather', { ambient: true, kind: 'none' })).reacts).toEqual([]);
+      const missed = await t.say('sam', 'chop some logs', { ambient: true });
+      expect([missed.replies, missed.reacts]).toEqual([[], dedicatedChannel ? [ROBOT] : []]);
+      expect(t.script.sorts).toBe(6);
+      // The author presses it, here and in a channel where only the guide names it.
+      await t.robot('sam', missed.id);
+      expect(t.queue()).toEqual(['Sam: chop some logs']);
+      t.db.close();
+    }
+  });
+
+  test('a plain message over the limit of its player, of the sort or of questions gets the robot too', async () => {
+    const t = talk({ dedicatedChannel: true });
+    for (let i = 0; i < 10; i++) await t.say('sam', 'hm', { kind: 'question' });
+    expect((await t.say('sam', 'chop some logs', { ambient: true })).reacts).toEqual([ROBOT]);
+    await t.say('mia', 'what is a gnome?', { ambient: true, kind: 'question' });
+    const second = await t.say('mia', 'and what is an ogre?', { ambient: true, kind: 'question' });
+    expect([second.replies, second.reacts]).toEqual([[], [ROBOT]]);
+    t.db.close();
+    // One sort runs, four wait, and the sixth message finds no room.
+    let release = () => {};
+    const busy = talk({ dedicatedChannel: true });
+    busy.ctx.anthropic.messages.create = (() => new Promise((_, reject) => { release = () => reject(new Error('late')); })) as never;
+    const all = Array.from({ length: 6 }, (_, i) => busy.say(`p${i}`, 'chop some logs', { ambient: true }));
+    expect((await all[5]!).reacts).toEqual([ROBOT]);
+    busy.ctx.stopping = true;
+    for (let i = 0; i < 5; i++) { release(); await all[i]; }
+    busy.db.close();
+  });
+
+  test('a plan in three messages: the text says what to do, the stopwatch says "not yet", and the robot sends each later', async () => {
+    const t = talk({ paused: true });
+    const now = Date.now();
+    try {
+      await t.say('robin', 'chop 20 oak logs');
+      t.db.cancelWaiting(1);
+      const second = await t.say('robin', 'then walk to Falador');
+      expect(second.replies[0]!.content).toMatch(/^Please wait \d+s before sending another request\. Then react 🤖 to your message, and I take it\.$/);
+      const third = await t.say('robin', 'and buy a pickaxe there');
+      expect([third.replies, third.reacts]).toEqual([[], [STOPWATCH]]);
+      expect(t.queue()).toEqual([]);
+      setSystemTime(new Date(now + 31_000));
+      await t.robot('robin', second.id);
+      setSystemTime(new Date(now + 62_000));
+      await t.robot('robin', third.id);
+      expect(t.queue()).toEqual(['Robin: then walk to Falador', 'Robin: and buy a pickaxe there']);
+      expect(third.reacts).toEqual([STOPWATCH, '⏸️']);
+    } finally {
+      setSystemTime();
+    }
+    t.db.close();
+  });
+
+  test('only a player whose request still waits is told to edit it', async () => {
+    const t = talk({ paused: true });
+    await t.say('robin', 'chop 20 oak logs');
+    expect((await t.say('robin', 'then walk to Falador')).replies[0]!.content).toMatch(/^Please wait \d+s before sending another request, or edit your waiting request\.$/);
+    t.db.close();
+  });
+
+  test('a question that comes too soon, and a sort that fails, leave a sign as well', async () => {
+    const t = talk();
+    await t.say('sam', 'what is a gnome?', { kind: 'question' });
+    expect((await t.say('sam', 'what is an ogre?', { kind: 'question' })).replies[0]!.content).toBe('Wait a few seconds before asking another question.');
+    const third = await t.say('sam', 'what is an imp?', { kind: 'question' });
+    expect([third.replies, third.reacts]).toEqual([[], [STOPWATCH]]);
+    t.ctx.anthropic.messages.create = (async () => { throw new Error('500 overloaded'); }) as never;
+    expect((await t.say('mia', 'chop logs')).replies[0]!.content).toContain('Try again in a minute.');
+    expect((await t.say('mia', 'chop logs')).reacts).toEqual([STOPWATCH]);
+    t.db.close();
+  });
+
+  test('the robot sends the words of a missed message as they stand now', async () => {
+    const t = talk({ paused: true });
+    const m = await t.say('sam', 'chop 20 oak logs', { ambient: true, kind: 'none' });
+    await t.router.onMessageEdit(m.message, 'chop 20 willow logs');
+    await t.robot('sam', m.id);
+    expect(t.queue()).toEqual(['Sam: chop 20 willow logs']);
+    t.db.close();
+  });
+
+  test('an edit of a request that runs gets one reply, and none when the words stay', async () => {
+    const t = talk();
+    const m = await t.say('robin', 'Chop 20 oak logs');
+    // Discord reports an edit when it adds the preview of a link.
+    for (const same of ['Chop 20 oak logs', ' chop 20 OAK logs\n']) await t.router.onMessageEdit(m.message, same);
+    expect(m.replies).toEqual([]);
+    for (const text of ['Chop 20 willow logs', 'Chop 30 willow logs']) await t.router.onMessageEdit(m.message, text);
+    expect(m.replies.map(r => r.content)).toEqual(['I already started with the old text. To change it, press **Stop** on my work message and send the new request.']);
+    expect(t.queue()).toEqual(['Robin: Chop 20 oak logs']);
+    t.db.close();
+  });
+
+  test('an edit between two steps gets that reply too, and an edit after the end gets none', async () => {
+    const t = talk();
+    const m = await t.say('robin', 'train fletching to 40');
+    t.finish('continuing');
+    await t.router.onMessageEdit(m.message, 'train fletching to 30');
+    expect(m.replies.map(r => r.content)).toEqual([expect.stringContaining('already started with the old text')]);
+    const ended = await t.say('sam', 'fish trout');
+    t.db.finishInstruction(t.db.rowByMessage(t.guild, ended.id)!.id, 'done', 'Done.', 0);
+    await t.router.onMessageEdit(ended.message, 'fish salmon');
+    expect(ended.replies).toEqual([]);
+    t.db.close();
+  });
+
+  test('an edit counts from the moment that the request waits', async () => {
+    const t = talk({ paused: true });
+    let seen = '';
+    const message = {
+      id: 'sam-1', channel: {}, author: { id: 'sam', username: 'sam' }, member: { displayName: 'Sam', roles: [] },
+      // The edit arrives while Discord still takes the reaction.
+      react: async (e: string) => { if (e === '⏸️') await t.router.onMessageEdit(message, 'chop 10 oak logs'); else seen += e; },
+      reply: async () => ({}),
+    } as unknown as Message;
+    await t.router.onMessage(message, 'chop 20 oak logs', true, async () => [], 'rs-bot');
+    expect(t.queue()).toEqual(['Sam: chop 10 oak logs']);
+    expect(seen).toBe('\u270f\ufe0f');
+    t.db.close();
+  });
+
+  test('while the bot is paused, each "Queued" says why nothing starts', async () => {
+    const PAUSED = 'The bot is paused. This starts when an operator resumes it.';
+    const t = talk({ paused: true, confirmDestructive: true });
+    const [own] = await t.command('sam', 'queue', { instruction: 'mine copper' });
+    expect(own!.content).toBe(`Queued (#1): mine copper\n${PAUSED}`);
+    expect(t.channelSent.at(-1)!.content).toBe(`Queued (#1) by Sam: mine copper · React 👍 to vote it up\n${PAUSED}`);
+    expect((await t.press('mia', CHECK_BANK_BTN_ID)).replies[0]!.content).toEndWith(`\n${PAUSED}`);
+    const [prompt] = await t.command('ann', 'queue', { instruction: 'drop the logs' });
+    expect((await t.press('ann', prompt!.components[0]!.custom_id!)).updates[0]!.content).toBe(`Confirmed and queued: drop the logs\n${PAUSED}`);
+    const [list] = await t.command('joe', 'queue');
+    expect(list!.content).toStartWith(`${PAUSED}\n1. #1: mine copper — by Sam\n`);
+    t.db.setPaused(t.guild, false);
+    expect((await t.command('joe', 'queue'))[0]!.content).toStartWith('1. #1: mine copper — by Sam');
+    t.db.close();
+  });
+
+  test('/queue names the work that runs when nothing waits', async () => {
+    const t = talk();
+    expect((await t.command('joe', 'queue'))[0]!.content).toBe('Queue is empty.');
+    await t.say('robin', 'fish 100 trout.');
+    expect((await t.command('joe', 'queue'))[0]!.content).toBe('Nothing is waiting. I am working on: fish 100 trout — by Robin');
+    t.db.close();
+  });
+
+  test('a confirmation that expired says what to do', async () => {
+    const t = talk();
+    expect((await t.press('sam', `${CONFIRM_INST_PREFIX}7`)).replies[0]!.content).toBe('That confirmation expired. Send the request again.');
+    t.db.close();
+  });
+
+  test('a refusal names the role that is missing, and pings nobody', async () => {
+    const ROLE = '523456789012345678';
+    const t = talk({ allowedRoleId: ROLE });
+    // The filter of the bot texts breaks mentions, so this text may not go through it.
+    t.ctx.clean = text => sanitizeDiscordText(text, [], [], 'my character', undefined, true, false);
+    const sent: { content: string; allowedMentions?: unknown }[] = [];
+    const reply = async (p: { content: string }) => { sent.push(p); };
+    const who = { id: 'out', username: 'out' }, member = { displayName: 'Out', roles: [] };
+    await createGuildRouter(t.ctx).onMessage({ id: 'm1', channel: {}, author: who, member, reply, react: async () => {} } as unknown as Message, 'chop logs', true, async () => [], 'rs-bot');
+    for (const customId of [BANK_BTN_ID, BOARD_BTN_ID, CHECK_BANK_BTN_ID, `${STOP_BTN_PREFIX}1`]) {
+      await t.router.onButton({ customId, user: who, member, reply } as unknown as ButtonInteraction);
+    }
+    for (const commandName of ['queue', 'stop', 'goal', 'cancel']) {
+      await t.router.onCommand({ commandName, user: who, member, reply } as unknown as ChatInputCommandInteraction);
+    }
+    const requests = `You need the <@&${ROLE}> role to send requests. You can watch the status card, the Adventure Log and the Gallery.`;
+    expect(sent.map(s => s.content)).toEqual([
+      requests, `You need the <@&${ROLE}> role to see that.`, requests, requests, `You need the <@&${ROLE}> role to stop that.`,
+      requests, `You need the <@&${ROLE}> role to stop me.`, `You need the <@&${ROLE}> role to see or stop the goal.`, `You need the <@&${ROLE}> role to cancel requests.`,
+    ]);
+    for (const s of sent) expect(s.allowedMentions).toMatchObject({ parse: [] });
     t.db.close();
   });
 });

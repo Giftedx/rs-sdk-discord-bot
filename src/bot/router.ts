@@ -124,7 +124,9 @@ const CARD_BUTTON_IDS = new Set<InfoKind>([
   DIALOGUE_BTN_ID,
 ]);
 
-const ROLE_REFUSAL_MSG = 'You need the player role to send commands, but you can watch the Adventure Log, Gallery, and Status Card!';
+const PAUSED_NOTE = 'The bot is paused. This starts when an operator resumes it.';
+/** The reaction of an author that sends a missed message to the bot. The bot shows it where a press helps. */
+const PROMOTE_EMOJI = '\u{1f916}';
 
 const PERSONAL_STATE_RE = /\b(?:you|your|yours|you're|you've|we|our|ours|we're|we've|current(?:ly)?|right now|screenshot|recap|xp today|gains?|chart|show|check|view|open)\b|what(?:'s| is) in\b/i;
 const isPersonalStateQuestion = (text: string): boolean => PERSONAL_STATE_RE.test(text);
@@ -265,6 +267,12 @@ export function createGuildRouter(ctx: GuildContext) {
     if (reason === 'cooldown') return `Please wait ${Math.max(1, Math.ceil(queue.cooldownLeftMs(userId) / 1000))}s before sending another request.`;
     return ADMIT_TEXT[reason];
   };
+  /** The cooldown text for a typed message: it need not be typed again. */
+  function typedTooSoon(userId: string): string {
+    const text = refusalText('cooldown', userId);
+    const editable = db.listQueue(guildCfg.name).some(r => r.userId === userId && r.status === 'waiting' && asked.get(db.messageIdOf(r.id) ?? '') === true);
+    return editable ? text.replace(/\.$/, ', or edit your waiting request.') : `${text} Then react ${PROMOTE_EMOJI} to your message, and I take it.`;
+  }
   const welcomeLimit = createRateLimit(WELCOMES_PER_GUILD_MINUTE, 60_000);
 
   /**
@@ -294,6 +302,16 @@ export function createGuildRouter(ctx: GuildContext) {
     if (!guildCfg.allowedRoleId) return true;
     return hasRole(member, guildCfg.allowedRoleId);
   }
+
+  /** Names the role that a member lacks. The ID comes from the settings. Not for `clean()`: that breaks the mention. */
+  const needsRole = (what: string): string => `You need the <@&${guildCfg.allowedRoleId}> role to ${what}.`;
+  const requestsNeedRole = `${needsRole('send requests')} You can watch the status card, the Adventure Log and the Gallery.`;
+  /** Goes behind a "Queued": else its player waits for nothing. */
+  const pausedNote = (): string => db.isPaused(guildCfg.name) ? `\n${PAUSED_NOTE}` : '';
+
+  /** An answer that only this member sees. */
+  const privately = (interaction: Press | ChatInputCommandInteraction, content: string, components: ActionRowBuilder<ButtonBuilder>[] = []) =>
+    interaction.reply({ content, components, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
 
   function canOperate(member: RoleCheckMember): boolean {
     if (!member) return false;
@@ -726,14 +744,30 @@ export function createGuildRouter(ctx: GuildContext) {
   async function onMessageEdit(message: Pick<Message, 'id' | 'react' | 'reply'>, text: string): Promise<void> {
     const early = inWork.get(message.id);
     if (early) { early.text = text.trim(); return; }
+    const missed = promotable.get(message.id);
+    if (missed) missed.text = text.trim();
     if (ctx.stopping || asked.get(message.id) !== true) return;
     const requested = () => {
       const id = db.waitingByMessage(guildCfg.name, message.id);
       return id === null ? null : db.getInstruction(id);
     };
     let row = requested();
-    if (!row) { asked.delete(message.id); return; }
     const next = text.trim();
+    if (!row) {
+      // The request, or its next step, is under way with the words from before.
+      const step = db.listQueue(guildCfg.name).find(r => db.messageIdOf(requestOf(r) ?? r.id) === message.id);
+      const old = step && db.getInstruction(requestOf(step) ?? step.id);
+      // Discord also calls it an edit when it adds the preview of a link.
+      if (old && (next.toLowerCase() === old.text.toLowerCase() || !mayReplyRefusal(old.userId ?? message.id, 'limit'))) return;
+      asked.delete(message.id);
+      if (old) {
+        await message.reply({
+          content: 'I already started with the old text. To change it, press **Stop** on my work message and send the new request.',
+          allowedMentions: { parse: [], repliedUser: false },
+        }).catch(() => {});
+      }
+      return;
+    }
     // The author can have lost the player role since the request. Taking a request back needs no role.
     if (!takesBack(next)) {
       editing.set(message.id, next);
@@ -807,7 +841,7 @@ export function createGuildRouter(ctx: GuildContext) {
 
   async function handleGoalCommand(interaction: ChatInputCommandInteraction, member: RoleCheckMember): Promise<void> {
     if (!allowed(member) && !canOperate(member)) {
-      await interaction.reply({ content: 'You do not have the role that can see or stop the goal.', flags: MessageFlags.Ephemeral }).catch(() => {});
+      await privately(interaction, needsRole('see or stop the goal'));
       return;
     }
     if (interaction.options?.getBoolean?.('clear') === true) {
@@ -1027,7 +1061,20 @@ export function createGuildRouter(ctx: GuildContext) {
     };
     // Past its bound, a refusal or limit reply stays silent.
     const refuse = async (content: string, kind: 'refusal' | 'limit' = 'refusal', components: ActionRowBuilder<ButtonBuilder>[] = []) => {
-      if (mayReplyRefusal(message.author.id, kind)) await reply(content, [], false, components);
+      const may = mayReplyRefusal(message.author.id, kind);
+      if (may) await reply(content, [], false, components);
+      return may;
+    };
+    const remember = () => rememberUntaken(message, inHand?.text ?? text, loadHistory, botName);
+    // A limit dropped a plain message. In a channel for the bot alone, its author waits for an answer.
+    const miss = async () => {
+      remember();
+      if (dedicatedChannel) await message.react(PROMOTE_EMOJI).catch(() => {});
+    };
+    // It comes too soon. With no words left for it, a stopwatch says so. Only after the sort, which bounds it.
+    const tooSoon = async (content: string, kind: 'refusal' | 'limit' = 'refusal') => {
+      remember();
+      if (!await refuse(content, kind)) await message.react('\u23f1\ufe0f').catch(() => {});
     };
 
     if (!ctx.channel) {
@@ -1060,7 +1107,9 @@ export function createGuildRouter(ctx: GuildContext) {
     }
 
     if (!isAllowed) {
-      if (direct) await refuse(ROLE_REFUSAL_MSG);
+      if (direct && mayReplyRefusal(message.author.id)) {
+        await message.reply({ content: requestsNeedRole, allowedMentions: { parse: [], repliedUser: false } }).catch(() => {});
+      }
       return;
     }
 
@@ -1074,7 +1123,7 @@ export function createGuildRouter(ctx: GuildContext) {
     }
 
     if (!direct && !ambientClassifyLimit(guildCfg.name)) {
-      rememberUntaken(message, text, loadHistory, botName);
+      await miss();
       return;
     }
 
@@ -1086,7 +1135,7 @@ export function createGuildRouter(ctx: GuildContext) {
           await refuse('Too many requests right now; wait a moment before sending another.');
         }
       } else {
-        rememberUntaken(message, text, loadHistory, botName);
+        await miss();
       }
       return;
     }
@@ -1104,7 +1153,7 @@ export function createGuildRouter(ctx: GuildContext) {
           classifyMessageWithSystem(sortInput, parts => small(parts, 256), log),
         );
       } catch {
-        rememberUntaken(message, text, loadHistory, botName);
+        await miss();
         return;
       }
     }
@@ -1112,7 +1161,7 @@ export function createGuildRouter(ctx: GuildContext) {
 
     log(`message from ${author} sorted: ${addr.toBot ? addr.kind : 'not for the bot'}${addr.failed ? ' (sort failed)' : ''}`);
     if (!addr.toBot) {
-      rememberUntaken(message, text, loadHistory, botName);
+      remember();
       // Only an API error: a reply that could not be parsed is often a one-off on chat between people.
       if (addr.apiError && sortFailedNoticeLimit(guildCfg.name)) await reply(SORT_FAILED_NOTICE);
       return;
@@ -1122,7 +1171,7 @@ export function createGuildRouter(ctx: GuildContext) {
 
     if (addr.failed) {
       if (!isPlainStop(text)) {
-        await refuse('Sorry, I cannot understand messages right now. Try again in a minute.');
+        await tooSoon('Sorry, I cannot understand messages right now. Try again in a minute.');
         return;
       }
       addr.kind = 'stop';
@@ -1167,7 +1216,7 @@ export function createGuildRouter(ctx: GuildContext) {
     } else if (isRequest) {
       asks = { text, editable: true, history };
     } else {
-      await handleQuestion(message, text, author, history, direct, addr.card, reply, refuse);
+      await handleQuestion(message, text, author, history, direct, addr.card, reply, refuse, content => direct ? tooSoon(content) : miss());
       return;
     }
 
@@ -1181,10 +1230,12 @@ export function createGuildRouter(ctx: GuildContext) {
       asks.text = inHand.text;
     }
 
+    // From here on, the row holds the words: an edit goes there, also while Discord takes the reaction.
+    inWork.delete(message.id);
     const taken = submit({ userId: uid, author, messageId: message.id, ...asks });
     if (taken.kind === 'refused') {
       // Limit replies spend no further model call, so they are bounded like refusals (per user and per guild).
-      await refuse(refusalText(taken.reason, uid), taken.reason === 'cap' ? 'refusal' : 'limit');
+      await tooSoon(taken.reason === 'cooldown' ? typedTooSoon(uid) : refusalText(taken.reason, uid), taken.reason === 'cap' ? 'refusal' : 'limit');
     } else if (taken.kind === 'confirm') {
       await message.reply({ ...taken.prompt, allowedMentions: { parse: [], repliedUser: false } }).catch(() => {});
     } else {
@@ -1200,10 +1251,11 @@ export function createGuildRouter(ctx: GuildContext) {
     direct: boolean,
     cardHint: InfoKind | null | undefined,
     reply: (content: string, files?: AttachmentBuilder[], untrusted?: boolean, components?: ActionRowBuilder<ButtonBuilder>[], proposed?: string | null) => Promise<unknown>,
-    refuse: (content: string) => Promise<void>,
+    refuse: (content: string) => Promise<unknown>,
+    tooSoon: (content: string) => Promise<void>,
   ): Promise<void> {
     if (!questionLimit(message.author.id)) {
-      if (direct) await refuse('Wait a few seconds before asking another question.');
+      await tooSoon('Wait a few seconds before asking another question.');
       return;
     }
     if (budget.overCap()) {
@@ -1289,7 +1341,7 @@ export function createGuildRouter(ctx: GuildContext) {
     cardKind: InfoKind,
   ): Promise<void> {
     if (!allowed(member) && !canOperate(member)) {
-      await interaction.reply({ content: 'You do not have the role that can see that.', flags: MessageFlags.Ephemeral }).catch(() => {});
+      await privately(interaction, needsRole('see that'));
       return;
     }
     if (!buttonLimit(userId ?? 'anon')) {
@@ -1340,7 +1392,7 @@ export function createGuildRouter(ctx: GuildContext) {
     const token = interaction.customId.slice(isConfirm ? CONFIRM_INST_PREFIX.length : CANCEL_INST_PREFIX.length);
     const pending = queue.stagedRequest(token);
     if (!pending) {
-      await interaction.reply({ content: 'That confirmation prompt has expired.', flags: MessageFlags.Ephemeral }).catch(() => {});
+      await privately(interaction, 'That confirmation expired. Send the request again.');
       return;
     }
     if (userId !== pending.userId && !canOperate(member)) {
@@ -1358,7 +1410,7 @@ export function createGuildRouter(ctx: GuildContext) {
       }
     };
     const taken = isConfirm ? submit(pending, true) : null;
-    await clearConfirmButtons(taken?.kind === 'queued' ? cleanUntrusted(`Confirmed and queued: ${taken.text}`)
+    await clearConfirmButtons(taken?.kind === 'queued' ? cleanUntrusted(`Confirmed and queued: ${taken.text}`) + pausedNote()
       : taken?.kind === 'refused' ? refusalText(taken.reason, pending.userId)
       : 'Request cancelled.');
   }
@@ -1386,25 +1438,25 @@ export function createGuildRouter(ctx: GuildContext) {
    */
   async function queueFromPress(interaction: Press, member: RoleCheckMember, userId: string | undefined, request: () => Further & { note?: string; once?: true } | { refuse: string }, typed = ''): Promise<void> {
     const giveBack = typed && `\nYour answer was: ${cleanUntrusted(typed)}`;
-    const ephemeral = (content: string) => interaction.reply({ content: content + giveBack, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
+    const refuse = (content: string) => privately(interaction, content + giveBack);
     if (!allowed(member)) {
-      await ephemeral(ROLE_REFUSAL_MSG);
+      await refuse(requestsNeedRole);
       return;
     }
     const uid = userId ?? 'anon';
     if (!queueCommandLimit(uid)) {
-      await ephemeral('Too many requests right now; wait a moment before sending another.');
+      await refuse('Too many requests right now; wait a moment before sending another.');
       return;
     }
     const wanted = request();
     if ('refuse' in wanted) {
-      await ephemeral(wanted.refuse);
+      await refuse(wanted.refuse);
       return;
     }
     const { note, once, ...asks } = wanted;
     const already = db.listQueue(guildCfg.name).find(r => r.text === asks.text);
     if (already) {
-      await ephemeral(`Already on it: request #${already.id} asks for the same.`);
+      await refuse(`Already on it: request #${already.id} asks for the same.`);
       return;
     }
     const author = (member as { displayName?: string } | null)?.displayName ?? interaction.user?.username ?? 'user';
@@ -1418,19 +1470,18 @@ export function createGuildRouter(ctx: GuildContext) {
    * `spent` takes the buttons of a message away, and that is then the answer to the member. `giveBack` ends a refusal.
    */
   async function answerSubmitted(interaction: Press | ChatInputCommandInteraction, userId: string, author: string, taken: Submitted, opts: { note?: string; giveBack?: string; spent?: () => Promise<unknown> } = {}): Promise<void> {
-    const ephemeral = (content: string) => interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
     if (taken.kind === 'refused') {
-      await ephemeral(refusalText(taken.reason, userId) + (opts.giveBack ?? ''));
+      await privately(interaction, refusalText(taken.reason, userId) + (opts.giveBack ?? ''));
       return;
     }
     if (taken.kind === 'confirm') {
-      await interaction.reply({ ...taken.prompt, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
+      await privately(interaction, taken.prompt.content, taken.prompt.components);
       return;
     }
     const { id, started } = taken;
     const preview = capCodePoints(cleanUntrusted(taken.text).replace(/\s+/g, ' '), 200);
     // The "Working on" message tells the channel about a request that started at once: nobody can vote on it.
-    const notice = started ? null : ctx.channel?.send({ content: cleanUntrusted(`Queued (#${id}) by ${clean(author)}: ${preview} · React 👍 to vote it up`), allowedMentions: { parse: [] } })
+    const notice = started ? null : ctx.channel?.send({ content: cleanUntrusted(`Queued (#${id}) by ${clean(author)}: ${preview} · React 👍 to vote it up`) + pausedNote(), allowedMentions: { parse: [] } })
       .then(sent => {
         const messageId = (sent as { id?: string } | null | undefined)?.id;
         if (messageId) db.setMessageId(id, messageId);
@@ -1439,7 +1490,7 @@ export function createGuildRouter(ctx: GuildContext) {
     await Promise.all([
       notice,
       opts.spent ? opts.spent().catch(() => {})
-        : ephemeral(cleanUntrusted(`${started ? 'I start now' : `Queued (#${id})`}: ${preview}${opts.note ? `\n${opts.note}` : ''}`)),
+        : privately(interaction, cleanUntrusted(`${started ? 'I start now' : `Queued (#${id})`}: ${preview}${opts.note ? `\n${opts.note}` : ''}`) + pausedNote()),
     ]);
   }
 
@@ -1506,12 +1557,12 @@ export function createGuildRouter(ctx: GuildContext) {
     const uid = interaction.user?.id ?? 'anon';
     // Before the form opens: nobody types an answer that the queue does not take.
     const refused = target && queue.refusal({ userId: uid, text: target.request, resumeId: id, answer: true });
-    const why = !allowed(member) ? ROLE_REFUSAL_MSG
+    const why = !allowed(member) ? requestsNeedRole
       : !target ? 'Somebody already answered, or the question is older than 24 hours.'
       : room < 20 ? TOO_LONG_FOR_ANSWER_MSG
       : refused ? refusalText(refused, uid) : null;
     if (why) {
-      await interaction.reply({ content: why, flags: MessageFlags.Ephemeral }).catch(() => {});
+      await privately(interaction, why);
       return;
     }
     const question = cleanUntrusted(db.getInstruction(id)?.summary ?? '').trim();
@@ -1546,9 +1597,9 @@ export function createGuildRouter(ctx: GuildContext) {
   }
 
   async function handleBoardButton(interaction: ButtonInteraction, member: RoleCheckMember, userId: string | undefined): Promise<void> {
-    const why = !allowed(member) ? ROLE_REFUSAL_MSG : buttonLimit(userId ?? 'anon') ? null : 'Wait a few seconds before requesting another card.';
+    const why = !allowed(member) ? requestsNeedRole : buttonLimit(userId ?? 'anon') ? null : 'Wait a few seconds before requesting another card.';
     if (why) {
-      await interaction.reply({ content: why, flags: MessageFlags.Ephemeral }).catch(() => {});
+      await privately(interaction, why);
       return;
     }
     const deferred = await interaction.deferReply({ flags: MessageFlags.Ephemeral }).then(() => true, () => false);
@@ -1635,7 +1686,7 @@ export function createGuildRouter(ctx: GuildContext) {
 
     if (interaction.customId.startsWith(STOP_BTN_PREFIX)) {
       if (!allowed(member) && !canOperate(member)) {
-        await interaction.reply({ content: 'You do not have permission to stop that.', flags: MessageFlags.Ephemeral }).catch(() => {});
+        await privately(interaction, needsRole('stop that'));
         return;
       }
       const rowId = Number(interaction.customId.slice(STOP_BTN_PREFIX.length));
@@ -1647,7 +1698,7 @@ export function createGuildRouter(ctx: GuildContext) {
 
     if (interaction.customId.startsWith(CANCEL_BTN_PREFIX)) {
       if (!allowed(member) && !canOperate(member)) {
-        await interaction.reply({ content: 'You do not have the role that can cancel requests.', flags: MessageFlags.Ephemeral }).catch(() => {});
+        await privately(interaction, needsRole('cancel requests'));
         return;
       }
       const id = Number(interaction.customId.slice(CANCEL_BTN_PREFIX.length));
@@ -1688,7 +1739,7 @@ export function createGuildRouter(ctx: GuildContext) {
     author: string,
   ): Promise<void> {
     if (!allowed(member)) {
-      await interaction.reply({ content: ROLE_REFUSAL_MSG, flags: MessageFlags.Ephemeral }).catch(() => {});
+      await privately(interaction, requestsNeedRole);
       return;
     }
     const raw = interaction.options?.getString?.('instruction') ?? null;
@@ -1698,28 +1749,30 @@ export function createGuildRouter(ctx: GuildContext) {
       // links neutralised, as in statusText. The cut can leave "<https://..." without its '>', so
       // the links are wrapped again after it. The list is cut at 1800 code points and then at
       // Discord's limit in UTF-16 units (an astral character counts two), with room for that '>'.
+      const byPlayer = (w: InstructionRow) => w.wake === 'instruction' ? ` — by ${clean(w.user)}` : '';
       const listLine = (w: InstructionRow, i: number) => {
         const votes = db.countQueueVotes(w.id);
-        const by = w.wake === 'instruction' ? ` — by ${clean(w.user)}` : '';
         const voteBadge = votes > 0 ? ` (👍 ${votes})` : '';
-        return `${i + 1}. #${w.id}: ${cleanUntrusted(w.text).replace(/\s+/g, ' ')}${by}${voteBadge}`;
+        return `${i + 1}. #${w.id}: ${cleanUntrusted(w.text).replace(/\s+/g, ' ')}${byPlayer(w)}${voteBadge}`;
       };
+      const now = ctx.current?.row;
+      const paused = db.isPaused(guildCfg.name) ? `${PAUSED_NOTE}\n` : '';
       const text = waiting.length > 0
-        ? neutralizeLinks(capDiscordText(capCodePoints(waiting.map(listLine).join('\n'), 1800), DISCORD_MAX - 2))
+        ? paused + neutralizeLinks(capDiscordText(capCodePoints(waiting.map(listLine).join('\n'), 1800), DISCORD_MAX - 2 - paused.length))
+        : now ? `Nothing is waiting. I am working on: ${requestWords(ctx, now)}${byPlayer(now)}`
         : 'Queue is empty.';
-      await interaction.reply({ content: text, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
+      await privately(interaction, text);
       return;
     }
     const uid = userId ?? 'anon';
     if (!queueCommandLimit(uid)) {
-      await interaction.reply({ content: 'Too many requests right now; wait a moment before sending another.', flags: MessageFlags.Ephemeral }).catch(() => {});
+      await privately(interaction, 'Too many requests right now; wait a moment before sending another.');
       return;
     }
     const further = furtherByWords(uid, raw, true)
       ?? (offerReply(raw) === 'accept' ? { refuse: 'Reply to the original message in the channel or enter the full request.' } : { text: raw });
     if ('refuse' in further) {
-      const components = 'board' in further ? boardRow() : [];
-      await interaction.reply({ content: clean(further.refuse), components, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
+      await privately(interaction, clean(further.refuse), 'board' in further ? boardRow() : []);
       return;
     }
     await answerSubmitted(interaction, uid, author, submit({ userId: uid, author, ...further }));
@@ -1743,7 +1796,7 @@ export function createGuildRouter(ctx: GuildContext) {
         return;
       case 'stop': {
         if (!allowed(member) && !canOperate(member)) {
-          await interaction.reply({ content: 'You do not have the role that can stop me.', flags: MessageFlags.Ephemeral }).catch(() => {});
+          await privately(interaction, needsRole('stop me'));
           return;
         }
         const content = clean(stopper.stopAll(whoIs(member, interaction.user), ctx.current?.row.id ?? null));
@@ -1779,7 +1832,7 @@ export function createGuildRouter(ctx: GuildContext) {
         return;
       case 'cancel': {
         if (!allowed(member) && !canOperate(member)) {
-          await interaction.reply({ content: 'You do not have the role that can cancel requests.', flags: MessageFlags.Ephemeral }).catch(() => {});
+          await privately(interaction, needsRole('cancel requests'));
           return;
         }
         const id = interaction.options?.getInteger?.('id') ?? null;
