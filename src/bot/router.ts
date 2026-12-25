@@ -320,7 +320,7 @@ export function createGuildRouter(ctx: GuildContext) {
 
   /** An answer that only this member sees. */
   const privately = (interaction: Press | ChatInputCommandInteraction, content: string, components: ActionRowBuilder<ButtonBuilder>[] = []) =>
-    interaction.reply({ content, components, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
+    interaction.reply({ content: capDiscordText(content), components, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
 
   function canOperate(member: RoleCheckMember): boolean {
     if (!member) return false;
@@ -1586,8 +1586,10 @@ export function createGuildRouter(ctx: GuildContext) {
       return;
     }
     const uid = userId ?? 'anon';
+    // Discord keeps no copy of a command.
+    const giveBack = `\nYour request was: ${cleanUntrusted(raw.trim())}`;
     if (!queueCommandLimit(uid)) {
-      await privately(interaction, 'Too many requests right now; wait a moment before sending another.');
+      await privately(interaction, 'Too many requests right now; wait a moment before sending another.' + giveBack);
       return;
     }
     const further = furtherByWords(uid, raw, true)
@@ -1596,7 +1598,7 @@ export function createGuildRouter(ctx: GuildContext) {
       await privately(interaction, clean(further.refuse), 'board' in further ? boardRow() : []);
       return;
     }
-    await answerSubmitted(interaction, uid, author, submit({ userId: uid, author, ...further }));
+    await answerSubmitted(interaction, uid, author, submit({ userId: uid, author, ...further }), { giveBack });
   }
 
   async function onCommand(interaction: ChatInputCommandInteraction): Promise<void> {

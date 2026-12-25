@@ -3956,7 +3956,7 @@ describe('Wave 2 D-01..D-09 guild & router behaviors', () => {
 
     // Now user IS on cooldown -> next /queue fails with cooldown message.
     await guild.onCommand(mkQueueCmd('chop trees'));
-    expect(cmdReplies.at(-1)?.content).toMatch(/^Please wait \d+s before sending another request\.$/);
+    expect(cmdReplies.at(-1)?.content).toMatch(/^Please wait \d+s before sending another request\.\nYour request was: chop trees$/);
 
     // Surrogate-pair-safe truncation in /queue listing when entries contain astral emoji across 1800 boundary.
     for (let i = 0; i < 4; i++) {
@@ -5905,7 +5905,7 @@ describe('idle logout and the login before work', () => {
     const before = fx.channelSent.length;
     await guild.onCommand(command('u1', 'queue', { request: 'chop some trees' }, replies));
     await Bun.sleep(5);
-    expect(replies).toEqual([REFUSED_TEXT]);
+    expect(replies).toEqual([`${REFUSED_TEXT}\nYour request was: chop some trees`]);
     expect(fx.channelSent.slice(before)).toEqual([]);
     expect(fx.db.getInstruction(1)).toBeNull();
     // During a pause a request waits: the game can be back when an operator resumes the bot.

@@ -1924,6 +1924,19 @@ test('/queue takes a request also under the option name of older versions, which
   t.db.close();
 });
 
+test('a refused /queue gives the words back, because Discord keeps no copy of a command', async () => {
+  const t = talk();
+  t.db.setPaused(t.guild, true);
+  for (const uid of ['a', 'b', 'c', 'd', 'e']) t.db.enqueueInstruction(t.guild, uid, `chop ${uid}`, 'instruction', { userId: uid });
+  const refused = async (request: string) => (await t.command('robin', 'queue', { request }))[0]!.content;
+  expect(await refused('mine 5 iron ore, as in https://example.org/map')).toBe(`${ADMIT_TEXT.full}\nYour request was: mine 5 iron ore, as in <https://example.org/map>`);
+  // An older version of the command has no limit in Discord, and Discord takes 2,000 characters in an answer.
+  const long = await refused('mine iron ore '.repeat(200));
+  expect(long).toStartWith(`${ADMIT_TEXT.too_long}\nYour request was: mine iron ore mine`);
+  expect(long.length).toBeLessThanOrEqual(2_000);
+  t.db.close();
+});
+
 test('a display name with a masked link gives no link in the private answers to others', async () => {
   const eve = '[Free](https://evil.example/x)';
   const t = talk();

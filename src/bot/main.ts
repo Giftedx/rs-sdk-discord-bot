@@ -34,7 +34,7 @@ import { boxLockKey, loadBotConfig, unknownSettings, type BotConfig } from './co
 import { watchModelCalls } from './model-watch';
 import { isPermanentDiscordError, startGuild, type Guild } from './guild';
 import { isResting } from './idle-logout';
-import { ADMIT_TEXT, isCancelEmoji, isPromoteEmoji, type RoleCheckMember } from './router';
+import { ADMIT_TEXT, isCancelEmoji, isPromoteEmoji, MAX_INSTRUCTION_CHARS, type RoleCheckMember } from './router';
 
 const ROOT = resolve(dirname(import.meta.path), '..', '..');
 const TICK_MS = 5_000;
@@ -184,7 +184,7 @@ export const SLASH_COMMANDS = [
   new SlashCommandBuilder()
     .setName('queue')
     .setDescription('Show the waiting queue or add a request for the character')
-    .addStringOption(o => o.setName('request').setDescription('What you want the character to do').setRequired(false)),
+    .addStringOption(o => o.setName('request').setDescription('What you want the character to do').setRequired(false).setMaxLength(MAX_INSTRUCTION_CHARS)),
   new SlashCommandBuilder().setName('stop').setDescription('Stop what the character is currently doing'),
   new SlashCommandBuilder()
     .setName('story')
