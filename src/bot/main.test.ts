@@ -1,7 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
-import { DiscordjsErrorCodes, Events, PermissionsBitField, type Client } from 'discord.js';
+import { DiscordjsErrorCodes, Events, PermissionsBitField, type Client, type PermissionsString } from 'discord.js';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -2533,7 +2533,8 @@ describe('runBot lifecycle, routing, and resilience', () => {
 
 describe('an alert channel that the bot cannot use', () => {
   const refusal = (code: number, message: string) => Object.assign(new Error(message), { code });
-  const mute = new PermissionsBitField(PermissionsBitField.All).remove('Administrator', 'SendMessages');
+  const without = (flag: PermissionsString) => new PermissionsBitField(PermissionsBitField.All).remove('Administrator', flag);
+  const muted = async () => { throw refusal(50013, 'Missing Permissions'); };
 
   /** A bot with a refused game login, an alert of the guild, and a full disk, an alert for the operator only. */
   async function start(fetchAlertChannel: () => Promise<unknown>) {
@@ -2559,15 +2560,22 @@ describe('an alert channel that the bot cannot use', () => {
   test.each([
     ['an ID that Discord does not know', async () => { throw refusal(10003, 'Unknown Channel'); }, 'Unknown Channel'],
     ['no access', async () => { throw refusal(50001, 'Missing Access'); }, 'Missing Access'],
-    ['no Send Messages', async () => ({ permissionsFor: () => mute, send: async () => { throw refusal(50013, 'Missing Permissions'); } }), 'no Send Messages'],
+    ['no Send Messages', async () => ({ permissionsFor: () => without('SendMessages'), send: muted }), 'no Send Messages'],
+    ['a thread without Send Messages in Threads', async () => ({ isThread: () => true, permissionsFor: () => without('SendMessagesInThreads'), send: muted }), 'no Send Messages in Threads'],
   ])('%s: the start log names the setting, and only the alerts of a guild go to its channel', async (_what, fetchAlertChannel, reason) => {
     const t = await start(fetchAlertChannel);
     expect(t.startLines).toEqual([
-      expect.stringContaining(`ALERT the bot cannot post in the channel of ALERT_CHANNEL_ID (${reason}). Check the ID, and give the bot View Channels and Send Messages there.`),
+      expect.stringContaining(`ALERT the bot cannot post in the channel of ALERT_CHANNEL_ID (${reason}). Check the ID, and let the bot view that channel and send messages there.`),
     ]);
     await t.tickAfter(60);
     expect(t.ctx.logs.some(l => l.includes('ALERT The disk is nearly full'))).toBe(true);
     expect(t.guildPosts).toEqual(['⚠️ [main] Game login refused: wrong password']);
+    await t.handle.shutdown(0);
+  });
+
+  test('a thread gives no false alarm when its channel denies Send Messages, which a thread does not need', async () => {
+    const t = await start(async () => ({ isThread: () => true, permissionsFor: () => without('SendMessages'), send: async () => {} }));
+    expect(t.startLines).toEqual([]);
     await t.handle.shutdown(0);
   });
 

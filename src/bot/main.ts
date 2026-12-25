@@ -601,7 +601,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
   const healthCounters = new Map<string, { value: number; time: number }>();
   const prevPssBySocket = new Map<string, number>();
   const healthSamples = new Map<string, { loggedAt: number; peakMs: number }>();
-  type NoticeChannel = ChannelWithPermissions & { send(opts: { content: string; allowedMentions: { parse: [] } }): Promise<unknown> };
+  type NoticeChannel = ChannelWithPermissions & { isThread?(): boolean; send(opts: { content: string; allowedMentions: { parse: [] } }): Promise<unknown> };
   const noticeChannels = new Map<string, Promise<NoticeChannel>>();
   let lastHealthPollAt = 0;
   let healthPollInFlight = false;
@@ -682,11 +682,14 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
   const checkAlertChannel = async (id: string, bot: ClientUser): Promise<void> => {
     let problem = '';
     try {
-      problem = missingPermissions(await noticeChannel(id), bot).filter(p => p.without === null).map(p => `no ${p.name}`).join(', ');
+      const channel = await noticeChannel(id);
+      // A thread has the permissions of its channel, but a post in it needs another one.
+      const needed = ['ViewChannel', channel.isThread?.() ? 'SendMessagesInThreads' : 'SendMessages'];
+      problem = missingPermissions(channel, bot).filter(p => needed.includes(p.flag)).map(p => `no ${p.name}`).join(', ');
     } catch (err) {
       problem = errText(err);
     }
-    if (problem) log(`ALERT the bot cannot post in the channel of ALERT_CHANNEL_ID (${problem}). Check the ID, and give the bot View Channels and Send Messages there.`);
+    if (problem) log(`ALERT the bot cannot post in the channel of ALERT_CHANNEL_ID (${problem}). Check the ID, and let the bot view that channel and send messages there.`);
   };
 
   // Problems of the setup that the start finds. The tick posts them, and tries again until the
