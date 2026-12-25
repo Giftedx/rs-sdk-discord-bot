@@ -41,7 +41,7 @@ Only the player who asked can accept the latest offer, once. To set a limit, sen
 | **Unfinished** | Read why the bot stopped. To resume, choose **Continue** or reply `continue`. |
 | **Done** or **Request complete** | Compare the reported result with your request. Check `/goal` separately for a shared goal. |
 | **Unsuccessful** | The bot tried and fell short. Check what happened. Then choose **Try again** or change the plan. |
-| **Unverified** | You get the report, but the bot could not check all of it in the game. Look at the account first. **Continue** sends the whole request again. |
+| **Unverified** | You get the report, but the bot could not check all of it in the game. Look at the account first. The button for this request sends the whole request again. |
 | **Stopped** or **Failed** (receipt shows **Request stopped** or **Request failed**) | Check for changes that took place before the interruption or error. |
 
 ### What the game shows
