@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import type { InstructionResult } from '../agent/loop';
 import type { RunningInstruction } from './guild-context';
 import type { CompactState } from '../events/compact';
+import { diffStates } from '../events/diff';
 import { observeBank, type BankObservations } from './receipt';
 import { addStepProgress, judgeRequest, requestParts, type StepProgress } from './request-outcome';
 
@@ -350,5 +351,81 @@ describe('checkCompletion proves the short requests that players write', () => {
     expect(run('repair the bridge', {}, null)?.summary).toBe('I did it.\nI could not check this in the game.');
     const bare = { ...done, summary: 'Done.' } as InstructionResult;
     expect(checkCompletion('repair the bridge', { gainedItems: {}, bank: {} } as unknown as RunningInstruction, null, null, noQuests, bare)?.summary).toBe('I could not check this in the game.');
+  });
+});
+
+// Requests in the words of players. Most have two stories: one in which the work was done, and one that only looks like it.
+describe('a request as players type it, and what the bot saw', () => {
+  type Items = Record<string, number>;
+  /** One look of the bot. What a look leaves out did not change. `bank`: the bank is open and holds this. Before the work it is closed. */
+  interface Look { bag?: Items; bank?: Items; worn?: Items; at?: [x: number, z: number]; xp?: Items; level?: Items }
+  interface Rest { felled?: Items; hit?: Items; talked?: string[]; quests?: number; list?: Record<string, 'new' | 'started' | 'done'> }
+  const slots = (bag: Items) => Object.entries(bag).flatMap(([name, count]) => (name === 'Coins' ? [{ name, count }] : Array.from({ length: count }, () => ({ name, count: 1 }))));
+
+  /** Plays the looks through the code that watches a live game. The AI says "done" at the end of each story. */
+  const play = (request: string, looks: Look[], { felled = {}, hit = felled, talked = [], quests = 0, list = {} }: Rest = {}) => {
+    const cur = { gainedItems: {} as Items, bank: {}, deeds: { trail: [] as { x: number; z: number; plane: number }[], talked, hit, felled } };
+    let now: Required<Look> = { bag: {}, bank: {}, worn: {}, at: [3222, 3218], xp: {}, level: {} };
+    let [before, last]: (CompactState | null)[] = [null, null];
+    const look = (seen: Look, open: boolean) => {
+      now = { ...now, ...seen };
+      const [x, z] = now.at;
+      const skills = Object.fromEntries(['Attack', 'Cooking', 'Firemaking', 'Fishing', 'Mining', 'Prayer', 'Woodcutting'].map(name => [name, { level: now.level[name] ?? 1, xp: 1 + (now.xp[name] ?? 0) }]));
+      const state = { x, z, plane: 0, bankOpen: open, inventory: now.bag, equipment: now.worn, slots: slots(now.bag).length, skills } as unknown as CompactState;
+      // A bank always holds something here: an empty list means that the bot does not know the bank yet.
+      observeBank(cur.bank, { bank: { isOpen: open, items: slots({ 'Old boot': 1, ...now.bank }) }, inventory: slots(now.bag) } as never, !last);
+      for (const e of diffStates(last, state)) if (e.kind === 'item_gain') for (const { name, count } of e.items) cur.gainedItems[name] = (cur.gainedItems[name] ?? 0) + count;
+      cur.deeds.trail.push({ x, z, plane: 0 });
+      before ??= state;
+      last = state;
+    };
+    looks.forEach((seen, i) => {
+      const open = i > 0 && !!seen.bank;
+      look(seen, open);
+      // The window closes before the next work starts.
+      if (open) look({}, false);
+    });
+    const { correction, proof } = judgeRequest(request, cur as unknown as RunningInstruction, before, last, { count: () => quests, state: name => list[name] ?? null }, done);
+    return { ended: correction?.finishStatus ?? 'done', facts: proof.map(p => ({ yes: '+ ', no: 'x ', unknown: '? ' })[p.state] + p.text) };
+  };
+  const [axe, pick] = [{ 'Bronze axe': 1 }, { 'Bronze pickaxe': 1 }];
+  const V: [number, number] = [3185, 3440];
+  type Row = [request: string, ended: 'done' | 'unverified' | 'unsuccessful', facts: string[], looks: Look[], rest?: Rest];
+  const check = (rows: Row[]) => {
+    for (const [request, ended, facts, looks, rest] of rows) expect({ request, ...play(request, looks, rest) }).toEqual({ request, ended, facts });
+  };
+
+  test('a count proves one step, and the next step needs its own', () => {
+    const chop = { bag: { ...axe, 'Oak logs': 10 } };
+    const bank = { bag: axe, bank: { 'Oak logs': 10 }, at: V };
+    check([
+      ['chop 10 oak logs, bank them, then chop 10 more oak logs', 'done', ['+ Oak logs +20', '+ Bank: Oak logs +10', '+ Oak logs +20'], [{ bag: axe }, chop, bank, chop]],
+      ['chop 10 oak logs, bank them, then chop 10 more oak logs', 'unverified', ['+ Oak logs +10', '+ Bank: Oak logs +10', '? I only observed 10 of the requested 20 items gained.'], [{ bag: axe }, chop, bank]],
+      ['kill 5 cows, bank everything, then kill 5 more cows', 'done', ['+ 10 cows fell', '+ Bank: Logs +1', '+ 10 cows fell'], [{ bag: { Logs: 1 } }, { bag: {}, bank: { Logs: 1 } }], { felled: { Cow: 10 } }],
+      ['kill 5 cows, bank everything, then kill 5 more cows', 'unverified', ['+ 5 cows fell', '+ Bank: Logs +1', '? I saw 5 of 10 cows fall.'], [{ bag: { Logs: 1 } }, { bag: {}, bank: { Logs: 1 } }], { felled: { Cow: 5 } }],
+      ['kill a rat then kill a giant rat', 'done', ['+ 2 rats fell', '+ 1 giant rat fell'], [{}], { felled: { Rat: 1, 'Giant rat': 1 } }],
+      ['complete a quest then complete another quest', 'done', ['+ 2 quests complete', '+ 2 quests complete'], [{}], { quests: 2 }],
+      ['complete a quest then complete another quest', 'unverified', ['+ 1 quest complete', '? I could verify 1 of 2 requested quests.'], [{}], { quests: 1 }],
+      ['bank 10 coal, mine 10 coal, then bank 10 coal', 'unsuccessful', ['+ Bank: coal +10', '+ Coal +10', 'x The observed bank increase was 10 of 20 requested.'], [{ bag: { ...pick, Coal: 10 } }, { bag: pick, bank: { Coal: 10 } }, { bag: { ...pick, Coal: 10 } }]],
+      ['talk to doric, mine 5 clay, then talk to doric again', 'unverified', ['+ Doric spoke with us', '+ Clay +5', '? I could not check that Doric spoke with us one more time.'], [{ bag: pick }, { bag: { ...pick, Clay: 5 } }], { talked: ['Doric'] }],
+      ['kill 5 men', 'done', ['+ 5 men fell'], [{}], { felled: { Man: 5 } }],
+    ]);
+  });
+
+  test('"them" and "everything" after a gathering step mean what that step brought', () => {
+    const start = { bag: { ...axe, Shrimps: 3 } };
+    const chopped = { bag: { ...axe, Shrimps: 3, 'Oak logs': 10 } };
+    check([
+      ['chop 10 oak logs, then bank them', 'done', ['+ Oak logs +10', '+ Bank: Oak logs +10'], [start, chopped, { ...start, bank: { 'Oak logs': 10 } }]],
+      ['chop 10 oak logs, then bank them', 'unverified', ['+ Oak logs +10', '? I did not see the oak logs go into the bank.'], [start, chopped, { bag: { ...axe, 'Oak logs': 10 }, bank: { Shrimps: 3 } }]],
+      ['chop 10 oak logs, then bank them', 'unverified', ['+ Oak logs +10', '? The bank got 5 of them.'], [start, chopped, { bag: { ...axe, 'Oak logs': 5 } }, { bag: axe, bank: { 'Oak logs': 5 } }]],
+      ['chop 10 oak logs, walk to the bank and bank 10 of them', 'unverified', ['+ Oak logs +10', '+ At the bank: Varrock West', '? The observed bank increase was 0 of 10 requested.'], [{ bag: { ...axe, Shrimps: 10 } }, { bag: { ...axe, Shrimps: 10, 'Oak logs': 10 } }, { bag: { ...axe, 'Oak logs': 10 }, bank: { Shrimps: 10 }, at: V }]],
+      ['mine copper and tin and bank them', 'unverified', ['+ Copper +9, Tin +4', '? I did not see the tin ore go into the bank.'], [{ bag: pick }, { bag: { ...pick, 'Copper ore': 9, 'Tin ore': 4 } }, { bag: { ...pick, 'Tin ore': 4 }, bank: { 'Copper ore': 9 } }]],
+      // A cooked item has another name, so the bot asks only that this request brought it.
+      ['catch 5 shrimps, cook them, then bank them', 'done', ['+ Shrimps +5', '+ Cooking +150 xp', '+ Bank: Shrimps +5'], [{ bag: axe }, { bag: { ...axe, 'Raw shrimps': 5 } }, { bag: { ...axe, Shrimps: 5 }, xp: { Cooking: 150 } }, { bag: axe, bank: { Shrimps: 5 } }]],
+      ['catch 5 shrimps, cook them, then bank them', 'unverified', ['+ Shrimps +5', '+ Cooking +150 xp', '? The bank got nothing that this request brought.'], [{ bag: axe }, { bag: { ...axe, 'Raw shrimps': 5 } }, { bag: { ...axe, Shrimps: 5 }, xp: { Cooking: 150 } }, { bag: { Shrimps: 5 }, bank: axe }]],
+      // The backpack was empty in the bank once, but that was before the work.
+      ['bank everything, chop 10 oak logs, bank everything, then chop 10 more oak logs', 'unverified', ['+ Bank: Shrimps +3', '+ Oak logs +20', '? I did not see the oak logs go into the bank.', '+ Oak logs +20'], [{ bag: { Shrimps: 3 } }, { bag: {}, bank: { Shrimps: 3 } }, { bag: { 'Oak logs': 20 } }]],
+    ]);
   });
 });
