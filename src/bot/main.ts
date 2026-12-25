@@ -40,6 +40,7 @@ const TICK_MS = 5_000;
 const HEALTH_POLL_MS = 60_000;
 const ALERT_COOLDOWN_MS = 30 * 60_000;
 const ACCOUNT_LIMIT_ALERT_KEY = 'api-account-limit';
+const API_KEY_ALERT_KEY = 'api-key';
 // A health alert carries the start time of its poll, and polls start at least HEALTH_POLL_MS apart,
 // so a failed health alert is retried at the very next poll however long the /health calls before
 // it took, in split mode with several sockets too. Alerts raised by the tick are retried about once
@@ -659,6 +660,10 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
     return attempt.result;
   };
 
+  // Problems of the setup that are known before the login. The tick posts them, and tries again
+  // until the operator has them.
+  const setupNotices = new Map<string, string>();
+
   // On a full disk the database saves nothing: no request ends, and no new one is taken.
   let diskFull = false;
   const reportDisk = (full: boolean) => {
@@ -1039,9 +1044,17 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
         }
         return coord;
       };
-      if (!deps.createAnthropic && !env.ANTHROPIC_API_KEY?.trim() && !env.ANTHROPIC_AUTH_TOKEN?.trim()) {
+      const apiKey = env.ANTHROPIC_API_KEY?.trim();
+      const authToken = env.ANTHROPIC_AUTH_TOKEN?.trim();
+      let keyProblem = `The Anthropic API refuses the key. Check ${authToken && !apiKey ? 'ANTHROPIC_AUTH_TOKEN' : 'ANTHROPIC_API_KEY'} and restart the bot.`;
+      if (!deps.createAnthropic && !apiKey && !authToken) {
         log('warning: neither ANTHROPIC_API_KEY nor ANTHROPIC_AUTH_TOKEN is set; model calls will fail until configured');
+        keyProblem = 'The bot has no key for the Anthropic API. Set ANTHROPIC_API_KEY and restart the bot.';
+        setupNotices.set(API_KEY_ALERT_KEY, keyProblem);
       }
+      // Each model that the API refuses, with the key of its notice. Only a success of the same model
+      // ends the notice: with a wrong AI_MODEL, the small model still answers.
+      const refusedModels = new Map<string, string>();
       const shared = {
         art,
         cfg,
@@ -1053,9 +1066,21 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
           onAccountLimit: () => {
             void sendNotice(ACCOUNT_LIMIT_ALERT_KEY, `${ACCOUNT_LIMIT_SUMMARY} Until then the bot cannot sort messages or run instructions.`);
           },
-          onSuccess: () => {
-            // An alert still being posted counts too: clearNotice drops that attempt, so it cannot set a stale cooldown.
-            if (alertSentAt.has(ACCOUNT_LIMIT_ALERT_KEY) || alertFailedAt.has(ACCOUNT_LIMIT_ALERT_KEY) || alertInFlight.has(ACCOUNT_LIMIT_ALERT_KEY)) clearNotice(ACCOUNT_LIMIT_ALERT_KEY);
+          onSetupError: (problem, model) => {
+            const key = problem === 'key' ? API_KEY_ALERT_KEY : `api-model:${model}`;
+            refusedModels.set(model, key);
+            const settings = Object.entries({ AI_MODEL: cfg.model, SMALL_MODEL: cfg.smallModel, ESCALATION_MODEL: cfg.escalationModel });
+            const holds = settings.filter(([, id]) => id === model).map(([name]) => name).join(' and ');
+            void sendNotice(key, problem === 'key'
+              ? keyProblem
+              : `The Anthropic API does not know the model \`${model}\`. Check ${holds} and restart the bot.`);
+          },
+          onSuccess: model => {
+            // This drops an alert that is still being posted too, so it cannot set a stale cooldown.
+            clearNotice(ACCOUNT_LIMIT_ALERT_KEY);
+            const key = refusedModels.get(model);
+            refusedModels.delete(model);
+            if (key && ![...refusedModels.values()].includes(key)) clearNotice(key);
           },
         }),
         db,
@@ -1313,6 +1338,9 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
     if (gamelinkLinks.length > 0 && now - lastHealthPollAt >= (deps.healthPollMs ?? HEALTH_POLL_MS)) {
       lastHealthPollAt = now;
       void pollHealth(now);
+    }
+    for (const [key, text] of setupNotices) {
+      void sendNotice(key, text).then(sent => { if (sent) setupNotices.delete(key); });
     }
     if (now - diskReportedAt >= DISK_POLL_MS) {
       diskReportedAt = now;

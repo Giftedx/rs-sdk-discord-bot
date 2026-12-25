@@ -125,6 +125,7 @@ function makeDeps(over: Partial<BotMainDeps> & {
       DISCORD_TOKEN: 'tok-secret-value',
       DISCORD_CHANNEL_ID: '123456789012345678',
       DISCORD_ALLOWED_ROLE_ID: 'role-ok',
+      ANTHROPIC_API_KEY: 'sk-ant-test-key',
       BOT_ALLOW_UNSANDBOXED: '1',
       DATA_DIR: dataDir,
     },
@@ -2224,6 +2225,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
 
   test('F-022: logs startup warning when Anthropic credentials are missing unless createAnthropic is injected', async () => {
     const noCreds = makeDeps();
+    delete noCreds.deps.env!.ANTHROPIC_API_KEY;
     const h1 = await runBot(noCreds.deps);
     expect(noCreds.logs.some(l => l.includes('neither ANTHROPIC_API_KEY nor ANTHROPIC_AUTH_TOKEN is set'))).toBe(true);
     await h1.shutdown(0);
@@ -2473,6 +2475,101 @@ describe('disk alert', () => {
       expect(ctx.alerts).toHaveLength(2);
       await handle.shutdown(0);
     }
+  });
+});
+
+describe('alerts for a key or a model that the API refuses', () => {
+  const API_ERRORS = {
+    401: { type: 'authentication_error', message: 'invalid x-api-key' },
+    403: { type: 'permission_error', message: 'Your API key does not have permission to use the specified resource.' },
+    404: { type: 'not_found_error', message: 'model: wrong' },
+  };
+
+  /** A bot whose model calls fail with the status in `refused`, by model. */
+  async function start(over: Partial<BotMainDeps> = {}) {
+    const refused = new Map<string, keyof typeof API_ERRORS>();
+    let anthropic!: Anthropic;
+    const guild = await makeDeps().deps.startGuild!({} as never, {} as never);
+    const ctx = withAlerts({
+      createAnthropic: () => new Anthropic({
+        apiKey: 'x',
+        fetch: (async (_url: unknown, init: { body: string }) => {
+          const { model } = JSON.parse(init.body) as { model: string };
+          const status = refused.get(model);
+          const body = status
+            ? { type: 'error', error: API_ERRORS[status] }
+            : { id: 'm', type: 'message', role: 'assistant', model, content: [], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } };
+          return new Response(JSON.stringify(body), { status: status ?? 200, headers: { 'content-type': 'application/json' } });
+        }) as never,
+      }),
+      startGuild: async sh => { anthropic = sh.anthropic; return guild; },
+      ...over,
+    });
+    const config = ctx.deps.loadConfig!;
+    ctx.deps.loadConfig = (e, r) => ({ ...config(e, r), escalationModel: 'claude-opus-5-5' });
+    if (!ctx.deps.createAnthropic) delete ctx.deps.env!.ANTHROPIC_API_KEY;
+    const handle = await runBot(ctx.deps);
+    const call = async (model: string) => {
+      await anthropic.messages.create({ model, max_tokens: 16, messages: [{ role: 'user', content: 'hi' }] }, { maxRetries: 0 }).catch(() => undefined);
+      await Bun.sleep(1);
+    };
+    return { ctx, handle, refused, call };
+  }
+
+  test.each([401, 403] as const)('a refused key (%d) sends one alert that names ANTHROPIC_API_KEY, whatever the model', async status => {
+    const { ctx, handle, refused, call } = await start();
+    refused.set('claude-haiku-5-5', status).set('claude-sonnet-5-5', status);
+    for (let i = 0; i < 2; i++) for (const model of ['claude-haiku-5-5', 'claude-sonnet-5-5']) await call(model);
+    const text = '⚠️ The Anthropic API refuses the key. Check ANTHROPIC_API_KEY and restart the bot.';
+    expect(ctx.alerts).toEqual([text]);
+
+    // A key that may not use one model still works for the other: that is no end of the problem.
+    refused.delete('claude-haiku-5-5');
+    for (const model of ['claude-haiku-5-5', 'claude-sonnet-5-5']) await call(model);
+    expect(ctx.alerts).toEqual([text]);
+    refused.delete('claude-sonnet-5-5');
+    await call('claude-sonnet-5-5');
+    refused.set('claude-haiku-5-5', status);
+    await call('claude-haiku-5-5');
+    expect(ctx.alerts).toEqual([text, text]);
+    await handle.shutdown(0);
+  });
+
+  test('an unknown model sends one alert that names the model and its setting, and only a success of that model re-arms it', async () => {
+    const { ctx, handle, refused, call } = await start();
+    const alert = (model: string, setting: string) => `⚠️ The Anthropic API does not know the model \`${model}\`. Check ${setting} and restart the bot.`;
+    refused.set('claude-sonnet-5-5', 404);
+    for (let i = 0; i < 3; i++) for (const model of ['claude-haiku-5-5', 'claude-sonnet-5-5']) await call(model);
+    expect(ctx.alerts).toEqual([alert('claude-sonnet-5-5', 'AI_MODEL')]);
+
+    refused.set('claude-haiku-5-5', 404).set('claude-opus-5-5', 404);
+    await call('claude-haiku-5-5');
+    await call('claude-opus-5-5');
+    expect(ctx.alerts.slice(1)).toEqual([alert('claude-haiku-5-5', 'SMALL_MODEL'), alert('claude-opus-5-5', 'ESCALATION_MODEL')]);
+
+    refused.delete('claude-sonnet-5-5');
+    await call('claude-sonnet-5-5');
+    refused.set('claude-sonnet-5-5', 404);
+    await call('claude-sonnet-5-5');
+    expect(ctx.alerts.slice(3)).toEqual([alert('claude-sonnet-5-5', 'AI_MODEL')]);
+    await handle.shutdown(0);
+  });
+
+  test('a bot without a key starts, and tells the operator after the login until the alert is posted', async () => {
+    let now = 10_000_000;
+    const { ctx, handle } = await start({ now: () => now, createAnthropic: undefined });
+    expect(ctx.notifications).toEqual(['READY=1']);
+    const channels = (ctx.clients[0] as unknown as { channels: { fetch: (id: string) => Promise<unknown> } }).channels;
+    const { fetch } = channels;
+    channels.fetch = async () => { throw new Error('outage'); };
+    const tickAfter = async (seconds: number) => { now += seconds * 1000; handle.tick(); await Bun.sleep(1); };
+    await tickAfter(5);
+    expect(ctx.alerts).toEqual([]);
+    channels.fetch = fetch;
+    await tickAfter(60);
+    await tickAfter(3_600);
+    expect(ctx.alerts).toEqual(['⚠️ The bot has no key for the Anthropic API. Set ANTHROPIC_API_KEY and restart the bot.']);
+    await handle.shutdown(0);
   });
 });
 
