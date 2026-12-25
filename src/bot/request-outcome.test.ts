@@ -588,6 +588,10 @@ describe('a request as players type it, and what the bot saw', () => {
       ['chop 2 bags of oak logs', 'unverified', ['? I only observed 27 of the requested 40 items gained.'], oak(27)],
       ['chop oak logs until the bag is full', 'done', ['+ Oak logs +27', '+ The backpack is full'], oak(27)],
       ['chop oak logs until the bag is full', 'unverified', ['+ Oak logs +25', '? The backpack still has 2 free slots.'], oak(25)],
+      // The bank visit emptied the backpack, so a whole bag of new items must show it.
+      ['mine until the bag is full, then bank everything', 'done', ['+ Mining +945 xp', '+ Bank: Coal +27'], [{}, { bag: { Coal: 27 }, xp: { Mining: 945 } }, { bag: {}, bank: { Coal: 27 }, at: V }]],
+      ['fish until full then bank', 'unverified', ['+ Fishing +50 xp', '? I could not check "until the bag is full".', '+ Bank: Raw shrimps +5'], [{}, { bag: { 'Raw shrimps': 5 }, xp: { Fishing: 50 } }, { bag: {}, bank: { 'Raw shrimps': 5 }, at: V }]],
+      ['kill cows until the bag is full, then bank everything', 'unverified', ['+ 14 cows fell', '? I could not check "until the bag is full".', '+ Bank: Cowhide +28'], [{}, { bag: { Cowhide: 28 } }, { bag: {}, bank: { Cowhide: 28 }, at: V }], { felled: { Cow: 14 } }],
       ['go kill a couple of goblins', 'done', ['+ 2 goblins fell'], [{}], { felled: { Goblin: 2 } }],
       ['go kill a couple of goblins', 'unverified', ['? I saw 1 of 2 goblins fall.'], [{}], { felled: { Goblin: 1 } }],
       // "A few" is no single one, and nobody can say how many "a lot" is.
@@ -666,6 +670,8 @@ describe('a request as players type it, and what the bot saw', () => {
       ['get our mining level to 20', 'done', ['+ Mining is level 20'], [{}, { xp, level: { Mining: 20 } }]],
       ['get level 20 in mining', 'unsuccessful', ['x Mining is level 19. The requested level was 20.'], [{}, { xp, level: { Mining: 19 } }]],
       // Two hours are enough for this one.
+      // That can be 28 pieces of ore. So it is no level that the account missed.
+      ['mine until 28', 'unverified', [], [{ bag: pick }, { bag: { ...pick, 'Iron ore': 27 }, xp: { Mining: 945 } }]],
       ['fish for 2 hours or until level 40', 'unverified', ['+ Fishing +40 xp', '? I could not check "for 2 hours or until level 40".'], [{}, { xp, level: { Fishing: 39 } }]],
       ['light a fire', 'done', ['+ Firemaking +40 xp'], [{ bag: { Logs: 2 } }, { bag: { Logs: 1 }, xp }]],
       ['train attack on goblins', 'done', ['+ Attack +40 xp', '+ 2 goblins fell'], [{}, { xp }], { felled: { Goblin: 2 } }],

@@ -657,12 +657,15 @@ function forItems(part: string, f: Facts): Finding[] {
 }
 
 const SLOTS = 28;
+/** "Mine until the bag is full" names the work and no item. */
+const SKILL_LOOT = new Map([['fishing', /^raw /], ['mining', /(?:^| )(?:ore|coal|clay|essence)$/], ['woodcutting', /(?:^| )logs$/]]);
 /** "Until the bag is full": the backpack shows it now. When a later step emptied it, only the gain of a whole bag does. */
 function filled(part: string, last: boolean, { after, did }: Facts): Finding[] {
   if (last && after?.slots !== undefined) return [after.slots >= SLOTS ? yes('The backpack is full') : unknown('The backpack still has ' + (SLOTS - after.slots) + ' free slots.')];
   const step = gatherStep(part);
-  const n = step?.items.flatMap(item => gathered(did.gained, step.verb, item)).reduce((sum, name) => sum + did.gained[name]!, 0) ?? 0;
-  return n >= BAG ? [] : [unknown('I did not see a full backpack.')];
+  const loot = SKILL_LOOT.get(part.split(' ')[1]!);
+  const names = step ? step.items.flatMap(item => gathered(did.gained, step.verb, item)) : Object.keys(did.gained).filter(name => loot?.test(normalize(name)));
+  return names.reduce((n, name) => n + did.gained[name]!, 0) >= BAG ? [] : [unknown('I could not check "' + FILLED + '".')];
 }
 
 /** The most tiles outside a named place that still count as near it: the size of one map square. */

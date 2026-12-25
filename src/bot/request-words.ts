@@ -84,7 +84,8 @@ const GATHER_VERBS = 'gather|collect|catch|fish|chop|cut|mine|get|grab|fetch|tak
 const BANK_NAME = "(?:(?!(?:near|at|in|by|from|around|to|and)\\b)[a-z']+ ){0,4}bank";
 export const BACKPACK = '(?:bag|backpack|inventory|inv|pack)';
 export const FILLED = 'until the bag is full';
-const WHERE_OR_WHEN = `(?= (?:at|in|near|around|by|until|till)\\b| for (?:${NO_ITEM}|${TIME})|$)`;
+// "Mine until 28" can mean 28 pieces of ore. "Until level 28" and "until we hit 28" mean the level.
+const WHERE_OR_WHEN = `(?= (?:(?:at|in|near|around|by)\\b|(?:until|till)\\b(?! (?:(?:we|you) (?:have|get) )?\\d+$))| for (?:${NO_ITEM}|${TIME})|$)`;
 /** Other words for a step that a rule knows, in the order in which they are replaced. */
 const SAME_STEP: [RegExp, string][] = [
   [TAIL, ''],
