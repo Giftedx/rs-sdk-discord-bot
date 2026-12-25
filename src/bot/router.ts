@@ -1489,10 +1489,11 @@ export function createGuildRouter(ctx: GuildContext) {
         return;
       }
       const id = Number(interaction.customId.slice(CANCEL_TIMER_BTN_PREFIX.length));
-      if (Number.isInteger(id) && id > 0 && db.deleteTimerForGuild(guildCfg.name, id)) {
+      const timer = db.listTimers(guildCfg.name).find(t => t.id === id);
+      if (timer && db.deleteTimerForGuild(guildCfg.name, id)) {
         log(`timer ${id} removed by an operator`);
         void ctx.card?.update();
-        await interaction.reply({ content: `Removed timer #${id}.`, flags: MessageFlags.Ephemeral }).catch(() => {});
+        await privately(interaction, `I removed the timer: ${requestWords(ctx, { wake: 'timer', text: timer.note })}.`);
       } else {
         await interaction.reply({ content: 'That timer is no longer pending.', flags: MessageFlags.Ephemeral }).catch(() => {});
       }

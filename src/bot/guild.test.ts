@@ -3926,7 +3926,7 @@ describe('operator control of AI timers', () => {
     const removed: Payload[] = [];
     await guild.onButton(buttonClick(dropId, { roles: [OPERATOR_ROLE] }, removed));
     expect(db.listTimers(gCfg.name).map(t => t.id)).toEqual(timers.slice(0, -1).map(t => t.id));
-    expect(removed[0]?.content).toBe(`Removed timer #${last.id}.`);
+    expect(removed[0]?.content).toBe('I removed the timer: check the furnace.');
 
     const again: Payload[] = [];
     await guild.onButton(buttonClick(dropId, { roles: [OPERATOR_ROLE] }, again));
