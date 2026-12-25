@@ -5,7 +5,7 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import type { BoardCard, BoardNote } from '../cards/schema';
 import type { SlayerTask } from '../events/slayer';
-import { goalTarget, xpForLevel, type GoalProgress, type GoalSpec } from '../shared/goal';
+import { xpForLevel, type GoalProgress, type GoalSpec } from '../shared/goal';
 import { capCodePoints } from '../shared/sanitize';
 import { questKey, worldKnowledge } from '../shared/world-knowledge';
 import { starterIdeas } from './help-text';
@@ -49,6 +49,12 @@ const slug = (s: string) => questKey(s).replace(/[^a-z0-9]+/g, '-').slice(0, 60)
 /** "the Demon Slayer quest", "The Cooks' quest". */
 const questWords = (name: string) => (/^the /i.test(name) ? '' : 'the ') + name.replace(/ quest$/i, '') + ' quest';
 const num = (n: number) => n.toLocaleString('en-US');
+/** More than one of an item, in words that the outcome check can count: "raw sharks", "balls of wool", "iron ore". */
+const many = (item: string): string => {
+  if (/ of /.test(item)) return item.replace(/s? of /, 's of ');
+  if (/(?:s|ore|coal|essence|clay|wool|flax|leather|silk|meat|fish|trout|salmon|tuna|cod|pike|bass|mackerel|herring|[^a-z])$/.test(item)) return item;
+  return /[^aeiou]y$/.test(item) ? item.slice(0, -1) + 'ies' : item + (/(?:o|x|ch|sh)$/.test(item) ? 'es' : 's');
+};
 
 /** Quests that need no skill level and no other quest, the easy ones first. */
 export const OPEN_QUESTS = [
@@ -70,9 +76,11 @@ export function allIdeas(f: IdeaFacts): Idea[] {
   const p = f.goal?.progress;
   if (f.goal && p && !p.met && f.goal.spec.autopilot === null) {
     const { metric, key, target } = f.goal.spec;
+    const left = Math.max(1, p.target - p.current);
+    const item = key.toLowerCase();
     const text = metric === 'skill_level' ? `Get ${target} ${key}`
-      : metric === 'quests' ? `Complete ${Math.max(1, p.target - p.current)} more quest${p.target - p.current > 1 ? 's' : ''}`
-      : `Keep going on our goal: ${goalTarget(f.goal.spec)}`;
+      : metric === 'quests' ? `Complete ${left} more quest${left > 1 ? 's' : ''}`
+      : `Get ${num(left)} more ${metric === 'skill_xp' ? `${key} XP` : left > 1 ? many(item) : item}`;
     out.push({ key: 'goal', text, why: `Our goal is at ${p.pct}%`, icon: { tab: 'skills' } });
   }
   if (f.slayer && f.slayer.left > 0 && f.slayer.name) {

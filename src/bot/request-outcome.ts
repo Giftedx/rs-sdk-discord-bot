@@ -119,7 +119,7 @@ interface Facts {
 // ---------- items ----------
 
 /** A name as it is, and the singulars that it can stand for: "wolves" gives wolf, "oak logs" gives oak log. */
-const forms = (name: string): string[] => [name, ...([[/s$/, ''], [/ves$/, 'f'], [/ves$/, 'fe'], [/ies$/, 'y'], [/men$/, 'man']] as const)
+const forms = (name: string): string[] => [name, ...([[/s$/, ''], [/es$/, ''], [/ves$/, 'f'], [/ves$/, 'fe'], [/ies$/, 'y'], [/men$/, 'man'], [/s of /, ' of ']] as const)
   .flatMap(([end, one]) => (end.test(name) ? [name.replace(end, one)] : []))];
 const sameName = (a: string, b: string): boolean => forms(a).some(x => forms(b).includes(x));
 type Counts = Iterable<[string, number]>;
@@ -330,6 +330,14 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
     const actual = after?.skills[key]?.level;
     if (actual === undefined) return unknown('I could not read the current skill level.');
     return actual >= target ? yes(key + ' is level ' + actual) : no(key + ' is level ' + actual + '. The requested level was ' + target + '.');
+  }
+
+  const xpGoal = /^(?:get|gain|earn|make)(?: us| me)? ([\d,]*\d) (?:more )?(?:([a-z]+) (?:xp|exp|experience)|(?:xp|exp|experience) (?:in|for) ([a-z]+))$/.exec(text);
+  const xpSkill = skillName(xpGoal?.[2] ?? xpGoal?.[3] ?? '');
+  if (xpSkill) {
+    const target = Number(xpGoal![1]!.replaceAll(',', ''));
+    const n = did.xp[xpSkill] ?? 0;
+    return n >= target ? yes(xpLine(xpSkill, n)) : unknown('I saw ' + plural(n) + ' of ' + plural(target) + ' new ' + xpSkill + ' XP.');
   }
 
   const train = /^(?:go|start|train|practi[cs]e|work on|do)(?: some| on| our| your| the)* ([a-z]+)(?: for .+| near .+| at .+| in .+)?$/.exec(text);

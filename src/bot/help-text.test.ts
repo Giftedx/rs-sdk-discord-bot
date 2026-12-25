@@ -25,7 +25,7 @@ describe('starterIdeas and tryExamples', () => {
     const ex = tryExamples(state({ Attack: 20 }));
     expect(ex).toHaveLength(8);
     expect(ex[0]).toContain('cows');
-    expect(ex.slice(3).join(' | ')).toBe('Make us some money in a safe way | Pick an easy quest we have not done and complete it | Walk to Varrock and look around | What is in the bank? | What are you doing right now?');
+    expect(ex.slice(3).join(' | ')).toBe('Make us some money in a safe way | Complete a new quest | Walk to Varrock and look around | What is in the bank? | What are you doing right now?');
   });
 });
 

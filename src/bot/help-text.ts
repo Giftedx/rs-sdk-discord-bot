@@ -49,7 +49,7 @@ export function tryExamples(s: InfoState | null): string[] {
     wc!,
     fish!,
     'Make us some money in a safe way',
-    'Pick an easy quest we have not done and complete it',
+    'Complete a new quest',
     'Walk to Varrock and look around',
     'What is in the bank?',
     'What are you doing right now?',
