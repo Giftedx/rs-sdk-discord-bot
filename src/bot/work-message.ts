@@ -124,7 +124,8 @@ export async function settleWorkMessage(ctx: Ctx, work: WorkMessage): Promise<vo
     if (row?.status === 'waiting') {
       // At the monthly cap the queue ends this row next. Then the message can say so.
       if (ctx.budget.overCap()) return;
-      const next = ctx.stopping ? 'I go on with this request right after.' : 'I go on with this request below.';
+      const next = db.isPaused(ctx.guildCfg.name) ? 'I am paused. This request goes on when an operator resumes me.'
+        : ctx.stopping ? 'I go on with this request right after.' : 'I go on with this request below.';
       await say(ctx.cleanUntrusted(`${requestHead(ctx, ctx.stopping ? 'Restarting' : 'Restarted', row)}\n${next}`));
       // The next start still has to say that the work goes on.
       if (ctx.stopping) return;

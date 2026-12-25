@@ -372,6 +372,29 @@ describe('the message of a request across stops and restarts', () => {
     a.db.close();
   });
 
+  test('while the bot is paused, a request that a restart cut waits for the operator, and its message says so', async () => {
+    const dbPath = join(makeTmp(), 'bot.sqlite');
+    const a = boot(dbPath, 'a', { betaCreate: endless });
+    const id = ask(a.db, a.guildName);
+    const first = await a.start();
+    await waitFor(() => working(a.db, a.guildName) !== null, 'the work message');
+    first.setPaused(true);
+    await first.stop();
+    const waits = 'chop 20 oak logs\nI am paused. This request goes on when an operator resumes me.';
+    expect(a.said.at(-1)).toEqual({ id: a.said[0]!.id, text: `**Restarting** (from sam): ${waits}`, buttons: [] });
+    a.db.close();
+
+    const b = boot(dbPath, 'b', { betaCreate: endless });
+    const second = await b.start();
+    try {
+      expect(b.said).toEqual([{ id: a.said[0]!.id, text: `**Restarted** (from sam): ${waits}`, buttons: [] }]);
+      expect(b.db.getInstruction(id)!.status).toBe('waiting');
+      second.setPaused(false);
+      await waitFor(() => b.said.length === 2, 'the new work message');
+      expect(b.said[1]!.text).toBe('**Working on** (from sam): chop 20 oak logs');
+    } finally { await second.stop(); b.db.close(); }
+  });
+
   test('a result that is saved while the bot stops arrives as text, without a wait for a picture', async () => {
     const drawing = Promise.withResolvers<void>();
     let agentDone = false;
