@@ -50,7 +50,8 @@ export function addStepProgress(earlier: StepProgress | undefined, cur: Pick<Run
     }
   }
   const slayer = [...earlier?.slayer ?? [], ...cur.slayer ?? []];
-  const old = earlier ? earlier.coins : { made: 0, most: 0 };
+  // After a restart the coins since then count alone, as the items do.
+  const old = earlier?.coins ?? (!earlier || earlier.partial ? { made: 0, most: 0 } : undefined);
   const now = cur.bank?.coins;
   return {
     gained, banked, xp, deeds: addDeeds(earlier?.deeds, cur.deeds), deposits: [...earlier?.deposits ?? [], ...cur.bank?.deposits ?? []],
@@ -531,7 +532,7 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
 
   const buy = /^buy ((?:(?! for | and |,).)+) for (?:up to |at most |no more than )?(\d+) (?:coins?|gp)$/.exec(text);
   if (buy) {
-    if (!did.coins) return unknown('I could not verify the item and coin balances.');
+    if (!did.coins || did.partial) return unknown('I could not verify the item and coin balances.');
     const { min, name } = amount(buy[1]!);
     // Coins that went into the bank are not spent.
     const spent = -did.coins.made;

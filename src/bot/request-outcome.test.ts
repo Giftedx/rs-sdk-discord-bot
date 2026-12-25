@@ -304,6 +304,11 @@ describe('checkCompletion proves the short requests that players write', () => {
     // After a login the bot does not know the bank. 500 coins come out of it, 400 go into a shop and 300 come back.
     const trade = looks([false, {}, {}], [false, { Coins: 90 }, { Coins: 500 }], [false, { Coins: 90 }, { Coins: 100 }], [false, { Coins: 90 }, { Coins: 400 }]);
     expect(run('make money', { gainedItems: { Coins: 800 }, bank: trade }, at(0, 0, { Coins: 400 }))?.summary).toContain('from 590 to 490');
+    // After a restart the bot knows only the coins since then, and they went down. The price of a purchase needs all of them.
+    const lost = { gained: {}, banked: {}, partial: true };
+    expect(run('make money', { gainedItems: { Coins: 5 }, bank: buy }, at(0, 0, { Coins: 100 }), 0, lost)?.summary).toContain('from 1,000 to 100');
+    expect(run('make money', { gainedItems: { Coins: 5 }, bank: sell }, at(0, 0, { Coins: 105 }), 0, lost)).toBeNull();
+    expect(run('buy a pot for 900 gp', { gainedItems: { Pot: 1 }, bank: buy }, at(0, 0, { Coins: 100, Pot: 1 }), 0, lost)?.summary).toContain('I could not verify the item and coin balances.');
     // What a later step spends was income first.
     const spent = looks([false, {}, {}], [false, {}, { Coins: 300 }], [false, {}, { Coins: 20 }]);
     expect(proofOf('make some money, then buy a bronze axe', { gainedItems: { Coins: 300, 'Bronze axe': 1 }, bank: spent }, at(0, 0, { Coins: 20, 'Bronze axe': 1 })))
