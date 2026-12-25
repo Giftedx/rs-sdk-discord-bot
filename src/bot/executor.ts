@@ -310,6 +310,13 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     return settling;
   };
 
+  /** This message says that the row runs. A result that Discord did not take before gets one more try first. */
+  function keepMessage(row: InstructionRow, message: string | undefined): void {
+    if (!message) return;
+    void settle();
+    keepWorkMessage(ctx, row.id, message);
+  }
+
   /** Only the stop of the bot cut this run: its row goes back to the queue. */
   function requeue(cur: RunningInstruction): void {
     settledByShutdown.add(cur);
@@ -697,7 +704,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     if (msg && !(await msg.edit(working).then(() => true, () => false))) msg = null;
     if (!msg) msg = await ch.send(working).catch(err => { log(`send failed: ${errText(err)}`); return null; });
     autopilotMsg = msg;
-    keepWorkMessage(ctx, row.id, msg?.id);
+    keepMessage(row, msg?.id);
 
     ctx.step = `Autopilot run ${runNo} of ${ap0.script}`;
     log(`instruction ${row.id} started (autopilot run ${runNo}, ${ap0.script})`);
@@ -1010,7 +1017,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         ? null
         : await ch.send({ content: body(), components: stopComponents, allowedMentions: { parse: [], repliedUser: false }, ...replyTo })
             .catch(err => { log(`send failed: ${errText(err)}`); return null; });
-      keepWorkMessage(ctx, row.id, msg?.id);
+      keepMessage(row, msg?.id);
       // The result that this row goes on with has a button that no longer fits: Stop is under this message now.
       if (msg) void refreshResult(ctx, chainIn && validRoot ? db.lastResultOf(chainIn.rootId)?.id : db.resumedFrom(row.id)?.id);
       if (ctx.stopping || abort.signal.aborted) {

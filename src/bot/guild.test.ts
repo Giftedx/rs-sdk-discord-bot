@@ -482,6 +482,70 @@ describe('the message of a request across stops and restarts', () => {
     a.db.close();
   });
 
+  /** The AI ends the first request, and Discord fails from then on until the test says otherwise. */
+  function failingDiscord() {
+    const discord = { fails: false };
+    let first = true;
+    const a = boot(':memory:', 'a', { betaCreate: (params: unknown, o?: { signal?: AbortSignal }) => {
+      if (!first) return endless(params, o);
+      first = false;
+      discord.fails = true;
+      return Promise.resolve({
+        content: [{ type: 'tool_use', id: 't1', name: 'finish', input: { status: 'unsuccessful', summary: 'My axe broke.' } }],
+        usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'tool_use', model: 'claude-sonnet-5-5',
+      });
+    } });
+    return { ...a, discord };
+  }
+  const result = '**Unsuccessful** (from sam): chop 20 oak logs\nMy axe broke.';
+
+  test('a result that Discord did not take arrives when the next request starts', async () => {
+    const { discord, ...a } = failingDiscord();
+    const take = <A extends unknown[], R>(f: (...args: A) => Promise<R>) => async (...args: A): Promise<R> => {
+      if (discord.fails) throw new Error('500 Internal Server Error');
+      return f(...args);
+    };
+    const send = take(a.channel.send as unknown as (p: unknown) => Promise<{ id: string; edit(p: unknown): Promise<void> }>);
+    Object.assign(a.channel, { send: async (p: unknown) => { const m = await send(p); return { ...m, edit: take(m.edit) }; } });
+    Object.assign(a.channel.messages, { edit: take(a.channel.messages.edit as unknown as (id: string, p: unknown) => Promise<void>) });
+    const id = ask(a.db, a.guildName);
+    const guild = await a.start();
+    await waitFor(() => a.logs.filter(l => l.includes('edit failed: 500')).length === 2, 'both tries at the end');
+    expect(a.said).toHaveLength(1);
+    expect(a.db.receiptOf(id)).toBeNull();
+
+    discord.fails = false;
+    ask(a.db, a.guildName, 'mine copper');
+    guild.tick();
+    await waitFor(() => a.said.length === 3, 'the result');
+    expect(a.said[1]!.text).toBe('**Working on** (from sam): mine copper');
+    expect(a.said[2]).toEqual({ id: a.said[0]!.id, text: result, buttons: ['Try again'] });
+    expect(a.db.receiptOf(id)).toBe(a.said[0]!.id);
+    expect(working(a.db, a.guildName)).toMatchObject({ message: a.said[1]!.id });
+    await guild.stop();
+    a.db.close();
+  });
+
+  test('a result that arrives in a new message also ends the first one', async () => {
+    const { discord, ...a } = failingDiscord();
+    const send = a.channel.send.bind(a.channel) as unknown as (p: unknown) => Promise<{ id: string; edit(p: unknown): Promise<void> }>;
+    Object.assign(a.channel, { send: async (p: unknown) => {
+      const m = await send(p);
+      return { ...m, edit: async (q: unknown) => { if (discord.fails) throw new Error('500 Internal Server Error'); return m.edit(q); } };
+    } });
+    const id = ask(a.db, a.guildName);
+    const guild = await a.start();
+    await waitFor(() => a.said.length === 3, 'both messages');
+    expect(a.said[1]!.id).not.toBe(a.said[0]!.id);
+    expect(a.said[1]!.text).toStartWith(result);
+    expect(a.said[1]!.buttons[0]).toBe('Try again');
+    expect(a.said[2]).toEqual({ id: a.said[0]!.id, text: result, buttons: [] });
+    expect(a.db.receiptOf(id)).toBe(a.said[1]!.id);
+    await waitFor(() => working(a.db, a.guildName) === null, 'the end of the first message');
+    await guild.stop();
+    a.db.close();
+  });
+
   test('a Discord error during the repair is only logged, and the request goes on', async () => {
     const a = boot(':memory:', 'a', { betaCreate: endless });
     const id = ask(a.db, a.guildName);

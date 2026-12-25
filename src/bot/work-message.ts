@@ -77,8 +77,7 @@ export function keptWorkMessage(ctx: Pick<Ctx, 'db' | 'guildCfg' | 'log'>): Work
 }
 
 /** Remembers the message that says that this row runs. */
-export function keepWorkMessage(ctx: Pick<Ctx, 'db' | 'guildCfg' | 'log'>, row: number, message: string | undefined): void {
-  if (!message) return;
+export function keepWorkMessage(ctx: Pick<Ctx, 'db' | 'guildCfg' | 'log'>, row: number, message: string): void {
   try {
     ctx.db.setSeen(ctx.guildCfg.name, KEY, { row, message } satisfies WorkMessage);
   } catch (err) {
@@ -89,7 +88,9 @@ export function keepWorkMessage(ctx: Pick<Ctx, 'db' | 'guildCfg' | 'log'>, row: 
 /** The channel shows how this row ended, in the message `shown`. */
 export function resultShown(ctx: Ctx, row: number, shown: string): void {
   linkResult(ctx, row, shown);
-  if (keptWorkMessage(ctx)?.row === row) ctx.db.setSeen(ctx.guildCfg.name, KEY, null);
+  const kept = keptWorkMessage(ctx);
+  // When Discord refused the edit, `shown` is a new message, and the first one still says that the work goes on.
+  if (kept?.row === row && kept.message === shown) ctx.db.setSeen(ctx.guildCfg.name, KEY, null);
 }
 
 /** The result of an ended row as plain text, from what the database keeps. */
@@ -123,20 +124,19 @@ export async function settleWorkMessage(ctx: Ctx, work: WorkMessage): Promise<vo
     if (row?.status === 'waiting') {
       // At the monthly cap the queue ends this row next. Then the message can say so.
       if (ctx.budget.overCap()) return;
-      await say(ctx.cleanUntrusted(ctx.stopping
-        ? `${requestHead(ctx, 'Restarting', row)}\nI go on with this request right after.`
-        : `${requestHead(ctx, 'Restarted', row)}\nI go on with this request below.`));
+      const next = ctx.stopping ? 'I go on with this request right after.' : 'I go on with this request below.';
+      await say(ctx.cleanUntrusted(`${requestHead(ctx, ctx.stopping ? 'Restarting' : 'Restarted', row)}\n${next}`));
       // The next start still has to say that the work goes on.
       if (ctx.stopping) return;
     } else if (row) {
       const done = savedResult(ctx, row);
       const receipt = db.receiptOf(row.id);
-      if (!receipt) {
+      if (!receipt && db.requestOutcome(row.id)) {
         const shown = await deliverResult(message, ch, done, ctx.log);
         if (!shown) return;
         linkResult(ctx, row.id, shown);
       } else if (receipt !== work.message) {
-        // Another message shows this result and has the button.
+        // Another message shows this result and has the button, or nobody asked for this work.
         await say(done.content);
       }
     }
