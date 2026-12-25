@@ -27,6 +27,8 @@ export type { AgentDeps, AgentJobResult, AgentTimerInfo, InstructionResult, RunO
 
 /** The summary of a request that the model refused. A new try gets the same answer. */
 export const REFUSED_SUMMARY = 'I cannot carry out this request as asked.';
+/** The summary of a request that ran into the time limit, here or in the backstop of the caller. */
+export const TIME_LIMIT_SUMMARY = 'This request used its time limit, so I stopped.';
 
 function budgetWarningText(
   deps: Pick<AgentDeps, 'maxTurns' | 'maxInstructionUsd'>,
@@ -142,7 +144,7 @@ export async function runInstruction(
   // (the backstop of the time limit) or 'shutdown' (the bot restarts).
   const stopped = (): InstructionResult => {
     const why = signal.reason;
-    if (why === 'time_cap') return done('I ran out of time (time limit reached), so I stopped here.', 'time_cap');
+    if (why === 'time_cap') return done(TIME_LIMIT_SUMMARY, 'time_cap');
     if (why === 'shutdown') return done('The bot is restarting. This request waits in the queue.', 'aborted');
     return done('Stopped by a user.', 'aborted');
   };
@@ -155,7 +157,7 @@ export async function runInstruction(
   const checkLimits = (): InstructionResult | null => {
     if (deps.spend.overCap()) return done(MONTH_CAP_SUMMARY, 'month_cap');
     if (usd >= deps.maxInstructionUsd) return done('I hit the budget limit for this request and stopped here.', 'spend_cap');
-    if (leftMs() <= 0) return done('I ran out of time (time limit reached), so I stopped here.', 'time_cap');
+    if (leftMs() <= 0) return done(TIME_LIMIT_SUMMARY, 'time_cap');
     return null;
   };
 
@@ -218,12 +220,12 @@ export async function runInstruction(
             await sleep(delay, signal);
             if (signal.aborted) return stopped();
             if (deps.spend.overCap()) return done(MONTH_CAP_SUMMARY, 'month_cap');
-            if (leftMs() <= 0) return done('I ran out of time (time limit reached), so I stopped here.', 'time_cap');
+            if (leftMs() <= 0) return done(TIME_LIMIT_SUMMARY, 'time_cap');
             continue;
           }
           if (leftMs() - 50 <= 0) {
             if (deps.spend.overCap()) return done(MONTH_CAP_SUMMARY, 'month_cap');
-            return done('I ran out of time (time limit reached), so I stopped here.', 'time_cap');
+            return done(TIME_LIMIT_SUMMARY, 'time_cap');
           }
         }
         break;

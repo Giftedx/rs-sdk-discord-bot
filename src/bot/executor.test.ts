@@ -720,6 +720,67 @@ describe('the item ledger and finished quests in the executor', () => {
   });
 });
 
+describe('the words of a stopped request', () => {
+  /** Runs a request until its model call and ends it there. `late`: the loop does not return before the bot stops. */
+  async function endOf(o: { by?: string; reason?: 'user' | 'time_cap'; late?: boolean }) {
+    const asked = Promise.withResolvers<void>();
+    const { ctx, db, channelMessages } = makeContext((_params, { signal }) => new Promise((_, reject) => {
+      asked.resolve();
+      signal?.addEventListener('abort', () => { if (!o.late) reject(new APIUserAbortError()); });
+    }));
+    Object.assign(ctx, { stopWaitMs: 20, clean: (t: string) => t.replaceAll('hero42', 'my character') });
+    const id = db.enqueueInstruction(ctx.guildCfg.name, 'robin', 'walk to Varrock', 'instruction', { userId: 'u1' });
+    const executor = createGuildExecutor(ctx);
+    executor.runNext();
+    await asked.promise;
+    const cur = ctx.current!;
+    if (o.by !== undefined) cur.stoppedBy = o.by;
+    cur.abort.abort(o.reason ?? 'user');
+    if (o.late) {
+      ctx.stopping = true;
+      await executor.stopRunning();
+    }
+    await until(() => db.getInstruction(id)!.status !== 'running', 3_000);
+    await until(() => channelMessages.length > 1, o.late ? 0 : 3_000);
+    const { status, summary } = db.getInstruction(id)!;
+    await executor.stopRunning();
+    db.close();
+    return { status, summary, shown: channelMessages.at(-1) };
+  }
+
+  test('the result names the member who stopped it, as clean text', async () => {
+    expect(await endOf({ by: 'Alice' })).toMatchObject({ status: 'stopped', summary: 'Stopped by Alice.', shown: expect.stringContaining('**Stopped** (from robin): walk to Varrock\nStopped by Alice.') });
+    expect((await endOf({ by: '**hero42**  `fan`' })).summary).toBe('Stopped by my character fan.');
+    expect((await endOf({ by: 'Alice', late: true })).summary).toBe('Stopped by Alice.');
+  });
+
+  test('without a name that people can see, the result names nobody', async () => {
+    for (const by of [undefined, '', '\u200b', '**']) expect((await endOf({ by })).summary).toBe('Stopped by a user.');
+  });
+
+  test('the time limit is named as that, whether or not the loop returns', async () => {
+    for (const late of [false, true]) expect((await endOf({ reason: 'time_cap', late })).summary).toBe('This request used its time limit, so I stopped.');
+  });
+
+  test('a stop before the first step says that nothing was done', async () => {
+    const send = Promise.withResolvers<void>();
+    const { ctx, db } = makeContext(async () => { throw new Error('no model call'); });
+    const edits: string[] = [];
+    ctx.channel = { send: async () => { await send.promise; return { id: 'w', edit: async (p: { content: string }) => { edits.push(p.content); } }; } } as unknown as TextChannel;
+    const id = db.enqueueInstruction(ctx.guildCfg.name, 'robin', 'walk to Varrock', 'instruction', { userId: 'u1' });
+    const executor = createGuildExecutor(ctx);
+    executor.runNext();
+    ctx.current!.stoppedBy = 'Alice';
+    ctx.current!.abort.abort('user');
+    send.resolve();
+    await until(() => edits.length > 0, 3_000);
+    expect(db.getInstruction(id)).toMatchObject({ status: 'stopped', summary: 'Stopped by Alice before I started.' });
+    expect(edits[0]).toContain('Stopped by Alice before I started.');
+    await executor.stopRunning();
+    db.close();
+  });
+});
+
 describe('autopilot runs', () => {
   type RunFn = (code: string, timeoutMs: number, signal: AbortSignal, options?: { args?: unknown; scriptName?: string }) => Promise<unknown>;
 
@@ -927,6 +988,27 @@ describe('autopilot runs', () => {
       expect(t.spec()!.autopilot).toBeNull();
       expect(t.db.getInstruction(id)!.summary).toContain('stopped by a user');
       expect(t.db.listQueue(t.ctx.guildCfg.name)).toEqual([]);
+    } finally {
+      await executor.stopRunning();
+    }
+  });
+
+  test('the end of an autopilot names the member who stopped it, and the journal does not', async () => {
+    const t = autopilotContext((_code, _ms, signal) => new Promise(resolve => {
+      signal.addEventListener('abort', () => resolve({ exitCode: -1, output: 'stopped', timedOut: false, aborted: true, durationMs: 5 }), { once: true });
+    }));
+    const executor = createGuildExecutor(t.ctx);
+    try {
+      const id = t.db.enqueueInstruction(t.ctx.guildCfg.name, 'autopilot', 'Autopilot run', 'autopilot');
+      executor.runNext();
+      await until(() => t.ctx.current?.job != null, 3_000);
+      t.ctx.current!.stoppedBy = 'Alice';
+      t.ctx.current!.abort.abort('user');
+      await until(() => t.db.getInstruction(id)?.status === 'stopped' && t.ctx.current === null, 3_000);
+      expect(t.sent.at(-1)).toContain('stopped by Alice.');
+      expect(t.sent.at(-1)).toContain('The autopilot is off: stopped by Alice.');
+      expect(t.logs.join('\n')).toContain('autopilot stopped by a user');
+      expect(t.logs.join('\n')).not.toContain('Alice');
     } finally {
       await executor.stopRunning();
     }
@@ -1839,7 +1921,7 @@ describe('continue mode', () => {
       executor.runNext();
       await settle(db, ctx);
       expect(calls).toBe(3);
-      expect(channelMessages.at(-1)).toContain('More is left, but I stop here: the limit of 2 continuation steps is reached. Say "continue" to go on.');
+      expect(channelMessages.at(-1)).toContain('More is left, but I stop here: the limit of 2 steps for one request is reached. Say "continue" to go on.');
       expect(channelMessages.at(-1)).toStartWith('**Unfinished**');
       expect(ctx.lastReceipt?.ended).toBe('incomplete');
     } finally {

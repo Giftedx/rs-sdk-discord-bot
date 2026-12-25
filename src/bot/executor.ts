@@ -2,7 +2,7 @@
 // updates the Discord progress message, renders the receipt/show cards, and handles shutdown requeue.
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, type AttachmentBuilder, type TextChannel } from 'discord.js';
 import { withTurnTimeout } from '../agent/api-errors';
-import { runInstruction, type AgentDeps, type AgentJobResult, type InstructionResult } from '../agent/loop';
+import { runInstruction, TIME_LIMIT_SUMMARY, type AgentDeps, type AgentJobResult, type InstructionResult } from '../agent/loop';
 import { inferCategory } from '../agent/script-similarity';
 import type { ListedScript, ScriptListFilter, Store } from '../agent/store';
 import { classifyJob, summarizeJobFailure } from '../agent/tools';
@@ -33,7 +33,7 @@ import { questsData } from './quests';
 import { dialogueData } from './dialogue';
 import { drawInspection, equippedHead, inspectionFilename } from './inspection-art';
 import { progressText } from './progress-text';
-import { playerOf } from './story';
+import { playerName, playerOf } from './story';
 import { nextIdeas, resultRow, STOP_BTN_PREFIX } from './next-moves';
 import { endNextSteps, linkResult, promiseLine, refreshResult, requestOf } from './next-steps';
 import { addStepProgress, judgeRequest, xpBetween, type Finding, type StepProgress } from './request-outcome';
@@ -64,10 +64,6 @@ export const MAX_PENDING_TIMERS = 10;
  */
 const interruptedOnlyByShutdown = (cur: RunningInstruction): boolean =>
   !cur.abort.signal.aborted || cur.abort.signal.reason === 'shutdown';
-
-/** The summary of an instruction that a user or the time cap stopped before its loop returned. */
-const stoppedSummary = (cur: RunningInstruction): string =>
-  cur.abort.signal.reason === 'time_cap' ? 'This instruction used its time limit. I stopped.' : 'Stopped by a user.';
 
 /** A request that waited this long gets its progress message as a Discord reply. */
 const REPLY_LINK_AFTER_MS = 60_000;
@@ -313,6 +309,15 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     if (work) settling = settling.then(() => settleWorkMessage(ctx, work));
     return settling;
   };
+
+  /** The name of the member who stopped this work, or null when nobody knows it. */
+  function stopper(cur: RunningInstruction): string | null {
+    const name = playerName(cur.stoppedBy ?? '', clean);
+    return hasVisible(name) ? name : null;
+  }
+  /** The summary of work that a member or the time limit stopped. */
+  const stoppedSummary = (cur: RunningInstruction): string =>
+    cur.abort.signal.reason === 'time_cap' ? TIME_LIMIT_SUMMARY : `Stopped by ${stopper(cur) ?? 'a user'}.`;
 
   const telemetryStore: Store = {
     ...ctx.store,
@@ -731,7 +736,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     else if (ok && !userStopped) ctx.store.markScriptRun(ap0.script, outcome);
     const elapsed = r.durationMs < 1_000 ? 'under 1 s'
       : r.durationMs < 60_000 ? `${Math.round(r.durationMs / 1_000)} s` : `${Math.round(r.durationMs / 60_000)} min`;
-    const how = userStopped ? 'stopped by a user' : timeCapped ? 'hit its time limit' : noProgress ? `made no progress in ${elapsed}` : ok ? `${outcome === 'timeout' ? 'ran to its time limit' : 'ok'} in ${elapsed}` : r.stopReason ? `stopped: ${r.stopReason}` : r.timedOut ? 'hit its time limit' : `failed (exit code ${r.exitCode})`;
+    const how = userStopped ? `stopped by ${stopper(cur) ?? 'a user'}` : timeCapped ? 'hit its time limit' : noProgress ? `made no progress in ${elapsed}` : ok ? `${outcome === 'timeout' ? 'ran to its time limit' : 'ok'} in ${elapsed}` : r.stopReason ? `stopped: ${r.stopReason}` : r.timedOut ? 'hit its time limit' : `failed (exit code ${r.exitCode})`;
 
     const spec1 = ctx.getGoalSpec();
     const ap1 = spec1?.autopilot ?? null;
@@ -745,11 +750,11 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     } else {
       const next = { ...ap1, runs: ap1.runs + 1, failures: failed ? ap1.failures + 1 : ok ? 0 : ap1.failures };
       const why = userStopped
-        ? 'stopped by a user'
+        ? how
         : safetyStop && !p?.met ? 'a safety stop ended the run'
         : next.failures >= AUTOPILOT_MAX_FAILURES ? `${AUTOPILOT_MAX_FAILURES} failed runs in a row` : autopilotEnd({ ...spec1, autopilot: next }, p, Date.now());
       if (why) {
-        ctx.stopAutopilot(why);
+        ctx.stopAutopilot(userStopped ? 'stopped by a user' : why);
         tail = `The autopilot is off: ${why}.`;
         if (userStopped) status = 'stopped';
         if (p?.met) await celebrate(spec1, p, next.runs);
@@ -762,7 +767,8 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     }
     const summary = `Autopilot run ${runNo} of ${ap0.script}: ${how}. Goal ${goalProgressText(p)}. ${tail}`;
     finish(status, summary);
-    log(`instruction ${row.id} ended: autopilot ${how}`);
+    // The journal keeps no name for a stop.
+    log(`instruction ${row.id} ended: autopilot ${userStopped ? 'stopped by a user' : how}`);
     const fresh = ctx.freshState();
     if (fresh) ctx.rememberSeen(fresh);
     const done = { content: cleanUntrusted(`**Autopilot** run ${runNo} (\`${ap0.script}\`): ${how}.\n-# Goal ${goalProgressText(p)}. ${tail}`), components: [], allowedMentions: { parse: [] as [] } };
@@ -944,7 +950,8 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
             try { db.requeueAfterShutdown(row.id); } catch { /* recovery requeues it */ }
           }
         } else {
-          endRun(row, 'Stopped before start.', 'stopped');
+          const by = stopper(cur);
+          endRun(row, by ? `Stopped by ${by} before I started.` : 'Stopped before start.', 'stopped');
           const receipt = await deliverResult(msg, ch, savedResult(ctx, db.getInstruction(row.id)!), log);
           if (receipt) resultShown(ctx, row.id, receipt);
         }
@@ -1052,6 +1059,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         log(`instruction ${row.id} runs again after the restart`);
         return;
       }
+      if (result.stopReason === 'aborted') result.summary = stoppedSummary(cur);
       // The quest list goes first: it records a quest that the last action finished.
       const questList = isReview ? null : await bounded(ctx.quests.sync(), QUEST_LIST_MS);
       // One observation for the persisted outcome, channel reply, receipt and event.
