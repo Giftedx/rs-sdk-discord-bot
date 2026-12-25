@@ -2172,6 +2172,29 @@ describe('per-turn time limit of a model call', () => {
     expect(attempts).toBe(2);
   });
 
+  test('each call that runs out of time is logged with its size and without its text, and leaves no spend row', async () => {
+    const logs: string[] = [];
+    const rows: string[] = [];
+    let attempts = 0;
+    const { d } = deps([], {
+      sleep: async () => {},
+      log: line => logs.push(line),
+      spend: { add: model => { rows.push(model); return 0; }, spentUsd: () => 0, capUsd: 100, overCap: () => false },
+      callModel: async () => { attempts++; throw new Anthropic.APIUserAbortError(); },
+    });
+    await runInstruction(d, 'chop-a-tree. '.repeat(4_000), 'alice', new AbortController().signal);
+    const lines = logs.filter(l => l.includes('a model call timed out'));
+    expect(attempts).toBe(2);
+    expect(lines).toHaveLength(2);
+    // 52,000 characters of request are 13,000 tokens. The system prompt and the tools come on top.
+    const tokens = Number(/about ([\d,]+) input tokens/.exec(lines[0]!)![1]!.replaceAll(',', ''));
+    expect(tokens).toBeGreaterThan(13_000);
+    expect(tokens).toBeLessThan(60_000);
+    expect(lines[0]).toContain(d.model);
+    expect(logs.join('\n')).not.toContain('chop-a-tree');
+    expect(rows).toEqual([]);
+  });
+
   test('a user stop during a model call still stops the instruction', async () => {
     const ac = new AbortController();
     let attempts = 0;

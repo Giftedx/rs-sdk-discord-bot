@@ -11,7 +11,7 @@ import {
 } from './api-errors';
 import { compactMessagesForOverflow, pruneOldImages, stripThinkingBlocks, textPruner } from './compaction';
 import { firstMessage, knowledgeBlock, systemPrompt, wakeContextBlock } from './prompt';
-import { usageAttempts } from './spend';
+import { roughInputTokens, usageAttempts } from './spend';
 import { directShopping, orderTool, resolveOrder, reviewData, reviewPrompt, reviewTools } from './shop-order';
 import type { ShopStep } from './shops';
 import { requestedSteps, runSteps, stepsDescription } from './steps';
@@ -181,23 +181,24 @@ export async function runInstruction(
     let response!: ModelMessage;
     let callErr: unknown = null;
     let turnTimeouts = 0;
+    // Reuse normal turn, retry, time and spend accounting. This check gets
+    // only the original instruction and the resolved order, never agent notes.
+    const params: ModelParams = order ? {
+      model, max_tokens: 4096, system: reviewPrompt, tools: reviewTools,
+      messages: [{ role: 'user', content: reviewData(request, order) }],
+      output_config: { effort: deps.effort },
+    } : {
+      model,
+      max_tokens: 16_000,
+      system: systemBlocks,
+      tools,
+      messages,
+      output_config: { effort: deps.effort },
+      cache_control: { type: 'ephemeral' },
+    } as ModelParams;
     for (let attempt = 0; attempt <= MAX_TRANSIENT_RETRIES; attempt++) {
       try {
-        // Reuse normal turn, retry, time and spend accounting. This check gets
-        // only the original instruction and the resolved order, never agent notes.
-        response = await deps.callModel(order ? {
-          model, max_tokens: 4096, system: reviewPrompt, tools: reviewTools,
-          messages: [{ role: 'user', content: reviewData(request, order) }],
-          output_config: { effort: deps.effort },
-        } : {
-          model,
-          max_tokens: 16_000,
-          system: systemBlocks,
-          tools,
-          messages,
-          output_config: { effort: deps.effort },
-          cache_control: { type: 'ephemeral' },
-        } as ModelParams, signal);
+        response = await deps.callModel(params, signal);
         callErr = null;
         break;
       } catch (err) {
@@ -205,7 +206,11 @@ export async function runInstruction(
         // The instruction is live, so an aborted request hit the per-turn time limit of callModel.
         const turnTimeout = turnTimeoutOf(err);
         callErr = turnTimeout ?? err;
-        if (turnTimeout) turnTimeouts++;
+        if (turnTimeout) {
+          turnTimeouts++;
+          // The provider can bill the work of an aborted call. No usage comes back, so the spend record cannot show it.
+          logErr(`[agent] a model call timed out (${model}, about ${roughInputTokens(params).toLocaleString('en-US')} input tokens). The spend record has no row for it.`);
+        }
         const retryable = turnTimeout ? turnTimeouts <= MAX_TURN_TIMEOUT_RETRIES : isTransientApiError(err);
         if (attempt < MAX_TRANSIENT_RETRIES && retryable) {
           const expDelay = TRANSIENT_BASE_MS * 2 ** attempt * (0.5 + Math.random());
