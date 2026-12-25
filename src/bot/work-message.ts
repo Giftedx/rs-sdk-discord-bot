@@ -10,7 +10,7 @@ import { errText } from '../shared/runtime';
 import { capCodePoints } from '../shared/sanitize';
 import type { GuildContext } from './guild-context';
 import type { resultRow } from './next-moves';
-import { buttonNow, linkResult, promiseNow } from './next-steps';
+import { buttonNow, linkResult, promiseNow, resultText } from './next-steps';
 import { RECEIPT_LABELS, wakeLabel, type Ended } from './receipt';
 
 type Ctx = Pick<GuildContext, 'db' | 'budget' | 'guildCfg' | 'channel' | 'stopping' | 'log' | 'clean' | 'cleanUntrusted'>;
@@ -99,7 +99,7 @@ export function savedResult(ctx: Ctx, row: InstructionRow): ResultMessage {
   const ended = (ctx.db.requestOutcome(row.id) ?? (row.status === 'stopped' ? 'stopped' : 'unverified')) as Ended;
   const promise = ended === 'continuing' && promiseNow(ctx, row);
   return {
-    content: ctx.cleanUntrusted([requestHead(ctx, RECEIPT_LABELS[ended], row), row.summary, promise].filter(Boolean).join('\n')),
+    content: resultText(ctx, [requestHead(ctx, RECEIPT_LABELS[ended], row), row.summary].filter(Boolean).join('\n'), promise || ''),
     components: buttonNow(ctx, row),
     files: [],
     allowedMentions: { parse: [] },

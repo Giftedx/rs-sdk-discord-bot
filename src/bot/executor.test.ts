@@ -1962,6 +1962,25 @@ describe('continue mode', () => {
     }
   });
 
+  test('a long report keeps the lines under it: the next step, or why there is none', async () => {
+    const { ctx, db } = stepContext(async () => finishReply({ summary: 'I cut a log. '.repeat(300), status: 'more' }));
+    ctx.cfg.continueMaxSteps = 2;
+    const { shown } = liveChannel(ctx);
+    const executor = createGuildExecutor(ctx);
+    db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'cut 900 logs', 'instruction', { userId: 'u-alice' });
+    try {
+      executor.runNext();
+      await settle(db, ctx);
+      await Bun.sleep(5);
+      const texts = [...shown.values()].map(m => m.text);
+      expect(texts[0]).toEndWith('\n[... cut ...]\n-# More to do: this request goes on below.');
+      expect(texts.at(-1)).toEndWith('\n[... cut ...]\n-# More is left, but I stop here: the limit of 2 steps for one request is reached. Say "continue" to go on.');
+    } finally {
+      await executor.stopRunning();
+      db.close();
+    }
+  });
+
   test('a result that a player takes further loses its button when the new request starts, also under a newer result', async () => {
     const { ctx, db } = stepContext(async () => finishReply({ summary: 'It is locked.', status: 'unsuccessful' }));
     const { shown } = liveChannel(ctx);

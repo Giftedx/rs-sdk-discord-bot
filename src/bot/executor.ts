@@ -35,7 +35,7 @@ import { drawInspection, equippedHead, inspectionFilename } from './inspection-a
 import { progressText } from './progress-text';
 import { playerName, playerOf } from './story';
 import { nextIdeas, resultRow, STOP_BTN_PREFIX } from './next-moves';
-import { endNextSteps, promiseLine, refreshResult, requestOf } from './next-steps';
+import { endNextSteps, promiseLine, refreshResult, requestOf, resultText } from './next-steps';
 import { addStepProgress, judgeRequest, xpBetween, type Finding, type StepProgress } from './request-outcome';
 import {
   buildReceipt, endedOf, observeBank, receiptChanges, receiptEvent, RECEIPT_LABELS, RECEIPT_LINES_MAX, RECEIPT_SUMMARY_MAX, receiptLines, tabLine, WAKE_LABELS, wakeLabel, type Ended,
@@ -1302,11 +1302,11 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     const b = budget.status();
     const cost = fullOnCard ? '' : `${result.turns} turn${result.turns === 1 ? '' : 's'}, $${result.usd.toFixed(2)} · `;
     const spendLine = cfg.showSpend && `-# ${cost}$${b.periodSpentUsd.toFixed(2)} of $${b.monthlyCapUsd.toFixed(2)} spent this period`;
-    const text = [head, !fullOnCard && result.summary, spendLine, continuationNote(cont)].filter(Boolean).join('\n');
     // Without a card the facts go in the text.
-    const factLine = !onCard && facts.length ? '\n-# ' + facts.map(p => `${PROOF_MARK[p.state]} ${p.text}`).join(' · ') : '';
+    const factLine = !onCard && facts.length > 0 && '-# ' + facts.map(p => `${PROOF_MARK[p.state]} ${p.text}`).join(' · ');
     const highlights = ctx.art?.highlights(ctx.lastReceipt);
-    const content = cleanUntrusted(text + factLine);
+    const content = resultText(ctx, [head, !fullOnCard && result.summary].filter(Boolean).join('\n'),
+      [spendLine, continuationNote(cont), factLine].filter(Boolean).join('\n'));
     const extra = highlights ? cleanUntrusted(highlights) : '';
     // A refused request has no button, and an idea must never cost the player the result.
     let components: ReturnType<typeof resultRow> = [];

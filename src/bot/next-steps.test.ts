@@ -2,10 +2,11 @@ import { describe, expect, test } from 'bun:test';
 import type { ButtonBuilder } from 'discord.js';
 import { openDb } from '../orchestrator/db';
 import { continuationText } from '../shared/continuation';
+import { sanitizeDiscordText } from '../shared/sanitize';
 import type { GuildContext } from './guild-context';
 import { REFUSED_SUMMARY } from '../agent/loop';
 import { CONTINUE_BTN_PREFIX, STOP_BTN_PREFIX } from './next-moves';
-import { endNextSteps, linkResult, refreshResult, requestOf } from './next-steps';
+import { endNextSteps, linkResult, promiseLine, refreshResult, requestOf, resultText } from './next-steps';
 
 function fixture() {
   const db = openDb(':memory:');
@@ -129,6 +130,37 @@ describe('refreshResult', () => {
     });
   });
 
+  test('of two changes at once, the one that reads the message last writes what fits then', async () => {
+    const f = fixture();
+    const fish = f.promise('Alice', 'fish 100 trout');
+    const messages = f.ctx.channel!.messages as unknown as { fetch(q: unknown): Promise<unknown> };
+    const { fetch } = messages;
+    const read = Promise.withResolvers<void>();
+    messages.fetch = async q => { const message = await fetch(q); await read.promise; return message; };
+    // The step waits when this one starts, and the step runs when it gets its message.
+    const older = refreshResult(f.ctx, fish);
+    messages.fetch = fetch;
+    f.db.startInstruction(f.db.nextWaiting('g1')!.id);
+    await refreshResult(f.ctx, fish);
+    read.resolve();
+    await older;
+    expect(f.shown.get(`msg-${fish}`)).toEqual({ content: '**Continuing** (from Alice): fish 100 trout\n-# More to do: this request goes on below.\n🏆 +3 levels', components: [] });
+  });
+
+  test('a change of plan fits under a long report, and a line of the report that looks like a promise stays', async () => {
+    const f = fixture();
+    const fish = f.promise('Alice', 'fish 100 trout');
+    const report = `**Continuing** (from Alice): fish 100 trout\n-# More to do: as the AI wrote it.\n${'I caught a trout. '.repeat(200)}`;
+    f.shown.get(`msg-${fish}`)!.content = resultText(f.ctx, report, promiseLine({ step: 1, maxSteps: 6 }));
+    const why = 'The game did not log in within 60 s, so this did not start. Please try again in a few minutes, or ask an operator to look at the game.';
+    endNextSteps(f.ctx, { summary: 'Not started.', why });
+    await Bun.sleep(0);
+    const { content } = f.shown.get(`msg-${fish}`)!;
+    expect(content.length).toBeLessThanOrEqual(2_000);
+    expect(content).toStartWith('**Stopped** (from Alice): fish 100 trout\n-# More to do: as the AI wrote it.\nI caught a trout. ');
+    expect(content).toEndWith(`\n[... cut ...]\n-# ${why}`);
+  });
+
   /** A request that ended, with its result in the channel. */
   const ended = (f: ReturnType<typeof fixture>, outcome: string, summary = 'Ended.') => {
     const id = f.db.enqueueInstruction('g1', 'Alice', 'open the gate', 'instruction', { userId: 'u-Alice' });
@@ -170,5 +202,22 @@ describe('refreshResult', () => {
     await Bun.sleep(0);
     expect(buttons(f, first)).toEqual([`${CONTINUE_BTN_PREFIX}${first}`]);
     expect(buttons(f, second)).toEqual(['idea:bank', 'board']);
+  });
+});
+
+describe('resultText', () => {
+  const ctx = { cleanUntrusted: (t: string) => sanitizeDiscordText(t, [], [], undefined, undefined, false, true) };
+
+  test('a long report loses its end, and the lines under it stay', () => {
+    const under = `-# 3 turns, $0.01\n${promiseLine({ step: 2, maxSteps: 6 })}`;
+    // Each length puts the cut on another character of a link.
+    for (let n = 1_700; n < 1_990; n += 7) {
+      const text = resultText(ctx, `${'x'.repeat(n)} https://example.com/${'a'.repeat(400)} @everyone`, under);
+      expect(text.length).toBeLessThanOrEqual(2_000);
+      expect(text).toEndWith(`[... cut ...]\n${under}`);
+      expect(text.match(/https:[^\s>]*(.)/g)?.every(link => link.endsWith('>')) ?? true).toBe(true);
+    }
+    expect(resultText(ctx, 'Short.', '')).toBe('Short.');
+    expect(resultText(ctx, 'Short.', under)).toBe(`Short.\n${under}`);
   });
 });
