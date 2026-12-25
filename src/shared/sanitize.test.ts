@@ -45,6 +45,12 @@ describe('redactSecrets', () => {
 });
 
 describe('sanitizeForDiscord', () => {
+  test('takes out the characters that turn the direction of the text around, also from inside a secret', () => {
+    expect(sanitizeForDiscord('from \u202eRobin\u202c \u2066x\u2069: done', [])).toBe('from Robin x: done');
+    expect(sanitizeForDiscord('key super-\u202esecret-1', ['super-secret-1'])).toBe('key <secret>');
+    // The marks that right-to-left writing needs, and the joiner of an emoji, stay.
+    expect(sanitizeForDiscord('\u200f\u05e9\u200e \u{1F468}\u200d\u{1F33E}', [])).toBe('\u200f\u05e9\u200e \u{1F468}\u200d\u{1F33E}');
+  });
   test('breaks mass and entity mentions and caps length with well-formed UTF-16', () => {
     const out = sanitizeForDiscord('hi @everyone @here <@123> <@!456> <#789> tok-secret', ['tok-secret']);
     expect(out).not.toContain('@everyone');

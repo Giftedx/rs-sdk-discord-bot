@@ -140,7 +140,8 @@ export function wrapXmlData(tag: string, content: string): string {
 // Secrets match in any letter case: the game shows the account name as "Name" or "NAME", and
 // hiding a case variant of a password or token costs nothing.
 export function sanitizeForDiscord(text: string, secrets: SecretSource, max = DISCORD_MAX): string {
-  let out = redactSecrets(text, secrets);
+  // A name with a direction override would turn the words of the bot after it around.
+  let out = redactSecrets(text.replace(/[\u202a-\u202e\u2066-\u2069]/g, ''), secrets);
   // Break mass mentions and user, role and channel mentions with a zero-width space.
   out = out.replace(/@(everyone|here)/gi, '@\u200b$1');
   out = out.replace(/<(@[!&]?|#)(\d+)>/g, '<\u200b$1$2>');
