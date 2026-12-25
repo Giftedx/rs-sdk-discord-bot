@@ -641,21 +641,16 @@ export function openDb(path: string, now: () => number = Date.now) {
         ORDER BY i.ended_at DESC, i.id DESC LIMIT 1`).get(guild, id) as { id: number } | null;
       return r?.id ?? null;
     },
-    /** The newest result of a request: the row of its last step, and the message that shows it. */
-    lastResultOf(root: number): { id: number; receiptId: string | null } | null {
-      return db.query('SELECT instruction_id AS id, receipt_id AS receiptId FROM request_results WHERE root_id = ? ORDER BY instruction_id DESC LIMIT 1')
-        .get(root) as { id: number; receiptId: string | null } | null;
+    /** The newest result of a request: the row of its last step, or null. */
+    lastResultOf(root: number): number | null {
+      const r = db.query('SELECT instruction_id AS id FROM request_results WHERE root_id = ? ORDER BY instruction_id DESC LIMIT 1').get(root) as { id: number } | null;
+      return r?.id ?? null;
     },
     requestOutcome(id: number): string | null {
       const row = db.query('SELECT outcome FROM request_results WHERE instruction_id = ?').get(id) as Raw | null;
       return row?.outcome as string ?? null;
     },
     newestResult,
-    /** The newest result as a message can take it further, or nothing. */
-    resumeCandidates(guild: string, by: { target: string } | { userId: string }): ResumeTarget[] {
-      const newest = newestResult(guild, by);
-      return newest ? db.query(`${RESUME_SQL} AND step.id = ?`).all(guild, now() - DAY_MS, newest.id) as ResumeTarget[] : [];
-    },
     /** One result by the ID of its step, or null when it is done, too old or already resumed. */
     resumeTarget(guild: string, id: number): ResumeTarget | null {
       return db.query(`${RESUME_SQL} AND step.id = ?`).get(guild, now() - DAY_MS, id) as ResumeTarget | null;

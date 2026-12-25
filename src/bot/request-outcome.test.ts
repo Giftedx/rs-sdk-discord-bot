@@ -65,7 +65,7 @@ describe('checkCompletion proves the short requests that players write', () => {
     expect(run('bank everything', { bank }, at(0, 0))).toBeNull();
     expect(run('bank all of your items in varrock', { bank }, at(0, 0))).toBeNull();
     expect(run('deposit the oak logs', { bank }, at(0, 0, { 'Bronze axe': 1 }))).toBeNull();
-    expect(run('bank everything', { bank }, at(0, 0, { 'Bronze axe': 1 }))?.summary).toContain('still holds 1 used slots');
+    expect(run('bank everything', { bank }, at(0, 0, { 'Bronze axe': 1 }))?.summary).toContain('still holds 1 used slot.');
     expect(run('bank the oak logs', { bank }, at(0, 0, { 'Oak logs': 3 }))?.summary).toContain('still holds 3 of them');
     expect(run('bank everything', {}, at(0, 0))?.finishStatus).toBe('unverified');
     expect(run('bank the lobsters', { bank }, at(0, 0))?.finishStatus).toBe('unverified');
@@ -98,10 +98,10 @@ describe('checkCompletion proves the short requests that players write', () => {
       // The bank visit can be in an earlier step of the request.
       expect(run('bank everything, then chop 10 oak logs', chopped, end, 0, addStepProgress(undefined, { bank: cur.bank }))).toBeNull();
       // Alone, the same step still needs an empty backpack at the end.
-      expect(run('bank everything', cur, end)?.summary).toContain('still holds 1 used slots');
+      expect(run('bank everything', cur, end)?.summary).toContain('still holds 1 used slot.');
     }
     expect(run('bank everything, then chop 10 oak logs', { ...chopped, bank: looks([false, start, bag], [true, { ...start, Shrimps: 3 }, { 'Bronze axe': 1 }]) }, end)?.summary)
-      .toContain('still held 1 used slots');
+      .toContain('still held 1 used slot.');
     for (const request of ['bank the oak logs, then chop 5 more oak logs', 'bank them, then chop 5 more oak logs']) {
       const cur = { gainedItems: { 'Oak logs': 5 }, bank: looks([false, start, { 'Oak logs': 20 }], [true, { ...start, 'Oak logs': 20 }, {}]) };
       expect([request, run(request, cur, at(3222, 3218, { 'Oak logs': 5 }))]).toEqual([request, null]);
@@ -138,7 +138,7 @@ describe('checkCompletion proves the short requests that players write', () => {
 
   test('an empty backpack from before the deposit proves nothing', () => {
     const cur = { gainedItems: { 'Iron ore': 20 }, bank: looks([true, { 'Bronze pickaxe': 1 }, {}], [true, {}, { 'Bronze pickaxe': 1 }], [true, { 'Iron ore': 5 }, { 'Bronze pickaxe': 1, 'Iron ore': 5 }]) };
-    expect(run('mine 10 iron, bank everything, then mine 10 more iron', cur, at(3222, 3218, { 'Bronze pickaxe': 1, 'Iron ore': 15 }))?.summary).toContain('still held 2 used slots');
+    expect(run('mine 10 iron, bank everything, then mine 10 more iron', cur, at(3222, 3218, { 'Bronze pickaxe': 1, 'Iron ore': 15 }))?.summary).toContain('still held 2 used slots.');
     expect(run('mine 10 iron, bank the iron ore, then mine 10 more iron', cur, at(3222, 3218, { 'Bronze pickaxe': 1, 'Iron ore': 15 }))?.summary).toContain('still held 5 of them');
   });
 
@@ -320,8 +320,10 @@ describe('checkCompletion proves the short requests that players write', () => {
     for (const [request, name, n] of [
       ['deposit 20 oak logs into the bank', 'Oak logs', 20], ['deposit 1000 coins in our bank', 'Coins', 1000], ['bank 20 of the oak logs', 'Oak logs', 20],
       ['bank 20 more oak logs', 'Oak logs', 20], ['bank 20 iron', 'Iron ore', 20], ['bank 20 lobsters', 'Raw lobster', 20], ['bank 20 logs', 'Oak logs', 20],
+      ['deposit 1000 gp', 'Coins', 1000], ['bank 1k gold', 'Coins', 1000], ['bank my money', 'Coins', 1000], ['bank the gold', 'Gold ore', 20],
     ] as const) expect([request, run(request, banked(name, n), empty)]).toEqual([request, null]);
-    expect(run('bank 20 shiny things', banked('Oak logs', 20), empty)?.finishStatus).toBe('unverified');
+    // The bank got 20 items. "0 of 20" would be untrue.
+    expect(run('bank 20 shiny things', banked('Oak logs', 20), empty)).toEqual({ finishStatus: 'unverified', summary: 'I did it.\nI could not check this in the game.' });
     expect(run('bank 20 oak logs', banked('Oak logs', 12), empty)?.finishStatus).toBe('unsuccessful');
   });
 
@@ -334,6 +336,12 @@ describe('checkCompletion proves the short requests that players write', () => {
     expect(run('open the bank', { bank: { opened: true } as never }, empty)).toBeNull();
     expect(run('walk to the nearest bank and open it', { bank: { opened: true } as never }, at(3185, 3440))).toBeNull();
     expect(run('walk to the nearest bank and open it', {}, at(3185, 3440))?.finishStatus).toBe('unverified');
+  });
+
+  test('a word that JavaScript knows is a plain word', () => {
+    for (const request of ['go to constructor', 'go to the __proto__ bank', 'talk to constructor', 'enter the constructor cave', 'get 5 constructor xp', 'train constructor']) {
+      expect([request, run(request, {}, empty)?.finishStatus]).toEqual([request, 'unverified']);
+    }
   });
 
   test('a timer keeps its time, and the AI reports it', () => {
@@ -409,6 +417,7 @@ describe('a request as players type it, and what the bot saw', () => {
     const chop = { bag: { ...axe, 'Oak logs': 10 }, xp: { Woodcutting: 375 } };
     const bag = { bag: { ...axe, 'Oak logs': 27 }, xp: { Woodcutting: 1012 } };
     const bank = { bag: axe, bank: { 'Oak logs': 10 }, at: V };
+    const cook = { "cook's assistant": 'done', 'sheep shearer': 'done' } as const;
     check([
       ['chop 10 oak logs, bank them, then chop 10 more oak logs', 'done', ['+ Oak logs +20', '+ Bank: Oak logs +10', '+ Oak logs +20'], [{ bag: axe }, chop, bank, chop]],
       ['chop 10 oak logs, bank them, then chop 10 more oak logs', 'unverified', ['+ Oak logs +10', '+ Bank: Oak logs +10', '? I saw 10 of 20 new oak logs.'], [{ bag: axe }, chop, bank]],
@@ -420,6 +429,11 @@ describe('a request as players type it, and what the bot saw', () => {
       ['kill a rat then kill a giant rat', 'done', ['+ 2 rats fell', '+ 1 giant rat fell'], [{}], { felled: { Rat: 1, 'Giant rat': 1 } }],
       ['complete a quest then complete another quest', 'done', ['+ 2 quests complete', '+ 2 quests complete'], [{}], { quests: 2 }],
       ['complete a quest then complete another quest', 'unverified', ['+ 1 quest complete', '? I saw 1 of 2 quests end.'], [{}], { quests: 1 }],
+      ["do cook's assistant, then do another quest", 'done', ["+ Quest list: cook's assistant finished", '+ 2 quests complete'], [{}], { quests: 2, list: cook }],
+      ["do cook's assistant, then do another quest", 'unverified', ["+ Quest list: cook's assistant finished", '? I saw 1 of 2 quests end.'], [{}], { quests: 1, list: cook }],
+      ["do a quest, then do cook's assistant", 'unverified', ['+ 1 quest complete', '? I saw 1 of 2 quests end.'], [{}], { quests: 1, list: cook }],
+      // The list names both, so it does not matter when the account did them.
+      ["do cook's assistant, then do sheep shearer", 'done', ["+ Quest list: cook's assistant finished", '+ Quest list: sheep shearer finished'], [{}], { quests: 1, list: cook }],
       ['bank 10 coal, mine 10 coal, then bank 10 coal', 'unsuccessful', ['+ Bank: coal +10', '+ Coal +10', 'x I saw 10 of 20 coal go into the bank.'], [{ bag: { ...pick, Coal: 10 } }, { bag: pick, bank: { Coal: 10 } }, { bag: { ...pick, Coal: 10 }, xp: { Mining: 500 } }]],
       ['talk to doric, mine 5 clay, then talk to doric again', 'unverified', ['+ Doric spoke with us', '+ Clay +5', '? I could not check that Doric spoke with us one more time.'], [{ bag: pick }, { bag: { ...pick, Clay: 5 }, xp: { Mining: 25 } }], { talked: ['Doric'] }],
       ['kill 5 men', 'done', ['+ 5 men fell'], [{}], { felled: { Man: 5 } }],
@@ -615,6 +629,11 @@ describe('a request as players type it, and what the bot saw', () => {
       ['chop 2 bags of oak logs', 'unverified', ['? I saw 27 of 40 new oak logs.'], oak(27)],
       ['chop oak logs until the bag is full', 'done', ['+ Oak logs +27', '+ The backpack is full'], oak(27)],
       ['chop oak logs until the bag is full', 'unverified', ['+ Oak logs +25', '? The backpack still has 2 free slots.'], oak(25)],
+      ['chop oak logs until the bag is full', 'unverified', ['+ Oak logs +26', '? The backpack still has 1 free slot.'], oak(26)],
+      // The bank visit emptied the backpack, so a whole bag of new items must show it.
+      ['mine until the bag is full, then bank everything', 'done', ['+ Mining +945 xp', '+ Bank: Coal +27'], [{}, { bag: { Coal: 27 }, xp: { Mining: 945 } }, { bag: {}, bank: { Coal: 27 }, at: V }]],
+      ['fish until full then bank', 'unverified', ['+ Fishing +50 xp', '? I could not check "until the bag is full".', '+ Bank: Raw shrimps +5'], [{}, { bag: { 'Raw shrimps': 5 }, xp: { Fishing: 50 } }, { bag: {}, bank: { 'Raw shrimps': 5 }, at: V }]],
+      ['kill cows until the bag is full, then bank everything', 'unverified', ['+ 14 cows fell', '? I could not check "until the bag is full".', '+ Bank: Cowhide +28'], [{}, { bag: { Cowhide: 28 } }, { bag: {}, bank: { Cowhide: 28 }, at: V }], { felled: { Cow: 14 } }],
       ['go kill a couple of goblins', 'done', ['+ 2 goblins fell'], [{}], { felled: { Goblin: 2 } }],
       ['go kill a couple of goblins', 'unverified', ['? I saw 1 of 2 goblins fall.'], [{}], { felled: { Goblin: 1 } }],
       // "A few" is no single one, and nobody can say how many "a lot" is.
@@ -693,6 +712,8 @@ describe('a request as players type it, and what the bot saw', () => {
       ['get our mining level to 20', 'done', ['+ Mining is level 20'], [{}, { xp, level: { Mining: 20 } }]],
       ['get level 20 in mining', 'unsuccessful', ['x Mining is level 19. You asked for level 20.'], [{}, { xp, level: { Mining: 19 } }]],
       // Two hours are enough for this one.
+      // That can be 28 pieces of ore. So it is no level that the account missed.
+      ['mine until 28', 'unverified', [], [{ bag: pick }, { bag: { ...pick, 'Iron ore': 27 }, xp: { Mining: 945 } }]],
       ['fish for 2 hours or until level 40', 'unverified', ['+ Fishing +40 xp', '? I could not check "for 2 hours or until level 40".'], [{}, { xp, level: { Fishing: 39 } }]],
       ['light a fire', 'done', ['+ Firemaking +40 xp'], [{ bag: { Logs: 2 } }, { bag: { Logs: 1 }, xp }]],
       ['train attack on goblins', 'done', ['+ Attack +40 xp', '+ 2 goblins fell'], [{}, { xp }], { felled: { Goblin: 2 } }],

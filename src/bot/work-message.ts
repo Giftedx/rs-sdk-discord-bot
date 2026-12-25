@@ -123,8 +123,10 @@ export function resultShown(ctx: Ctx, row: number, shown: string): void {
 export function savedResult(ctx: Ctx, row: InstructionRow): ResultMessage {
   const ended = endOf(ctx, row);
   const report = [requestHead(ctx, RECEIPT_LABELS[ended], row), row.summary].filter(Boolean).join('\n');
+  // The run of a row that is done was not stopped: somebody cancelled the step that it promised.
+  const promised = ended === 'continuing' || (ended === 'stopped' && row.status === 'done');
   return {
-    content: resultText(ctx, report, ended === 'continuing' ? promiseNow(ctx, row) : ''),
+    content: resultText(ctx, report, promised ? promiseNow(ctx, row) : ''),
     components: buttonNow(ctx, row),
     files: [],
     allowedMentions: { parse: [] },

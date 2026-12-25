@@ -156,6 +156,7 @@ function share(all: Counts, taken: Map<string, number>, match: (item: string) =>
 const GROUPS: [RegExp, RegExp][] = [
   [/^logs?$/, /(?:^| )logs$/], [/^ores?$/, / ore$/], [/^bars?$/, / bar$/], [/^bones$/, /(?:^| )bones$/], [/^hides?$/, /hide$/],
   [/^fish(?:es)?$/, /^raw (?!beef|chicken|rabbit|.*meat)/], [/^axes?$/, / axe$/], [/^pickaxes?$/, / pickaxe$/], [/^arrows?$/, / arrow$/], [/^runes?$/, / rune$/],
+  [/^(?:gp|cash|money|gold (?:coins?|pieces?))$/, /^coins$/],
 ];
 const groupOf = (name: string): RegExp | undefined => GROUPS.find(([words]) => words.test(name))?.[1];
 // "Iron" can mean the ore or the bar, and "lobsters" the raw ones. The fact shows the real name.
@@ -169,10 +170,12 @@ function itemsLike(items: Counts, name: string): string[] {
   const exact = all.filter(key => sameName(joined(key), joined(name)));
   if (exact.length) return exact;
   const words = name.split(' ');
-  return all.filter(key => {
+  const kinds = all.filter(key => {
     const have = normalize(key).split(' ');
     return words.every(x => have.some(w => sameName(w, x))) && have.every(w => KIND.test(w) || words.some(x => sameName(w, x)));
   });
+  // Without gold ore and gold bars "the gold" is the coins.
+  return kinds.length || name !== 'gold' ? kinds : all.filter(key => normalize(key) === 'coins');
 }
 /** Is the NPC one that the player asked for? A "Giant rat" is a rat. A baby dragon is no dragon. */
 const sameNpc = (npc: string, name: string): boolean => sameName(npc, name) ||
@@ -264,12 +267,12 @@ const GONE = /^(sell|drop) (.+?)(?: to (?:the |an? )?[a-z' ]+)?$/;
 /** The most tiles between the account and the stand tile of a bank that still count as "at the bank". */
 const AT_BANK_TILES = 10;
 const AT_TILE = 3;
-const PLACE_NICKNAMES: Record<string, string> = {
+const PLACE_NICKNAMES = new Map(Object.entries({
   ardy: 'ardougne', fally: 'falador', cammy: 'camelot', lumby: 'lumbridge', barb: 'barbarian', edge: 'edgeville', wiz: 'wizards', tav: 'taverley',
-};
+}));
 // "seers" and "seers' village" both mean the bank "Seers' Village".
 const stems = (s: string) => normalize(s).replace(/[()]/g, ' ').split(' ').filter(w => w && !/^(?:village|the|town|city|of)$/.test(w))
-  .map(w => (PLACE_NICKNAMES[w] ?? w).replace(/'?s?'?$/, ''));
+  .map(w => (PLACE_NICKNAMES.get(w) ?? w).replace(/'?s?'?$/, ''));
 /** The banks that a player can mean: "varrock west" gives one, "varrock" gives two and no words give all. */
 const namedBanks = (place: string) => {
   const words = stems(place);
@@ -379,7 +382,14 @@ function questsByName(text: string, f: Facts): Finding | null {
   const names = f.quests.state(namedQuest[1]!) ? [namedQuest[1]!] : namedQuest[1]!.split(/, | and /);
   const states = names.map(name => f.quests.state(name));
   const recorded = (name: string) => f.questCompletions.some(q => normalize(q) === name);
-  if (states.every((s, i) => s === 'done' || recorded(names[i]!))) return yes('Quest list: ' + names.join(' and ') + ' finished');
+  if (states.every((s, i) => s === 'done' || recorded(names[i]!))) {
+    // "Do a quest, then do Cook's Assistant": one finished quest is not both.
+    const count = f.quests.count();
+    const others = f.taken.quests.get('quest') ?? 0;
+    if (others && count < others + names.length) return unknown('I saw ' + count + ' of ' + (others + names.length) + ' quests end.');
+    if (count) for (const name of names) f.taken.quests.set(name, 1);
+    return yes('Quest list: ' + names.join(' and ') + ' finished');
+  }
   const open = states.findIndex(s => s === 'new' || s === 'started');
   if (open < 0 || !states.every(Boolean)) return null;
   return no('The quest list of the game shows that ' + (names.length > 1 ? names[open] : 'this quest') + ' is ' + (states[open] === 'new' ? 'not started.' : 'started, but not finished.'));
@@ -478,14 +488,13 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
     const names = own.length ? own : !pronoun ? itemsLike(moved, asked) : moved.length === 1 ? [moved[0]![0]] : [];
     const sum = (items: Counts) => total(items, item => names.some(name => normalize(name) === item));
     const { n: delta, need: target } = share(moved, f.taken.banked, item => names.some(name => normalize(name) === item), count);
-    // "Withdraw some food" names no item.
-    if (some && !names.length) return null;
+    // "Withdraw some food" names no item. When only other items moved, the player can have another word for them.
+    const held = () => [did.gained, before?.inventory, after?.inventory].some(items => itemsLike(Object.entries(items ?? {}), asked).length > 0);
+    if (!names.length && (some || moved.length > 0 && (pronoun || !held()))) return null;
     if (delta < target) {
       if (movedBack(parts, move)) return unknown('Your request moves ' + asked + ' both ways, so the bank count does not show this step.');
       const why = 'I saw ' + plural(delta) + ' of ' + plural(target) + (pronoun ? '' : ' ' + asked) + (withdraw ? ' leave' : ' go into') + ' the bank.';
-      // Other items moved, and none has this name: the player can have another word for them.
-      const held = [f.did.gained, before?.inventory, after?.inventory].some(items => itemsLike(Object.entries(items ?? {}), asked).length > 0);
-      return some || did.partial || did.bankLate || pronoun || (!names.length && moved.length > 0 && !held) ? unknown(why) : no(why);
+      return some || did.partial || did.bankLate || pronoun ? unknown(why) : no(why);
     }
     const item = names.length === 1 && quantity([[names[0]!, 1]], asked) === 0 ? names[0]! : pronoun ? names[0]! : asked;
     // Items leave the bank only to the backpack, and the next step can use them.
@@ -524,7 +533,7 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
       const kept = pronoun ? held(goods) : slots + (both ? Object.keys(after.equipment ?? {}).length : 0);
       if (goods.length > 0) {
         const what = goods.length === 1 ? goods[0]![0] + ' +' + plural(goods[0]![1]) : goods.length + ' kinds of items added';
-        return kept === 0 ? yes('Bank: ' + what) : left(kept + (pronoun ? ' of them.' : ' used slots.'));
+        return kept === 0 ? yes('Bank: ' + what) : left(pronoun ? kept + ' of them.' : counted(kept, 'used slot') + '.');
       }
       // Nothing to bank is no failure. The empty backpack at the start and at the end shows it.
       if (!pronoun && kept === 0 && before && (before.slots ?? Object.keys(before.inventory).length) === 0) return yes('The backpack is empty. It was empty before');
@@ -688,12 +697,15 @@ function forItems(part: string, f: Facts): Finding[] {
 }
 
 const SLOTS = 28;
+/** "Mine until the bag is full" names the work and no item. */
+const SKILL_LOOT = new Map([['fishing', /^raw /], ['mining', /(?:^| )(?:ore|coal|clay|essence)$/], ['woodcutting', /(?:^| )logs$/]]);
 /** "Until the bag is full": the backpack shows it now. When a later step emptied it, only the gain of a whole bag does. */
 function filled(part: string, last: boolean, { after, did }: Facts): Finding[] {
-  if (last && after?.slots !== undefined) return [after.slots >= SLOTS ? yes('The backpack is full') : unknown('The backpack still has ' + (SLOTS - after.slots) + ' free slots.')];
+  if (last && after?.slots !== undefined) return [after.slots >= SLOTS ? yes('The backpack is full') : unknown('The backpack still has ' + counted(SLOTS - after.slots, 'free slot') + '.')];
   const step = gatherStep(part);
-  const n = step?.items.flatMap(item => gathered(did.gained, step.verb, item)).reduce((sum, name) => sum + did.gained[name]!, 0) ?? 0;
-  return n >= BAG ? [] : [unknown('I did not see a full backpack.')];
+  const loot = SKILL_LOOT.get(part.split(' ')[1]!);
+  const names = step ? step.items.flatMap(item => gathered(did.gained, step.verb, item)) : Object.keys(did.gained).filter(name => loot?.test(normalize(name)));
+  return names.reduce((n, name) => n + did.gained[name]!, 0) >= BAG ? [] : [unknown('I could not check "' + FILLED + '".')];
 }
 
 /** The most tiles outside a named place that still count as near it: the size of one map square. */
