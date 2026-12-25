@@ -711,6 +711,15 @@ describe('the stored data of the bot', () => {
     expect(row).toContain('`timer`');
   });
 
+  test('the erasure steps delete each row of `seen` that the code keeps for one member', () => {
+    // src/bot/guild.test.ts runs the steps. A new row with a user ID needs a statement there, and a line in the table.
+    const files = [...new Bun.Glob('src/**/*.ts').scanSync({ cwd: ROOT })].filter((f) => !f.endsWith('.test.ts'));
+    const saved = files.flatMap((f) => [...read(f).matchAll(/\.setSeen\(.*/g)].map((m) => m[0])).filter((call) => /user|member|author/i.test(call));
+    expect([...new Set(saved)]).toEqual(['.setSeen(guildCfg.name, welcomeKey(userId), 1);']);
+    expect(read('src/bot/router.ts')).toContain('const welcomeKey = (userId: string): string => `welcomed:${userId}`;');
+    expect(section(security, '## Stored Discord data and retention')).toContain("DELETE FROM seen WHERE key = 'welcomed:<user id>';");
+  });
+
   test('the erasure steps say how to get sqlite3, which the bootstrap does not install', () => {
     const pkgs = read('scripts/server-bootstrap.sh').match(/local pkgs=\(([^)]*)\)/)![1]!.split(/\s+/);
     expect(pkgs).not.toContain('sqlite3');
