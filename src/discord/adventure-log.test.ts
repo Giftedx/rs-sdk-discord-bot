@@ -349,27 +349,26 @@ describe('logLine', () => {
     expect(logLine({ kind: 'death' })).toBe("💀 Oh dear, I'm dead!");
   });
 
-  test('a finished request names the member and humanizes stopReason strings', () => {
-    const e = { kind: 'instruction_done', instruction: 'chop oaks', outcome: 'done' } as const;
-    expect(logLine(e, 'Sam')).toBe('✅ I finished a request for Sam (done): chop oaks');
-    expect(logLine(e)).toBe('✅ I finished a request (done): chop oaks');
-    expect(logLine({ ...e, outcome: 'continuing: First bag banked.' })).toContain('next step queued');
-    expect(logLine({ ...e, outcome: 'blocked: Which bank?' })).toContain('needs your input');
-    expect(logLine({ ...e, outcome: 'incomplete: Limit reached.' })).toContain('unfinished');
-    expect(logLine(e, `  ${'n'.repeat(60)}\n`)).toContain(`for ${'n'.repeat(40)} (done)`);
+  test('the end of a request names its player, quotes the request and then tells the result', () => {
+    const end = (outcome: string, who?: string) => logLine({ kind: 'instruction_done', instruction: 'chop oaks', outcome }, who);
+    expect(end('finished: Got 28 logs.', 'Sam')).toBe('✅ I finished "chop oaks" for Sam. Got 28 logs.');
+    expect(end('done')).toBe('✅ I finished "chop oaks".');
+    expect(end('no_tools: Ready.')).toBe('💬 I answered "chop oaks". Ready.');
+    expect(end('continuing: First bag banked.', 'Sam')).toBe('⏳ I made progress on "chop oaks" for Sam. The next step is queued. First bag banked.');
+    expect(end('blocked: Which bank?', 'Sam')).toBe('❓ I paused "chop oaks" for Sam and need your input. Which bank?');
+    expect(end('unverified: I could not check this in the game.')).toBe('❔ I could not verify "chop oaks". I could not check this in the game.');
+    expect(end('unsuccessful: No axe.')).toBe('📝 I tried "chop oaks", without success. No axe.');
+    expect(end('incomplete: Limit reached.')).toBe('📝 I did not finish "chop oaks". Limit reached.');
+    expect(end('turn_cap: Ran out of turns.', 'Sam')).toBe('📝 I stopped "chop oaks" for Sam at the turn limit. Ran out of turns.');
+    expect(end('time_cap')).toBe('📝 I stopped "chop oaks" at the time limit.');
+    expect(end('aborted')).toBe('📝 I stopped "chop oaks".');
+    expect(end('error: The game window closed.')).toBe('📝 I could not finish "chop oaks". The game window closed.');
+    expect(end('done', `  ${'n'.repeat(60)}\n`)).toBe(`✅ I finished "chop oaks" for ${'n'.repeat(40)}.`);
+  });
 
-    expect(logLine({ kind: 'instruction_done', instruction: 'chop', outcome: 'finished: Got 28 logs.' }, 'Sam')).toBe(
-      '✅ I finished a request for Sam (done: Got 28 logs.): chop',
-    );
-    expect(logLine({ kind: 'instruction_done', instruction: 'ask', outcome: 'no_tools: Ready.' })).toBe(
-      '💬 I answered a request (reply: Ready.): ask',
-    );
-    expect(logLine({ kind: 'instruction_done', instruction: 'quest', outcome: 'turn_cap: Ran out of turns.' }, 'Sam')).toBe(
-      '📝 I wrapped up a request for Sam (hit turn limit: Ran out of turns.): quest',
-    );
-    expect(logLine({ kind: 'instruction_done', instruction: 'grind', outcome: 'time_cap' })).toBe(
-      '📝 I wrapped up a request (hit time limit): grind',
-    );
+  test('a reason that the log does not know stays readable, and a request with $& stays as it is', () => {
+    expect(logLine({ kind: 'instruction_done', instruction: 'pay $& and $1', outcome: 'constructor: x' })).toBe('📝 I ended "pay $& and $1" (constructor). x');
+    expect(logLine({ kind: 'instruction_done', instruction: 'chop', outcome: 'new_reason' })).toBe('📝 I ended "chop" (new reason).');
   });
 });
 

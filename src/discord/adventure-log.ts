@@ -73,42 +73,34 @@ function list(items: { name: string; count: number }[]): string {
   return items.map((i) => `${i.count} x ${i.name}`).join(', ');
 }
 
-const STOP_REASON_META: Record<string, { emoji: string; verb: string; label: string }> = {
-  finished: { emoji: '✅', verb: 'finished', label: 'done' },
-  no_tools: { emoji: '💬', verb: 'answered', label: 'reply' },
-  unsuccessful: { emoji: '📝', verb: 'tried', label: 'unsuccessful' },
-  unverified: { emoji: '❔', verb: 'could not verify', label: 'unverified' },
-  done: { emoji: '✅', verb: 'finished', label: 'done' },
-  continuing: { emoji: '⏳', verb: 'made progress on', label: 'next step queued' },
-  blocked: { emoji: '❓', verb: 'paused', label: 'needs your input' },
-  incomplete: { emoji: '📝', verb: 'stopped', label: 'unfinished' },
-  turn_cap: { emoji: '📝', verb: 'wrapped up', label: 'hit turn limit' },
-  spend_cap: { emoji: '📝', verb: 'wrapped up', label: 'hit budget limit' },
-  time_cap: { emoji: '📝', verb: 'wrapped up', label: 'hit time limit' },
-  month_cap: { emoji: '📝', verb: 'wrapped up', label: 'hit monthly budget limit' },
-  aborted: { emoji: '📝', verb: 'wrapped up', label: 'stopped' },
-  refusal: { emoji: '📝', verb: 'wrapped up', label: 'declined' },
-  error: { emoji: '📝', verb: 'wrapped up', label: 'failed' },
+// What the log says when a request ends, by stop reason or by the status of a finished run.
+// {r} is the quoted request with the name of its player.
+const ENDINGS: Record<string, string> = {
+  finished: '✅ I finished {r}.',
+  done: '✅ I finished {r}.',
+  no_tools: '💬 I answered {r}.',
+  continuing: '⏳ I made progress on {r}. The next step is queued.',
+  blocked: '❓ I paused {r} and need your input.',
+  unverified: '❔ I could not verify {r}.',
+  unsuccessful: '📝 I tried {r}, without success.',
+  incomplete: '📝 I did not finish {r}.',
+  turn_cap: '📝 I stopped {r} at the turn limit.',
+  spend_cap: '📝 I stopped {r} at its budget limit.',
+  time_cap: '📝 I stopped {r} at the time limit.',
+  month_cap: '📝 I stopped {r} at the monthly budget limit.',
+  aborted: '📝 I stopped {r}.',
+  refusal: '📝 I declined {r}.',
+  error: '📝 I could not finish {r}.',
 };
 
-function formatOutcome(outcome: string): { emoji: string; verb: string; text: string } {
+/** The outcome is "reason" or "reason: summary". The request comes first, so a cut takes only the summary. */
+function endingLine(instruction: string, outcome: string, who: string | undefined): string {
   const colon = outcome.indexOf(':');
-  const rawReason = (colon >= 0 ? outcome.slice(0, colon) : outcome).trim().toLowerCase();
-  const detail = colon >= 0 ? outcome.slice(colon + 1).trim() : '';
-  const meta = STOP_REASON_META[rawReason];
-  if (meta) {
-    return {
-      emoji: meta.emoji,
-      verb: meta.verb,
-      text: detail ? `${meta.label}: ${detail}` : meta.label,
-    };
-  }
-  const cleanReason = rawReason.replace(/_/g, ' ');
-  return {
-    emoji: '✅',
-    verb: 'finished',
-    text: detail ? `${cleanReason}: ${detail}` : (cleanReason || 'done'),
-  };
+  const reason = (colon >= 0 ? outcome.slice(0, colon) : outcome).trim().toLowerCase();
+  const summary = colon >= 0 ? outcome.slice(colon + 1).trim() : '';
+  const request = `"${instruction}"${who ? ` for ${who}` : ''}`;
+  const ending = Object.hasOwn(ENDINGS, reason) ? ENDINGS[reason]! : `📝 I ended {r}${reason ? ` (${reason.replace(/_/g, ' ')})` : ''}.`;
+  return ending.replace('{r}', () => request) + (summary ? ` ${summary}` : '');
 }
 
 /** Prefixes a free-form adventure note with 📝 if it does not already carry one. */
@@ -139,8 +131,7 @@ export function logLine(e: GameEvent, requester?: string): string {
     case 'instruction_done': {
       const whoRaw = requester?.toWellFormed().replace(/\s+/g, ' ').trim();
       const who = whoRaw ? sliceCodePoints(whoRaw, NAME_MAX) : undefined;
-      const out = formatOutcome(e.outcome);
-      return `${out.emoji} I ${out.verb} a request${who ? ` for ${who}` : ''} (${out.text}): ${e.instruction}`;
+      return endingLine(e.instruction, e.outcome, who);
     }
   }
 }
