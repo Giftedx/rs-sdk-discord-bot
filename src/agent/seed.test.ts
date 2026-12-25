@@ -102,7 +102,7 @@ describe('seed updates', () => {
     expect(seedStore(store, join(root, 'seed'), record)).toEqual(['chop', 'mine', 'walk']);
     store.saveScript('chop', 'Chop better', 'return 9;');
     store.archiveScript('chop', 'merged into walk');
-    store.deleteScript('mine');
+    store.archiveScript('mine', 'deleted');
     writeFileSync(join(root, 'seed', 'new.ts'), '// New\nreturn 1;\n');
     writeFileSync(join(root, 'seed', 'mine.ts'), '// mine v2\nreturn 2;\n');
     expect(seedStore(store, join(root, 'seed'), record)).toEqual(['new']);
@@ -113,7 +113,7 @@ describe('seed updates', () => {
     const { root, store, record } = setup();
     writeFileSync(join(root, 'seed', 'mine.ts'), '// Mine\nreturn 1;\n');
     seedStore(store, join(root, 'seed'), record);
-    for (const { name } of store.listScripts()) store.deleteScript(name);
+    for (const { name } of store.listScripts()) store.archiveScript(name, 'deleted');
     expect(seedStore(store, join(root, 'seed'), record)).toEqual(['mine', 'walk']);
   });
   test('ignores non-object hash file and does not confuse prototype keys or long descriptions', () => {
