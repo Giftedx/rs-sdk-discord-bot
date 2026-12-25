@@ -14,11 +14,11 @@ import { createWakeCoordinator } from '../orchestrator/wakes';
 import { continuationText } from '../shared/continuation';
 import { createKeyedLock } from '../shared/concurrency';
 import { loadBotConfig } from './config';
-import { STOP_BTN_PREFIX, jobSignal, wakeContextText } from './executor';
+import { jobSignal, wakeContextText } from './executor';
 import { itemLedgerSource, startGuild, type Shared } from './guild';
 import type { RunningInstruction } from './guild-context';
 import { isResting } from './idle-logout';
-import { BOARD_BTN_ID } from './next-moves';
+import { BOARD_BTN_ID, STOP_BTN_PREFIX } from './next-moves';
 import { RESTING_CARD_NOTE } from './receipt';
 import {
   ADMIT_TEXT, BANK_BTN_ID, CANCEL_BTN_PREFIX, CANCEL_INST_PREFIX, CANCEL_TIMER_BTN_PREFIX, CONFIRM_INST_PREFIX, createAdmission,

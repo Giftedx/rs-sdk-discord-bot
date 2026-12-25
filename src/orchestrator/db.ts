@@ -595,6 +595,11 @@ export function openDb(path: string, now: () => number = Date.now) {
       return !!db.query(`SELECT 1 FROM request_results r JOIN instructions i ON i.id = r.instruction_id
         WHERE r.receipt_id = ? AND i.guild = ?`).get(messageId, guild);
     },
+    /** The newest result of a request: the row of its last step, and the message that shows it. */
+    lastResultOf(root: number): { id: number; receiptId: string | null } | null {
+      return db.query('SELECT instruction_id AS id, receipt_id AS receiptId FROM request_results WHERE root_id = ? ORDER BY instruction_id DESC LIMIT 1')
+        .get(root) as { id: number; receiptId: string | null } | null;
+    },
     requestOutcome(id: number): string | null {
       const row = db.query('SELECT outcome FROM request_results WHERE instruction_id = ?').get(id) as Raw | null;
       return row?.outcome as string ?? null;

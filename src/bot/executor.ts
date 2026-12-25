@@ -35,7 +35,8 @@ import { dialogueData } from './dialogue';
 import { drawInspection, equippedHead, inspectionFilename } from './inspection-art';
 import { progressText } from './progress-text';
 import { playerOf } from './story';
-import { nextIdeas, resultRow } from './next-moves';
+import { nextIdeas, resultRow, STOP_BTN_PREFIX } from './next-moves';
+import { endNextSteps } from './next-steps';
 import { addStepProgress, judgeRequest, xpBetween, type Finding, type StepProgress } from './request-outcome';
 import {
   buildReceipt, endedOf, observeBank, receiptChanges, receiptEvent, RECEIPT_LABELS, RECEIPT_LINES_MAX, RECEIPT_SUMMARY_MAX, receiptLines, tabLine, WAKE_LABELS, wakeLabel,
@@ -50,7 +51,6 @@ const PROOF_MARK = { yes: '✅', no: '❌', unknown: '❔' } as const;
 const HEADER_TEXT_MAX = 250;
 const FRIENDLY_ERROR_SUMMARY = 'I ran into a hiccup trying that — feel free to try again.';
 
-export const STOP_BTN_PREFIX = 'stop_current:';
 /** The most AI timers a guild may hold pending at once. */
 export const MAX_PENDING_TIMERS = 10;
 
@@ -813,8 +813,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     if (overCap) {
       // A continuation must not wait out the cap: a waiting row keeps the account in the game, stops the
       // timers and the review, and would run weeks later with an old last step.
-      const n = db.cancelWaitingWakes(guildCfg.name, 'continue', 'Stopped: the monthly spend cap is reached.');
-      if (n > 0) log(`monthly spend cap: ${n} waiting continuation(s) cancelled`);
+      endNextSteps(ctx, { summary: 'Stopped: the monthly spend cap is reached.', why: 'The monthly spend cap is reached, so I stopped here.' });
     }
     if (ctx.stopping || ctx.current || !ch || isPaused || overCap) return;
     const row = db.nextWaiting(guildCfg.name);

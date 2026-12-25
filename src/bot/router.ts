@@ -19,7 +19,7 @@ import { storyData, storyText } from './story';
 import { createRateLimit, createSemaphore } from '../shared/concurrency';
 import { formatPlace } from '../shared/regions';
 import { goalTarget, progressBar, shortDuration } from '../shared/goal';
-import { CLARIFICATION, parseContinuation } from '../shared/continuation';
+import { CLARIFICATION } from '../shared/continuation';
 import type { SlayerTask } from '../events/slayer';
 import { errText } from '../shared/runtime';
 import { questsData, questsText } from './quests';
@@ -27,7 +27,7 @@ import { questKey, questNames, worldKnowledge } from '../shared/world-knowledge'
 import { capCodePoints, capDiscordText, DISCORD_MAX, hasVisible, neutralizeLinks, sliceCodePoints } from '../shared/sanitize';
 import { classifyMessageWithSystem, isOwnRequestCancel, isPlainStop, isUnambiguousStop, type ChannelLine } from './addressee';
 import { offeredAction, offerReply, parseQuickAnswerRaw, questionParts, type QuickAnswer } from './answer';
-import { lastInstructionText, MAX_PENDING_TIMERS, STOP_BTN_PREFIX } from './executor';
+import { lastInstructionText, MAX_PENDING_TIMERS } from './executor';
 import type { GuildContext, Inspection } from './guild-context';
 import {
   bankData, bankText, equipmentData, geData, geText, inventoryData, nearbyData, pickInfoCard, prayerData, shopData, skillsData, slayerLine, statusCardData, tradeData,
@@ -37,8 +37,9 @@ import { helpEmbed, welcomeText } from './help-text';
 import { dialogueData } from './dialogue';
 import { drawInspection, inspectionArt, inspectionFilename } from './inspection-art';
 import {
-  ANSWER_BTN_PREFIX, ANSWER_INPUT_ID, ANSWER_MODAL_PREFIX, BOARD_BTN_ID, BOARD_SIZE, boardData, boardText, CONTINUE_BTN_PREFIX, IDEA_BTN_PREFIX, ideaByKey, ideaRow, nextIdeas,
+  ANSWER_BTN_PREFIX, ANSWER_INPUT_ID, ANSWER_MODAL_PREFIX, BOARD_BTN_ID, BOARD_SIZE, boardData, boardText, CONTINUE_BTN_PREFIX, IDEA_BTN_PREFIX, ideaByKey, ideaRow, nextIdeas, STOP_BTN_PREFIX,
 } from './next-moves';
+import { endNextSteps, requestOf } from './next-steps';
 import { friendlyTabNote, restingCardNote, type CardRequest } from './receipt';
 
 const SMALL_TIMEOUT_MS = 30_000;
@@ -884,13 +885,6 @@ export function createGuildRouter(ctx: GuildContext) {
     void ctx.card?.update();
   }
 
-  /** The player request of a row: its own id, or the root id of a continuation. Null for other wakes. */
-  function requestOf(row: InstructionRow | null): number | null {
-    if (row?.wake === 'instruction') return row.id;
-    if (row?.wake === 'continue') return parseContinuation(row.text)?.rootId ?? null;
-    return null;
-  }
-
   /** True when `running` is a later step (a continuation) of the request of row `target`. */
   function laterStepOf(running: InstructionRow, target: number): boolean {
     if (running.wake !== 'continue' || running.id === target) return false;
@@ -898,16 +892,10 @@ export function createGuildRouter(ctx: GuildContext) {
     return root !== null && root === requestOf(db.getInstruction(target));
   }
 
-  /** Cancels the waiting continuations of the request of row `target`. Returns the count. */
+  /** Cancels the waiting next step of the request of row `target`. Returns the count. */
   function cancelNextSteps(target: number): number {
-    const root = requestOf(db.getInstruction(target));
-    if (root === null) return 0;
-    let n = 0;
-    for (const row of db.listQueue(guildCfg.name)) {
-      if (row.status === 'waiting' && row.wake === 'continue' && requestOf(row) === root && db.cancelWaiting(row.id)) n++;
-    }
-    if (n > 0) log(`stop: ${n} waiting continuation(s) of request ${root} cancelled`);
-    return n;
+    const request = requestOf(db.getInstruction(target));
+    return request === null ? 0 : endNextSteps(ctx, { summary: 'Removed from the queue.', why: 'A player stopped this request.', request }).length;
   }
 
   /**
@@ -923,8 +911,7 @@ export function createGuildRouter(ctx: GuildContext) {
       ? ctx.stopAutopilot('stopped by a user')
       : false;
     // A stop also ends continue mode: the next step of a request that waits in the queue does not run.
-    const continuations = db.cancelWaitingWakes(guildCfg.name, 'continue', 'Stopped by a user.');
-    if (continuations > 0) log(`stop: ${continuations} waiting continuation(s) cancelled`);
+    const continuations = endNextSteps(ctx, { summary: 'Stopped by a user.', why: 'A player stopped this request.' }).length;
     const apText = autopilotOff ? ' The autopilot is off.' : '';
     if (target === null) {
       if (continuations) return { stopped: true, replyText: `I cancelled the waiting continuation steps.${apText}` };
@@ -1027,7 +1014,7 @@ export function createGuildRouter(ctx: GuildContext) {
     if (paused) {
       clearOffers();
       ctx.stopAutopilot('the bot was paused');
-      db.cancelWaitingWakes(guildCfg.name, 'continue', 'Stopped: the bot was paused.');
+      endNextSteps(ctx, { summary: 'Stopped: the bot was paused.', why: 'An operator paused the bot, so I stopped here.' });
     }
     if (!paused) ctx.runNext();
     for (const [id, panel] of panels) if (id !== sourceId) void panel.refresh();

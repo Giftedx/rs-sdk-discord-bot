@@ -13,6 +13,7 @@ import type { InfoState } from './info-cards';
 import type { QuestView } from './quests';
 import type { Ended } from './receipt';
 
+export const STOP_BTN_PREFIX = 'stop_current:';
 export const CONTINUE_BTN_PREFIX = 'next:';
 export const ANSWER_BTN_PREFIX = 'answer:';
 export const ANSWER_MODAL_PREFIX = 'answer_form:';

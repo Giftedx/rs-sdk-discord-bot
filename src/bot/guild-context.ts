@@ -46,6 +46,8 @@ export interface JobSignal {
 export interface RunningInstruction {
   row: InstructionRow;
   abort: AbortController;
+  /** The clean display name of the member who stopped it. */
+  stoppedBy?: string;
   job: JobSignal | null;
   agent: boolean;
   framesStopped: boolean;

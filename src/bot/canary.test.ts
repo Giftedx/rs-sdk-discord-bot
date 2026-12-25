@@ -24,7 +24,7 @@ import { createWakeCoordinator } from '../orchestrator/wakes';
 import { startFakeGateway } from '../testing/fake-gateway';
 import { createKeyedLock } from '../shared/concurrency';
 import { loadBotConfig } from './config';
-import { STOP_BTN_PREFIX } from './executor';
+import { STOP_BTN_PREFIX } from './next-moves';
 import { startGuild, type Shared } from './guild';
 import { runBot } from './main';
 import { RESUME_BTN_ID } from './router';
