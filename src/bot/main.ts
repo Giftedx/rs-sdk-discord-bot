@@ -721,7 +721,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
     if (full || (freeMb !== null && freeMb < DISK_LOW_MB)) {
       const free = `${freeMb ?? '?'} MB free in ${cfg.dataDir}`;
       void sendNotice('disk', full
-        ? `The disk is full: ${free}. Requests fail until you make room.`
+        ? `The disk was full when the bot saved its data. Now ${free}. Requests fail while there is no room.`
         : `The disk is nearly full: ${free}. Make room, or requests will start to fail.`);
     } else if (freeMb !== null && freeMb >= DISK_CLEAR_MB) clearNotice('disk');
   };

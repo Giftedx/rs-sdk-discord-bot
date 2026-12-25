@@ -809,7 +809,7 @@ describe('the troubleshooting table of running-the-bot.md', () => {
     ['src/bot/main.ts', 'The bot has no key for the Anthropic API'],
     ['src/bot/main.ts', 'The Anthropic API does not know the model'],
     ['src/bot/main.ts', 'The disk is nearly full: '],
-    ['src/bot/main.ts', 'The disk is full'],
+    ['src/bot/main.ts', 'The disk was full when the bot saved its data'],
     ['src/bot/config.ts', 'the bot does not know the setting '],
   ];
 

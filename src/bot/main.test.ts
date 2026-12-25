@@ -2654,7 +2654,7 @@ describe('disk alert', () => {
       broken = true;
       await act(5);
       const { dataDir } = ctx.deps.loadConfig!(ctx.deps.env!, ctx.deps.root!);
-      expect(ctx.alerts).toEqual([`⚠️ The disk is full: 3906 MB free in ${dataDir}. Requests fail until you make room.`]);
+      expect(ctx.alerts).toEqual([`⚠️ The disk was full when the bot saved its data. Now 3906 MB free in ${dataDir}. Requests fail while there is no room.`]);
       expect(ctx.logs.some(l => l.includes(`[main] ${how} failed: database or disk is full`))).toBe(true);
       // The free space alone does not end the alert while the database still fails.
       for (let i = 0; i < 24; i++) await act(10);
