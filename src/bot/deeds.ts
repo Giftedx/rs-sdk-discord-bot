@@ -5,8 +5,8 @@ import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import { createPageReader, NPC_PAGES, orderOf } from '../events/speech';
 
 export interface Deeds {
-  /** The tiles where the account stood, oldest first, at least TRAIL_GAP tiles apart. `worked`: XP came in there. */
-  trail: { x: number; z: number; plane: number; worked?: true }[];
+  /** The tiles where the account stood, oldest first, at least TRAIL_GAP tiles apart. `worked`: XP came in there. `banked`: it used the bank there. */
+  trail: { x: number; z: number; plane: number; worked?: true; banked?: true }[];
   /** The NPCs that spoke, by the name on the page. */
   talked: string[];
   /** Hits of the account by NPC name. */
@@ -41,7 +41,7 @@ export function addDeeds(a: Deeds | undefined, b: Deeds | undefined): Deeds {
   };
 }
 
-type State = Pick<BotWorldState, 'tick' | 'revision' | 'player' | 'skills' | 'nearbyNpcs' | 'recentDialogs' | 'dialog' | 'combatEvents'>;
+type State = Pick<BotWorldState, 'tick' | 'revision' | 'player' | 'skills' | 'bank' | 'nearbyNpcs' | 'recentDialogs' | 'dialog' | 'combatEvents'>;
 
 /**
  * Give it every state, also between requests: the client keeps old pages and hits, and only what is newer
@@ -53,6 +53,7 @@ export function createDeedsWatcher() {
   let mark: number | null = null;
   let plane: number | null = null;
   let xp = 0;
+  let stock: string | null = null;
   let targets = new Map<number, { name: string; x: number; z: number; hit: boolean; dead: boolean }>();
   return {
     observe(s: State | null, into: { deeds?: Deeds } | null): void {
@@ -65,6 +66,10 @@ export function createDeedsWatcher() {
       const worked = xp > 0 && newXp > xp;
       // A login can show a part of the skills first. That is no loss, and the rest is no gain.
       if (newXp > xp) xp = newXp;
+      const items = (s.bank?.items ?? []).map(i => i.id + ' ' + i.count).join();
+      // The bot can miss a short visit. New counts at a closed bank show it. The list is empty until the first visit after a login.
+      const banked = s.bank?.isOpen === true || stock !== null && items !== '' && items !== stock;
+      if (items || stock === null) stock = items;
 
       if (deeds) {
         const last = deeds.trail.at(-1);
@@ -73,6 +78,7 @@ export function createDeedsWatcher() {
           if (deeds.trail.length > TRAIL_MAX) deeds.trail.shift();
         }
         if (worked) deeds.trail.at(-1)!.worked = true;
+        if (banked) deeds.trail.at(-1)!.banked = true;
       }
 
       const now: typeof targets = new Map();

@@ -402,7 +402,7 @@ describe('a request as players type it, and what the bot saw', () => {
       // A story about a fight has no XP in it. The fight is then at each of its tiles.
       const xpOf = (s: CompactState | null) => Object.values(s?.skills ?? {}).reduce((n, k) => n + k.xp, 0);
       const worked = last && xpOf(state) > xpOf(last) || Object.keys(felled).length > 0 && !looks.some(l => l.xp);
-      cur.deeds.trail.push({ x, z, plane: 0, ...(worked ? { worked: true } : {}) });
+      cur.deeds.trail.push({ x, z, plane: 0, ...(worked ? { worked: true } : {}), ...(open ? { banked: true } : {}) });
       before ??= state;
       last = state;
     };
@@ -752,6 +752,8 @@ describe('a request as players type it, and what the bot saw', () => {
       // The account came near Varrock, but the logs went into another bank. Lumbridge has no bank at all.
       ['chop 5 logs and bank them in varrock', 'done', ['+ Logs +5', '+ Bank: Logs +5'], [{ bag: axe }, cut, { bag: axe, bank: { Logs: 5 }, at: V }]],
       ['chop 5 logs and bank them in varrock', 'unverified', ['+ Logs +5', '+ Bank: Logs +5', '? I did not see the account at the bank: Varrock.'], [{ bag: axe }, { ...cut, at: nearV }, { bag: axe, bank: { Logs: 5 }, at: D }]],
+      // The account started at the bank of Varrock and used another one.
+      ['chop 5 logs and bank them in varrock', 'unverified', ['+ Logs +5', '+ Bank: Logs +5', '? I did not see the account at the bank: Varrock.'], [{ bag: axe, at: V }, { ...cut, at: D }, { bag: axe, bank: { Logs: 5 }, at: D }]],
       ['chop 5 logs and bank them at varrock east', 'unverified', ['+ Logs +5', '+ Bank: Logs +5', '? I did not see the account at the bank: Varrock East.'], [{ bag: axe }, cut, { bag: axe, bank: { Logs: 5 }, at: V }]],
       ['chop 5 logs and bank them in lumbridge', 'done', ['+ Logs +5', '+ Bank: Logs +5', '? I did not check "in lumbridge".'], [{ bag: axe, at: L }, cut, { bag: axe, bank: { Logs: 5 }, at: D }]],
       ['chop 5 logs near varrock and bank them', 'done', ['+ Logs +5', '+ Bank: Logs +5'], [{ bag: axe }, { ...cut, at: nearV }, { bag: axe, bank: { Logs: 5 }, at: D }]],

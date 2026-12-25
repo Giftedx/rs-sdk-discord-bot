@@ -704,6 +704,8 @@ function beside(s: Spot, [x1, z1, x2, z2]: Rect, way: string): boolean {
 const IN_BACKPACK = new RegExp(`^${BACKPACK}$`);
 /** Places that the work itself shows: the XP of "chop 5 logs from the trees", the payment of "buy a pot from the shop". */
 const WORKPLACE: Record<string, RegExp> = { chop: /^trees?$/, mine: /^(?:rocks?|mine)$/, smelt: /^furnace$/, smith: /^anvil$/, spin: /^spinning wheel$/, buy: /^(?:shop|store)$/ };
+/** The mark for a bank visit can come one look late, and a run covers 17 tiles in the 5 seconds until then. No two banks are closer than 47 tiles. */
+const BANKED_TILES = 20;
 /** This work gives XP, and the XP shows where it was: the account can start in Falador and kill the cows of Lumbridge. */
 const WORK = new RegExp(`^(?:${[...Object.keys(VERB_SKILL), ...Object.keys(GAIN_SKILL)].join('|')}|cut|kill|slay|defeat|beat|fight|attack|train|practi[cs]e)\\b`);
 /**
@@ -714,8 +716,9 @@ function checkPlaces(part: string, f: Facts): Finding[] {
   const { trail: walked, felled, talked } = f.did.deeds;
   // The rule for a trip looked at the place, and the rule for money knows "in a safe way".
   if (!walked.length || TRIP.test(part) || INCOME.test(part)) return [];
+  const move = bankMove(part);
   const work = WORK.test(part);
-  const trail = work ? walked.filter(s => s.worked) : walked;
+  const trail = walked.filter(s => (move ? s.banked : !work || s.worked));
   return [...new Set(placesIn(part))].flatMap(phrase => {
     if (phrase.startsWith('for ')) {
       // forItems() looked at the cowhides of "kill cows for cowhides". A quest or a skill is only the reason for the work.
@@ -724,14 +727,13 @@ function checkPlaces(part: string, f: Facts): Finding[] {
     }
     const asked = phrase.replace(/^(?:near|at|in|on|from|by|around|outside|inside|close to|next to|(?:north|south|east|west)[a-z -]* of) (?:(?:the|an?|our|my|your|nearest|closest) )*/, '');
     // "Without dying" is a limit, "get level 20 in range" has no place ("on the range" has one), and "bank everything in the bag" needed an open bank.
-    const move = bankMove(part);
     if (/^without /.test(phrase) || /^in [a-z]+$/.test(phrase) && skillName(asked) || IN_BACKPACK.test(asked) || asked === 'bank' && move || WORKPLACE[part.split(' ')[0]!]?.test(asked)) return [];
     // "Get 20 feathers from chickens."
     if ([...Object.keys(felled), ...talked].some(npc => sameNpc(normalize(npc), asked))) return [];
     const words = stems(move ? asked.replace(/\bbank\b/, '') : asked);
     const [, x, z] = /^\(?(\d{4}), ?(\d{4,5})\)?$/.exec(asked) ?? [];
     const has = (name: string) => { const have = stems(name); return words.length > 0 && words.every(w => have.includes(w)); };
-    // "Bank them in Varrock" needs a bank there. The account can come near Varrock and use the bank of Draynor.
+    // "Bank them in Varrock" needs a bank there. The account can start in Varrock and use the bank of Draynor.
     const areas = x ? [{ name: `(${x}, ${z})`, rects: [[Number(x), Number(z), Number(x), Number(z)]] as const }]
       : move ? BANKS.filter(b => has(b.name)).map(b => ({ name: b.name, rects: [[b.x, b.z, b.x, b.z]] as const })) : worldKnowledge().areas().filter(a => has(a.name));
     const within = (tiles: number) => trail.filter(s => areas.some(a => a.rects.some(([x1, z1, x2, z2]) =>
@@ -740,7 +742,7 @@ function checkPlaces(part: string, f: Facts): Finding[] {
     const same = (name: string) => has(name) && stems(name).length === words.length;
     // "Near Lumbridge" is wide. "In Lumbridge" needs a tile of that name: the furnace of Al Kharid is close to it too.
     const way = /^(?:outside|(?:north|south|east|west)[a-z -]* of) /.exec(phrase)?.[0];
-    const there = move ? within(AT_BANK_TILES).length > 0
+    const there = move ? within(BANKED_TILES).length > 0
       : way ? close.some(s => areas.some(a => same(a.name) && a.rects.every(r => beside(s, r, way))))
       : x || /^(?:near|by|around|close to|next to) /.test(phrase) ? close.length > 0
       : within(AT_BANK_TILES).length > 0 || words.length > 0 && trail.some(s => nameFor(s, words) || nameFor({ ...s, z: up(s.z) }, words));

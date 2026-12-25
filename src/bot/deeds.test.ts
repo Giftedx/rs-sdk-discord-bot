@@ -83,6 +83,19 @@ describe('createDeedsWatcher', () => {
     expect(run.deeds!.trail.map(s => [s.x, s.worked])).toEqual([[3000, undefined], [3010, true], [3020, undefined], [3030, undefined], [3040, undefined], [3050, true]]);
   });
 
+  test('the trail marks the tiles where the account used the bank, also after a visit that no look saw', () => {
+    const w = createDeedsWatcher();
+    const run: { deeds?: Deeds } = {};
+    const at = (x: number, isOpen: boolean, ...counts: number[]): State => ({ ...state({ x }), bank: { isOpen, items: counts.map((count, i) => ({ slot: i, id: 1511 + i, name: 'Logs', count })) } }) as unknown as State;
+    w.observe(at(3000, false, 7), null);
+    for (const look of [
+      at(3000, false, 7), at(3010, true, 7), at(3020, false, 7), at(3030, false, 12), at(3040, false, 12),
+      // A login empties the list. The next visit shows the same counts, so nothing moved.
+      at(3050, false), at(3060, false, 12), at(3070, false, 12, 1),
+    ]) w.observe(look, run);
+    expect(run.deeds!.trail.filter(s => s.banked).map(s => s.x)).toEqual([3010, 3030, 3070]);
+  });
+
   test('an NPC name is never read as an object property', () => {
     expect(addDeeds({ trail: [], talked: [], hit: {}, felled: {} }, { trail: [], talked: [], hit: { constructor: 1 }, felled: {} }).hit.constructor as unknown).toBe(1);
   });
