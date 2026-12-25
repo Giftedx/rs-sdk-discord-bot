@@ -243,15 +243,33 @@ export interface BankObservations {
   last?: Map<string, number>;
   /** What stayed in the backpack each time when the bank had got items: the used slots, and the count of each of those items. */
   deposits?: { slots: number; held: Record<string, number> }[];
+  /**
+   * The coins at the last look, and what the work made of them so far. A move between the backpack and the bank makes
+   * nothing. `most` is the highest sum: a later step can spend what an earlier one made. Absent when the bot missed the start.
+   */
+  coins?: { bag: number; bank: number | null; made: number; most: number };
 }
 
 /** `start`: no work was done before this state. */
 export function observeBank(bank: BankObservations | undefined, state: InfoState | null, start = false): void {
-  if (!bank || !state?.bank) return;
-  const { isOpen, items } = state.bank;
+  if (!bank || !state) return;
+  const isOpen = state.bank?.isOpen === true;
+  const bag = state.inventory ? bankCountMap(state.inventory) : null;
+  // A closed bank has no items until the first visit after a login.
+  const counts = isOpen || state.bank?.items.length ? bankCountMap(state.bank!.items) : null;
+  if (bag) {
+    const now = { bag: bag.get('Coins') ?? 0, bank: counts && (counts.get('Coins') ?? 0) };
+    const was = bank.coins;
+    if (start) bank.coins = { ...now, made: 0, most: 0 };
+    else if (was) {
+      // Coins can come out of a bank that the bot sees for the first time. So that moment makes nothing.
+      const known = (was.bank === null) === (now.bank === null);
+      const made = was.made + (known ? now.bag + (now.bank ?? 0) - was.bag - (was.bank ?? 0) : 0);
+      bank.coins = { ...now, made, most: Math.max(was.most, made) };
+    }
+  }
   if (isOpen) bank.opened = true;
-  else if (!items.length) return;
-  const counts = bankCountMap(items);
+  if (!counts) return;
   if (!bank.first) {
     bank.first = counts;
     bank.before = start || !isOpen;
@@ -259,8 +277,7 @@ export function observeBank(bank: BankObservations | undefined, state: InfoState
   const same = bank.last?.size === counts.size && [...counts].every(([name, n]) => bank.last!.get(name) === n);
   // The bot looks every few seconds. New counts at a closed bank mean that a visit ended since the last look.
   const got = isOpen || !same ? [...counts.keys()].filter(name => counts.get(name)! > (bank.first!.get(name) ?? 0)) : [];
-  if (got.length && state.inventory) {
-    const bag = bankCountMap(state.inventory);
+  if (got.length && bag) {
     (bank.deposits ??= []).push({ slots: state.inventory.length, held: Object.fromEntries(got.map(name => [name, bag.get(name) ?? 0])) });
   }
   // The same counts prove "nothing changed" only for a bank that is open, with counts from before the work.

@@ -14,12 +14,16 @@ import type { RunningInstruction } from './guild-context';
 const normalize = (s: string) => s.trim().toLowerCase().replaceAll('’', "'").replace(/\s+/g, ' ');
 const plural = (n: number) => n.toLocaleString('en-US');
 
+type Coins = Pick<NonNullable<NonNullable<RunningInstruction['bank']>['coins']>, 'made' | 'most'>;
+
 /** What the finished steps of one request gained and moved into the bank. A withdrawal is negative. */
 export interface StepProgress {
   gained: Record<string, number>;
   banked: Record<string, number>;
   /** What stayed in the backpack at each deposit, in order. */
   deposits?: NonNullable<RunningInstruction['bank']>['deposits'];
+  /** What the steps made of the coins. Absent when the bot missed the start of a step. */
+  coins?: Coins;
   /** XP by skill. */
   xp?: Record<string, number>;
   deeds?: Deeds;
@@ -44,8 +48,11 @@ export function addStepProgress(earlier: StepProgress | undefined, cur: Pick<Run
     }
   }
   const slayer = [...earlier?.slayer ?? [], ...cur.slayer ?? []];
+  const old = earlier ? earlier.coins : { made: 0, most: 0 };
+  const now = cur.bank?.coins;
   return {
     gained, banked, xp, deeds: addDeeds(earlier?.deeds, cur.deeds), deposits: [...earlier?.deposits ?? [], ...cur.bank?.deposits ?? []],
+    ...(old && now ? { coins: { made: old.made + now.made, most: Math.max(old.most, old.made + now.most) } } : {}),
     ...(slayer.length ? { slayer } : {}), ...(earlier?.partial || cur.bank?.before === false ? { partial: true } : {}),
   };
 }
@@ -58,6 +65,16 @@ export function xpBetween(before: CompactState | null, after: CompactState | nul
     if (b && a.xp > b.xp) out[name] = a.xp - b.xp;
   }
   return out;
+}
+
+/** The coins from two states alone. Then the bank counts only when it was read twice, and no more than the gains that the bot saw. */
+function coinsBetween(before: CompactState | null, after: CompactState | null, { bank, gainedItems }: Pick<RunningInstruction, 'bank' | 'gainedItems'>): NonNullable<RunningInstruction['bank']>['coins'] {
+  if (!before || !after) return undefined;
+  const count = (items: Counts) => quantity(items, 'coins');
+  const bag = count(Object.entries(after.inventory));
+  const inBank = bank?.last ? count(bank.last) : null;
+  const made = Math.min(bag - count(Object.entries(before.inventory)) + (inBank ?? 0) - count(bank?.first ?? []), count(Object.entries(gainedItems ?? {})));
+  return { bag, bank: inBank, made, most: made };
 }
 
 /** What the server and the quest list of the game say about quests. */
@@ -90,7 +107,9 @@ interface Facts {
   before: CompactState | null;
   after: CompactState | null;
   quests: QuestFacts;
-  did: Required<Omit<StepProgress, 'partial'>> & Pick<StepProgress, 'partial'>;
+  did: Required<Omit<StepProgress, 'partial' | 'coins'>> & Pick<StepProgress, 'partial' | 'coins'>;
+  /** The coins now, in the backpack and in the bank that the bot saw. */
+  coinsNow: number;
   bankSeen: boolean;
   bankSeenTwice: boolean;
   questCompletions: readonly string[];
@@ -419,11 +438,14 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
     if (fell > 0 || hits > 0 || min > 1) return unknown('I saw ' + fell + ' of ' + min + ' ' + name + ' fall.');
   }
 
-  if (/^(?:make|earn|get)(?: us| me)? (?:some |more |a bit of )?(?:money|gp|gold|cash|coins)(?: in a safe way| safely)?$/.test(text)) {
-    // Coins that went from the backpack to the bank are no income.
-    const coins = quantity(Object.entries(did.gained), 'coins');
-    return coins > 0 ? yes('Coins +' + plural(coins)) : unknown('I saw no new coins.');
-  }
+  // Coins that the work also spent are no income. The gains alone decide only when the bot missed the start.
+  const made = did.coins ? (last ? did.coins.made : did.coins.most) : quantity(Object.entries(did.gained), 'coins');
+  const income = (min: number): Finding => {
+    if (made >= min) return yes('Coins +' + plural(made));
+    if (made > 0) return unknown('I saw ' + plural(made) + ' of ' + plural(min) + ' new coins.');
+    return unknown(did.coins && did.coins.made < 0 ? 'The coins went from ' + plural(f.coinsNow - did.coins.made) + ' to ' + plural(f.coinsNow) + '.' : 'I saw no new coins.');
+  };
+  if (/^(?:make|earn|get)(?: us| me)? (?:some |more |a bit of )?(?:money|gp|gold|cash|coins)(?: in a safe way| safely)?$/.test(text)) return income(1);
 
   const gather = /^(gather|collect|catch|fish|chop|cut|mine|get|grab|fetch|take|pick up|pick|find|buy|cook|smelt|smith|make|craft|fletch|spin)(?: for)?(?: us| me)? (.+)$/.exec(text);
   if (gather) {
@@ -431,6 +453,7 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
     const { min, name, exact } = amount(withoutPlace(gather[2]!));
     // "chop trees" and "chop willow trees" ask for logs.
     const plain = name.replace(/^trees?$/, 'logs').replace(/ trees?$/, '');
+    if (/^coins?$/.test(plain)) return income(min);
     const items = exact ? [plain] : plain.split(/, | and /);
     if (items.some(item => INPUT[verb]?.test(item))) {
       const xp = did.xp[VERB_SKILL[verb]!];
@@ -530,12 +553,14 @@ export function judgeRequest(
   // The answer of a player can change the request, so the words from before it can prove a success only.
   const [asked, answer] = request.split(CLARIFICATION);
   const text = plainWords(asked!);
-  const did = addStepProgress(earlier, { ...cur, xp: cur.xp ?? xpBetween(before, after) });
   const { first, last } = cur.bank ?? {};
+  const coins = cur.bank?.coins ?? coinsBetween(before, after, cur);
+  const did = addStepProgress(earlier, { ...cur, xp: cur.xp ?? xpBetween(before, after), ...(coins ? { bank: { ...cur.bank, coins } } : {}) });
   const findings = singleAttempt(text)
     ? [cur.jobs === 1 && cur.jobActions === 1 ? yes('One try, one action') : unknown('I could not verify a single attempt.')]
     : findingsFor(text, {
       before, after, quests, did: { ...did, xp: did.xp ?? {}, deeds: addDeeds(did.deeds, undefined), slayer: did.slayer ?? [], deposits: did.deposits ?? [] },
+      coinsNow: coins ? coins.bag + (coins.bank ?? 0) : 0,
       bankSeen: cur.bank?.opened === true, bankSeenTwice: !!first && !!last && first !== last,
       questCompletions: cur.questCompletions ?? [], changedBy: result.changedBy,
     });

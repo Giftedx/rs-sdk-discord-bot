@@ -267,6 +267,38 @@ describe('checkCompletion proves the short requests that players write', () => {
     expect(run('make some money', { gainedItems: { Coins: 5 } }, empty)).toBeNull();
   });
 
+  test('money that the work also spent is no income', () => {
+    const [rich, poor] = [at(3222, 3218, { Coins: 1000 }), at(3222, 3218, { Coins: 105 })];
+    const ask = (request: string, cur: Partial<RunningInstruction>, before: CompactState, after: CompactState) =>
+      judgeRequest(request, { bank: {}, ...cur } as unknown as RunningInstruction, before, after, noQuests, done);
+    const lost = ask('make money', { gainedItems: { Coins: 5 } }, rich, poor);
+    expect(lost.correction).toEqual({ finishStatus: 'unverified', summary: 'I did it.\nThe coins went from 1,000 to 105.' });
+    expect(lost.proof).toEqual([{ state: 'unknown', text: 'The coins went from 1,000 to 105.' }]);
+    expect(ask('get 5 more coins', { gainedItems: { Coins: 5 } }, rich, poor).correction?.summary).toContain('from 1,000 to 105');
+    expect(ask('get 900 more coins', { gainedItems: { Coins: 1200 } }, poor, at(3222, 3218, { Coins: 905 })).proof[0]!.text).toBe('I saw 800 of 900 new coins.');
+    expect(ask('make money', { gainedItems: { Coins: 1200 } }, poor, at(3222, 3218, { Coins: 905 })).proof).toEqual([{ state: 'yes', text: 'Coins +800' }]);
+    // Coins in the bank count when the bot read it twice: a banked gain is a gain, and our own coins are none.
+    const banked = (n: number) => ({ first: new Map([['Coins', 50]]), last: new Map([['Coins', 50 + n]]) });
+    expect(ask('make money', { gainedItems: { Coins: 1200 }, bank: banked(1305) }, poor, empty).proof).toEqual([{ state: 'yes', text: 'Coins +1,200' }]);
+    expect(ask('make money', { gainedItems: { Coins: 5 }, bank: banked(105) }, poor, empty).proof).toEqual([{ state: 'unknown', text: 'I saw no new coins.' }]);
+    expect(ask('make money', { bank: { first: new Map([['Coins', 500]]), last: new Map([['Coins', 0]]) } }, empty, at(3222, 3218, { Coins: 500 })).correction?.finishStatus).toBe('unverified');
+  });
+
+  test('the looks of the bot at the coins cover all steps of a request, and coins from the bank are no income', () => {
+    const buy = looks([false, {}, { Coins: 1000 }], [false, {}, { Coins: 100 }]);
+    const sell = looks([false, {}, { Coins: 100 }], [false, {}, { Coins: 105 }]);
+    const steps = addStepProgress(undefined, { gainedItems: { Coins: 5 }, bank: buy });
+    expect(run('make money', { gainedItems: { Coins: 5 }, bank: sell }, at(0, 0, { Coins: 105 }), 0, steps)?.summary).toContain('from 1,000 to 105');
+    expect(run('make money', { gainedItems: { Coins: 5 }, bank: sell }, at(0, 0, { Coins: 105 }))).toBeNull();
+    // After a login the bot does not know the bank. 500 coins come out of it, 400 go into a shop and 300 come back.
+    const trade = looks([false, {}, {}], [false, { Coins: 90 }, { Coins: 500 }], [false, { Coins: 90 }, { Coins: 100 }], [false, { Coins: 90 }, { Coins: 400 }]);
+    expect(run('make money', { gainedItems: { Coins: 800 }, bank: trade }, at(0, 0, { Coins: 400 }))?.summary).toContain('from 590 to 490');
+    // What a later step spends was income first.
+    const spent = looks([false, {}, {}], [false, {}, { Coins: 300 }], [false, {}, { Coins: 20 }]);
+    expect(proofOf('make some money, then buy a bronze axe', { gainedItems: { Coins: 300, 'Bronze axe': 1 }, bank: spent }, at(0, 0, { Coins: 20, 'Bronze axe': 1 })))
+      .toEqual(['yes: Coins +300', 'yes: Bronze axe +1']);
+  });
+
   test('a deposit in other words is found, and an unknown name is no failure', () => {
     const banked = (name: string, n: number) => ({ bank: { first: new Map(), last: new Map([[name, n]]) } as never });
     for (const [request, name, n] of [
