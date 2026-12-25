@@ -498,7 +498,7 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
   }
 
   // The bank shows its counts only while it is open.
-  if (/^open (?:up )?(?:(?:the|our|your|my|nearest|closest) )*bank$/.test(text)) return f.bankSeen ? yes('The bank was open') : unknown('I did not see the bank open.');
+  if (OPEN_BANK.test(bare(text))) return f.bankSeen ? yes('The bank was open') : unknown('I did not see the bank open.');
 
   const move = bankMove(text);
   // "Withdraw some lobsters" has no number, and one is enough. For "withdraw all lobsters" it is not.
@@ -725,6 +725,9 @@ function beside(s: Spot, [x1, z1, x2, z2]: Rect, way: string): boolean {
   const sides = (way.match(/north|south|east|west/g) ?? []).map(side => ({ north, south: -north, east, west: -east })[side]!);
   return sides.length ? sides.every(n => n > 0) && sides.some(n => n > 1) : Math.max(Math.abs(east), Math.abs(north)) > 1;
 }
+const OPEN_BANK = /^open (?:up )?(?:(?:the|our|your|my|an?|nearest|closest) )*bank$/;
+/** A step that the account does at a bank. */
+const atBank = (part: string): boolean => bankMove(part) !== null || OPEN_BANK.test(bare(part));
 const IN_BACKPACK = new RegExp(`^${BACKPACK}$`);
 /** Places that the work itself shows: the XP of "chop 5 logs from the trees", the payment of "buy a pot from the shop". */
 const WORKPLACE: Record<string, RegExp> = { chop: /^trees?$/, mine: /^(?:rocks?|mine)$/, smelt: /^furnace$/, smith: /^anvil$/, spin: /^spinning wheel$/, buy: /^(?:shop|store)$/ };
@@ -741,7 +744,7 @@ function checkPlaces(part: string, f: Facts, ofTrip = false): Finding[] {
   const { trail: walked, felled, talked } = f.did.deeds;
   // The rule for a trip looked at the place, and the rule for money knows "in a safe way".
   if (!walked.length || TRIP.test(part) || INCOME.test(part)) return [];
-  const move = bankMove(part);
+  const move = atBank(part);
   const work = WORK.test(part);
   // "Buy a pot" and "get 5 feathers" show where they came in, and "get a slayer task" does not.
   const step = move || work ? null : gatherStep(part);
@@ -800,7 +803,7 @@ function findingsFor(text: string, f: Facts): Finding[] {
     const rest = unseen === FILLED ? filled(part, i === parts.length - 1, f) : unseen ? [unknown('I could not check "' + unseen + '".')] : forItems(part, f);
     // "Go to Varrock and chop 5 logs" and "and bank them" mean logs and a bank of Varrock, if it has one. No tree grows at a bank.
     const to = placesIn(part).length ? undefined : TRIP.exec(parts[i - 1] ?? '')?.[1];
-    const trip = bankMove(part) || (WORK.test(part) || gatherStep(part)) && !/\bbank\b/.test(to ?? '') ? to : undefined;
+    const trip = atBank(part) || (WORK.test(part) || gatherStep(part)) && !/\bbank\b/.test(to ?? '') ? to : undefined;
     return [found, ...rest, ...(!found.text ? [] : trip ? checkPlaces(part + ' at ' + trip, f, true) : checkPlaces(part, f))];
   }) : [unknown(NOT_CHECKED)];
 }

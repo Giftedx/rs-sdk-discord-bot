@@ -787,6 +787,11 @@ describe('a request as players type it, and what the bot saw', () => {
       // The bank after a trip is the one at its end. Lumbridge has none, so there the nearest one will do.
       ['chop 5 logs, go to varrock and bank them', 'done', ['+ Logs +5', '+ At Varrock West', '+ Bank: Logs +5'], [{ bag: axe }, { ...cut, at: D }, { bag: axe, bank: { Logs: 5 }, at: V }]],
       ['chop 5 logs, go to varrock and bank them', 'unverified', ['+ Logs +5', '+ At Varrock West', '+ Bank: Logs +5', '? I did not see the account at the bank: Varrock.'], [{ bag: axe, at: V }, { ...cut, at: D }, { bag: axe, bank: { Logs: 5 }, at: D }]],
+      ...['open the bank in varrock', 'open a bank near varrock'].flatMap((request): Row[] => [
+        [request, 'done', ['+ The bank was open'], [{}, { bank: {}, at: V }, { at: D }]],
+        [request, 'unverified', ['+ The bank was open', '? I did not see the account at the bank: Varrock.'], [{ at: V }, { bank: {}, at: D }]],
+      ]),
+      ['go to varrock and open the bank', 'unverified', ['+ At Varrock West', '+ The bank was open', '? I did not see the account at the bank: Varrock.'], [{ at: V }, { bank: {}, at: D }]],
       ['go to lumbridge and bank everything', 'done', ['+ At Lumbridge', '+ Bank: Logs +5'], [{ bag: { Logs: 5 }, at: F }, { at: L }, { bag: {}, bank: { Logs: 5 }, at: D }]],
       ['chop 5 logs and bank them at varrock east', 'unverified', ['+ Logs +5', '+ Bank: Logs +5', '? I did not see the account at the bank: Varrock East.'], [{ bag: axe }, cut, { bag: axe, bank: { Logs: 5 }, at: V }]],
       ['chop 5 logs and bank them in lumbridge', 'done', ['+ Logs +5', '+ Bank: Logs +5', '? I did not check "in lumbridge".'], [{ bag: axe, at: L }, cut, { bag: axe, bank: { Logs: 5 }, at: D }]],
