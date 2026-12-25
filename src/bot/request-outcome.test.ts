@@ -721,6 +721,7 @@ describe('a request as players type it, and what the bot saw', () => {
   test('a place on the map and a time are a part of the request too', () => {
     const cut = { bag: { ...axe, Logs: 5 }, xp: { Woodcutting: 125 } };
     const [L, F, D, nearV]: [number, number][] = [[3222, 3218], [2965, 3380], [3092, 3243], [3230, 3370]];
+    const eastMine: Look[] = [{ bag: pick, at: [3285, 3365] }, { bag: { ...pick, 'Copper ore': 5 }, xp: { Mining: 88 } }];
     const smelted: Look[] = [{ bag: { 'Copper ore': 5, 'Tin ore': 5 }, at: [3275, 3186] }, { bag: { 'Bronze bar': 5 }, xp: { Smithing: 31 } }];
     check([
       ['chop 5 logs in varrock', 'done', ['+ Logs +5'], [{ bag: axe }, { ...cut, at: V }, { at: L }]],
@@ -750,6 +751,11 @@ describe('a request as players type it, and what the bot saw', () => {
       ['kill 5 cows near lumbridge', 'done', ['+ 5 cows fell'], [{ at: [3258, 3290] }], { felled: { Cow: 5 } }],
       ['kill 5 hill giants at edgeville', 'done', ['+ 5 hill giants fell'], [{ at: [3115, 9840] }], { felled: { 'Hill Giant': 5 } }],
       ['mine 5 coal in falador', 'done', ['+ Coal +5'], [{ bag: pick, at: [3040, 9780] }, { bag: { ...pick, Coal: 5 }, xp: { Mining: 250 } }]],
+      // The mine lies south-east of the town. The bot does not say "yes" to another side, or to "outside" for work in the town.
+      ...['south-east of', 'south east of', 'south of', 'outside'].map((way): Row => [`mine 5 copper ${way} varrock`, 'done', ['+ Copper +5'], eastMine]),
+      ...['north of', 'south-west of'].map((way): Row => [`mine 5 copper ${way} varrock`, 'done', ['+ Copper +5', `? I did not check "${way} varrock".`], eastMine]),
+      ...['south of', 'outside'].map((way): Row => [`chop 5 logs ${way} varrock`, 'done', ['+ Logs +5', `? I did not check "${way} varrock".`], [{ bag: axe, at: V }, cut]]),
+      ['mine 5 copper south of falador', 'unverified', ['+ Copper +5', '? I did not see the account near Falador.'], eastMine],
       // A name that the map does not have can be anywhere. The receipt gets no seal then.
       ['kill 5 chickens at the old farm', 'done', ['+ 5 chickens fell', '? I did not check "at the old farm".'], [{ at: F }], { felled: { Chicken: 5 } }],
       ['kill 5 goblins in full rune near lumbridge', 'done', ['+ 5 goblins fell', '? I did not check "in full rune".'], [{}], { felled: { Goblin: 5 } }],

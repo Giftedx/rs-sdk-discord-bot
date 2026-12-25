@@ -692,6 +692,15 @@ function filled(part: string, last: boolean, { after, did }: Facts): Finding[] {
 const NEAR_PLACE_TILES = 64;
 /** The map has no "Ardougne", but it has an "Ardougne North bank" and an "Ardougne Zoo". */
 const shortNames = (name: string): string[] => [...name.matchAll(/ (?:bank|castle|cellar|sewers|swamp|zoo|north|south|east|west)\b(?! of)/gi)].map(m => name.slice(0, m.index));
+type Rect = readonly [x1: number, z1: number, x2: number, z2: number];
+/** A dungeon lies below the place with its name. */
+const up = (z: number) => (z >= 6400 ? z - 6400 : z);
+/** "South-east of Varrock" and "outside Varrock": beyond an edge of the town, and on that side of its middle. */
+function beside(s: Spot, [x1, z1, x2, z2]: Rect, way: string): boolean {
+  const east = (2 * s.x - x1 - x2) / (x2 - x1), north = (2 * up(s.z) - up(z1) - up(z2)) / (z2 - z1);
+  const sides = (way.match(/north|south|east|west/g) ?? []).map(side => ({ north, south: -north, east, west: -east })[side]!);
+  return sides.length ? sides.every(n => n > 0) && sides.some(n => n > 1) : Math.max(Math.abs(east), Math.abs(north)) > 1;
+}
 const IN_BACKPACK = new RegExp(`^${BACKPACK}$`);
 /** Places that the work itself shows: the XP of "chop 5 logs from the trees", the payment of "buy a pot from the shop". */
 const WORKPLACE: Record<string, RegExp> = { chop: /^trees?$/, mine: /^(?:rocks?|mine)$/, smelt: /^furnace$/, smith: /^anvil$/, spin: /^spinning wheel$/, buy: /^(?:shop|store)$/ };
@@ -709,7 +718,7 @@ function checkPlaces(part: string, f: Facts): Finding[] {
       if (!FOR_ITEMS.test(part) && !f.quests.state(phrase.slice(4)) && !skillName(phrase.slice(4))) f.unchecked.push(phrase);
       return [];
     }
-    const asked = phrase.replace(/^(?:near|at|in|on|from|by|around|outside|inside|close to|next to|[a-z-]+ of) (?:(?:the|an?|our|my|your|nearest|closest) )*/, '');
+    const asked = phrase.replace(/^(?:near|at|in|on|from|by|around|outside|inside|close to|next to|(?:north|south|east|west)[a-z -]* of) (?:(?:the|an?|our|my|your|nearest|closest) )*/, '');
     // "Without dying" is a limit, "get level 20 in range" has no place ("on the range" has one), and "bank everything in the bag" needed an open bank.
     const move = bankMove(part);
     if (/^without /.test(phrase) || /^in [a-z]+$/.test(phrase) && skillName(asked) || IN_BACKPACK.test(asked) || asked === 'bank' && move || WORKPLACE[part.split(' ')[0]!]?.test(asked)) return [];
@@ -721,20 +730,22 @@ function checkPlaces(part: string, f: Facts): Finding[] {
     // "Bank them in Varrock" needs a bank there. The account can come near Varrock and use the bank of Draynor.
     const areas = x ? [{ name: `(${x}, ${z})`, rects: [[Number(x), Number(z), Number(x), Number(z)]] as const }]
       : move ? BANKS.filter(b => has(b.name)).map(b => ({ name: b.name, rects: [[b.x, b.z, b.x, b.z]] as const })) : worldKnowledge().areas().filter(a => has(a.name));
-    // A dungeon lies below the place with its name.
-    const up = (z: number) => (z >= 6400 ? z - 6400 : z);
-    const within = (tiles: number) => trail.some(s => areas.some(a => a.rects.some(([x1, z1, x2, z2]) =>
+    const within = (tiles: number) => trail.filter(s => areas.some(a => a.rects.some(([x1, z1, x2, z2]) =>
       s.x >= x1 - tiles && s.x <= x2 + tiles && up(s.z) >= up(z1) - tiles && up(s.z) <= up(z2) + tiles)));
+    const close = within(NEAR_PLACE_TILES);
+    const same = (name: string) => has(name) && stems(name).length === words.length;
     // "Near Lumbridge" is wide. "In Lumbridge" needs a tile of that name: the furnace of Al Kharid is close to it too.
-    const wide = x || /^(?:near|by|around|outside|close to|next to|[a-z-]+ of) /.test(phrase);
-    const there = move ? within(AT_BANK_TILES) : wide ? within(NEAR_PLACE_TILES)
-      : within(AT_BANK_TILES) || words.length > 0 && trail.some(s => nameFor(s, words) || nameFor({ ...s, z: up(s.z) }, words));
+    const way = /^(?:outside|(?:north|south|east|west)[a-z -]* of) /.exec(phrase)?.[0];
+    const there = move ? within(AT_BANK_TILES).length > 0
+      : way ? close.some(s => areas.some(a => same(a.name) && a.rects.every(r => beside(s, r, way))))
+      : x || /^(?:near|by|around|close to|next to) /.test(phrase) ? close.length > 0
+      : within(AT_BANK_TILES).length > 0 || words.length > 0 && trail.some(s => nameFor(s, words) || nameFor({ ...s, z: up(s.z) }, words));
     // "Get 100 feathers in the bank" tells where the feathers must lie, and not where the account must be.
     const stock = /^in .*\bbank$/.test(phrase) && gatherStep(part);
     if (!stock && there) return [];
-    const place = [...areas.map(a => a.name), ...areas.flatMap(a => shortNames(a.name))].find(name => x || has(name) && stems(name).length === words.length);
+    const place = [...areas.map(a => a.name), ...areas.flatMap(a => shortNames(a.name))].find(name => x || same(name));
     // A full trail has lost its first places.
-    if (place && !stock && !f.did.partial && trail.length < TRAIL_MAX && (move || !within(NEAR_PLACE_TILES))) return [unknown('I did not see the account ' + (move ? 'at the bank: ' : 'near ') + place + '.')];
+    if (place && !stock && !f.did.partial && trail.length < TRAIL_MAX && (move || !close.length)) return [unknown('I did not see the account ' + (move ? 'at the bank: ' : 'near ') + place + '.')];
     f.unchecked.push(phrase);
     return [];
   });

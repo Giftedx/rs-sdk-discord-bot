@@ -168,7 +168,7 @@ export function requestSteps(text: string): string[] {
 const ACTION = `\\b(?:and|then|than|but|so|next|once|when|after|before|while (?:you|u|we|it|the)|followed|again|twice|times|them|it|all|everything|rest|more|some|each|every|half|if|unless|as|like|not|no|to|instead|because|since|forever|nonstop|tonight|tomorrow|${ACTIONS})\\b` +
   "|(?<!\\b(?:the|an?|nearest|closest|our|your|my) )\\b(?:fish|cook(?!')|smith|light|trade|fight(?! arena)|level|use|start|keep(?! le)|search|exit|dig(?! site)|(?:bank|store|mine)(?! *$| chest| entrance))\\b";
 export const PLAIN = `(?:(?!${ACTION})[a-z' -])+`;
-const PLACE_WORDS = new RegExp(` (?:(?:near|at|in|from|by|around|outside|inside|without|about|close to|next to|(?:north|south|east|west)(?:-?(?:east|west))? of) ${PLAIN}|on ${ON_PLACE})$`);
+const PLACE_WORDS = new RegExp(` (?:(?:near|at|in|from|by|around|outside|inside|without|about|close to|next to|(?:north|south|east|west)(?:[ -]?(?:east|west))? of) ${PLAIN}|on ${ON_PLACE})$`);
 const TILE = / (?:near|at|by|around) \(?\d{4}, ?\d{4,5}\)?$/;
 /** Twice, for "at Draynor next to the river". */
 const withoutPlace = (item: string, cut = (_words: string) => ''): string => item.replace(TILE, cut).replace(PLACE_WORDS, cut).replace(PLACE_WORDS, cut);
