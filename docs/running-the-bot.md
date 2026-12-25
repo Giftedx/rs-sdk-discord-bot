@@ -309,7 +309,7 @@ To serve up to 20 channels, point `GUILDS_FILE` at a JSON array. Use a unique na
 | `allowedRoleId` or `allowEveryone: true` | yes | Who can give and stop instructions. |
 | `account` | yes | Game account name (must be unique per guild). |
 | `passwordEnv` | yes | Environment variable holding the password (stored in `secrets/bot.env` in single-process mode, or `/etc/rs-gamelink/account.env` in split mode). |
-| `dataSubdir` | | Subdirectory under `DATA_DIR` (cannot be `revision-changed`). Default: `name`. |
+| `dataSubdir` | | Subdirectory under `DATA_DIR`. Default: `name`. It cannot be `jobs`, which every backup leaves out, or `revision-changed`. |
 | `boxUser` | | Box Unix user for this guild in `sudo` mode. Default: `BOX_USER`. With `BOXD_SOCKET`, leave it unset or set it to `BOX_USER`: `rs-boxd` runs every job as its own single `BOX_USER`, and the bot refuses to start when the guilds' `boxUser` values differ from each other or from `BOX_USER`. |
 | `operatorRoleId` | | Discord operator role ID. Default: `DISCORD_OPERATOR_ROLE_ID`. |
 | `dedicatedChannel` | | `true` or `false`: the channel is only for the bot. Default: `DISCORD_DEDICATED_CHANNEL`. |
