@@ -2530,6 +2530,36 @@ describe('nobody talks to a wall', () => {
     t.db.close();
   });
 
+  test('a "yes" or "continue" that the bot cannot use leaves a sign each time', async () => {
+    const t = talk();
+    const ok = await t.say('sam', 'ok', { ambient: true, kind: 'question' });
+    await t.robot('sam', ok.id);
+    expect([ok.replies.map(r => r.content), ok.reacts]).toEqual([['Please tell me what you want me to do in the game, including any limits.'], []]);
+    for (const text of ['yes please', 'continue']) {
+      const uid = text === 'continue' ? 'mia' : 'robin';
+      expect((await t.say(uid, text)).replies).toHaveLength(1);
+      const again = await t.say(uid, text);
+      expect([text, again.replies, again.reacts]).toEqual([text, [], [STOPWATCH]]);
+    }
+    t.db.close();
+  });
+
+  test('a plain message that the model could not sort gets the robot, in a dedicated channel only', async () => {
+    for (const dedicatedChannel of [true, false]) {
+      const t = talk({ dedicatedChannel });
+      const { create } = t.ctx.anthropic.messages;
+      t.ctx.anthropic.messages.create = (async () => { throw new Error('500 overloaded'); }) as never;
+      const first = await t.say('sam', 'chop some logs', { ambient: true });
+      const second = await t.say('mia', 'fish some trout', { ambient: true });
+      expect([first.replies.map(r => r.content), second.replies]).toEqual([[SORT_FAILED_NOTICE], []]);
+      expect([first.reacts, second.reacts]).toEqual(dedicatedChannel ? [[ROBOT], [ROBOT]] : [[], []]);
+      t.ctx.anthropic.messages.create = create;
+      await t.robot('mia', second.id);
+      expect(t.queue()).toEqual(['Mia: fish some trout']);
+      t.db.close();
+    }
+  });
+
   test('the robot sends the words of a missed message as they stand now', async () => {
     const t = talk({ paused: true });
     const m = await t.say('sam', 'chop 20 oak logs', { ambient: true, kind: 'none' });

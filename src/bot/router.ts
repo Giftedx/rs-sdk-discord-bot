@@ -927,10 +927,10 @@ export function createGuildRouter(ctx: GuildContext) {
       remember();
       if (dedicatedChannel) await message.react(PROMOTE_EMOJI).catch(() => {});
     };
-    // It comes too soon. With no words left for it, a stopwatch says so. Only after the sort, which bounds it.
-    const tooSoon = async (content: string, kind: 'refusal' | 'limit' = 'refusal') => {
+    // With no words left for a refusal, a stopwatch says "not yet". Only after the sort, which bounds it.
+    const turnDown = async (content: string, kind: 'refusal' | 'limit' = 'refusal', components: ActionRowBuilder<ButtonBuilder>[] = []) => {
       remember();
-      if (!await refuse(content, kind)) await message.react('\u23f1\ufe0f').catch(() => {});
+      if (!await refuse(content, kind, components)) await message.react('\u23f1\ufe0f').catch(() => {});
     };
 
     if (!ctx.channel) {
@@ -1017,7 +1017,8 @@ export function createGuildRouter(ctx: GuildContext) {
 
     log(`message from ${author} sorted: ${addr.toBot ? addr.kind : 'not for the bot'}${addr.failed ? ' (sort failed)' : ''}`);
     if (!addr.toBot) {
-      remember();
+      if (addr.failed) await miss();
+      else remember();
       // Only an API error: a reply that could not be parsed is often a one-off on chat between people.
       if (addr.apiError && sortFailedNoticeLimit(guildCfg.name)) await reply(SORT_FAILED_NOTICE);
       return;
@@ -1027,7 +1028,7 @@ export function createGuildRouter(ctx: GuildContext) {
 
     if (addr.failed) {
       if (!isPlainStop(text)) {
-        await tooSoon('Sorry, I cannot understand messages right now. Try again in a minute.');
+        await turnDown('Sorry, I cannot understand messages right now. Try again in a minute.');
         return;
       }
       addr.kind = 'stop';
@@ -1054,27 +1055,20 @@ export function createGuildRouter(ctx: GuildContext) {
     const approval = matches && resumeReply(text)?.detail === null ? 'accept' : offerReply(text);
     const further = (matches && approval) || !(direct || isRequest) ? null
       : furtherByWords(uid, text, isRequest, target, line?.isBot ? line.id : undefined);
-    let asks: Omit<PlayerRequest, 'userId' | 'author' | 'messageId'>;
+    let asks: Omit<PlayerRequest, 'userId' | 'author' | 'messageId'> | { refuse: string; board?: true };
     if (further) {
-      if ('refuse' in further) {
-        await refuse(further.refuse, 'refusal', further.board ? boardRow() : []);
-        return;
-      }
-      asks = { ...further, history };
+      asks = 'refuse' in further ? further : { ...further, history };
     } else if (approval === 'accept' || (approval === 'clarify' && isRequest)) {
       // An acknowledgement in ambient conversation is not permission to play.
-      if (!direct && !isRequest) return;
-      if (approval !== 'accept' || !offer || !matches) {
-        await refuse(approval === 'accept' && queue.confirming(uid) ? 'Press **Confirm** under my question to send that request.'
-          : 'Please tell me what you want me to do in the game, including any limits.');
-        return;
-      }
-      asks = { text: offer.action };
+      if (!direct && !isRequest) { remember(); return; }
+      asks = approval === 'accept' && offer && matches ? { text: offer.action }
+        : { refuse: approval === 'accept' && queue.confirming(uid) ? 'Press **Confirm** under my question to send that request.'
+          : 'Please tell me what you want me to do in the game, including any limits.' };
     } else if (isRequest) {
       asks = { text, editable: true, history };
     } else {
       if (inHand) inHand.question = true;
-      await handleQuestion(message, text, author, history, direct, addr.card, reply, refuse, content => direct ? tooSoon(content) : miss());
+      await handleQuestion(message, text, author, history, direct, addr.card, reply, refuse, content => direct ? turnDown(content) : miss());
       return;
     }
 
@@ -1082,6 +1076,10 @@ export function createGuildRouter(ctx: GuildContext) {
     if (inHand?.deleted) return;
     if (inHand?.takenBack) {
       await message.react('\u274c').catch(() => {});
+      return;
+    }
+    if ('refuse' in asks) {
+      await turnDown(asks.refuse, 'refusal', asks.board ? boardRow() : []);
       return;
     }
     if (inHand?.text && asks.editable) {
@@ -1097,7 +1095,7 @@ export function createGuildRouter(ctx: GuildContext) {
     const taken = submit({ userId: uid, author, messageId: message.id, ...asks });
     if (taken.kind === 'refused') {
       // Limit replies spend no further model call, so they are bounded like refusals (per user and per guild).
-      await tooSoon(taken.reason === 'cooldown' ? typedTooSoon(uid) : refusalText(taken.reason, uid), taken.reason === 'cap' ? 'refusal' : 'limit');
+      await turnDown(taken.reason === 'cooldown' ? typedTooSoon(uid) : refusalText(taken.reason, uid), taken.reason === 'cap' ? 'refusal' : 'limit');
     } else if (taken.kind === 'confirm') {
       await message.reply({ ...taken.prompt, allowedMentions: { parse: [], repliedUser: false } }).catch(() => {});
     } else {
