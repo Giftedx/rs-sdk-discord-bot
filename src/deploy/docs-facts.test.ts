@@ -1067,6 +1067,24 @@ describe('deploy-server.md and the deploy scripts', () => {
     expect(fromScript).toEqual(fromGuide);
   });
 
+  test('update step 6 takes a backup after the stop of the bot and before the first start of the new build, and names it as the way back', () => {
+    // The first start of a new build can migrate bot.sqlite, and an older build refuses the new schema.
+    const update = section(deployServer, '## Update a running server');
+    const cmds = codeBlocks(update).flatMap((b) => commands(b.body));
+    const stop = cmds.findIndex((c) => /\bsystemctl stop rs-discord-bot\b/.test(c));
+    const backup = cmds.findIndex((c) => /\bsystemctl start rs-backup\.service\b/.test(c));
+    const start = cmds.findIndex((c) => /\bsystemctl (?:re)?start [^;&]*rs-discord-bot\b/.test(c));
+    expect(stop).toBeGreaterThanOrEqual(0);
+    expect(backup).toBeGreaterThan(stop);
+    expect(start).toBeGreaterThan(backup);
+    // systemctl waits for a oneshot unit and fails with it, so the command tells whether the backup worked.
+    expect(read('deploy/systemd/rs-backup.service')).toMatch(/^Type=oneshot$/m);
+    const step6 = update.slice(update.indexOf('\n6. '), update.indexOf('\n7. '));
+    for (const words of ['Go on only if this command succeeds', 'an older build then refuses to open it', '[restore](#restore-a-backup) that archive']) {
+      expect({ words, named: step6.includes(words) }).toEqual({ words, named: true });
+    }
+  });
+
   test('the header of rsbox-egress.service names every file that its install step in the guide installs with it', () => {
     // Step 3 of "Choose one-process or split mode" also installs the ufw.service drop-in.
     const blocks = codeBlocks(section(deployServer, '## Choose one-process or split mode')).map((b) => blockInstalls(b.body));

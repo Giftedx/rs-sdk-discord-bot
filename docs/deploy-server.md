@@ -580,7 +580,7 @@ In split mode, use a limited restart only if all these conditions hold.
 - The deployment check in step 7 passes before the update and after the checkout changes.
 
 For a limited restart, skip the box installation and restart in steps 4 and 6. Restart gamelink only if its frame rate changed.
-Stop and start the bot as in step 6. Complete step 7.
+Stop the bot, take the backup and start the bot as in step 6. Complete step 7.
 The bot logs the first successful gamelink health check and then one sample every 15 minutes per socket.
 Each sample includes the response time, the peak since the last sample, browser PSS and bot RSS.
 Discord shard resume logs include the elapsed time when the bot saw the reconnect start.
@@ -608,13 +608,23 @@ Run these commands from the root of your local clone with the target commit on `
    ssh <user>@<server> 'sudo systemctl stop rs-discord-bot'
    ```
 
+   In one-process mode, stop `rs-discord-bot-single` instead.
+
+   Take a backup before the new build starts. Go on only if this command succeeds. It prints the name of the new archive:
+
+   ```bash
+   ssh <user>@<server> 'sudo systemctl start rs-backup.service && sudo ls /var/backups/rs-discord-bot | tail -n 1'
+   ```
+
+   That archive is the way back. The new build can migrate `bot.sqlite` to a newer schema, and an older build then refuses to open it. To go back, deploy the old version with steps 2 to 5 and [restore](#restore-a-backup) that archive.
+
    For a full restart with `rs-boxd`, install its copy again (step 2 of [Optional: socket-activated `rs-boxd`](#optional-socket-activated-rs-boxd), with `main` as `<branch>`) and restart it:
 
    ```bash
    ssh <user>@<server> 'sudo systemctl restart rs-boxd.service'
    ```
 
-   For a limited restart with no frame rate change, keep gamelink active. Run only this command after the bot stops.
+   For a limited restart with no frame rate change, keep gamelink active and start only the bot:
 
    ```bash
    ssh <user>@<server> 'sudo systemctl start rs-discord-bot'
@@ -626,7 +636,11 @@ Run these commands from the root of your local clone with the target commit on `
    ssh <user>@<server> 'sudo systemctl restart rs-gamelink && sudo systemctl start rs-discord-bot'
    ```
 
-   With per-guild gamelink, restart each `rs-gamelink@<guild>` in place of `rs-gamelink`. In one-process mode, run `sudo systemctl restart rs-discord-bot-single`.
+   With per-guild gamelink, restart each `rs-gamelink@<guild>` in place of `rs-gamelink`. In one-process mode, start the only unit:
+
+   ```bash
+   ssh <user>@<server> 'sudo systemctl start rs-discord-bot-single'
+   ```
 
 7. Inspect logs and run the drift check:
 
@@ -635,7 +649,7 @@ Run these commands from the root of your local clone with the target commit on `
    ssh <user>@<server> 'sudo bash -s --' < scripts/server-deploy-check.sh
    ```
 
-An update can migrate `bot.sqlite` to a newer schema, and an older build then refuses to open it, so going back needs a backup from before the update. After the update that first opens `bot.sqlite` with `secure_delete`, run `VACUUM` once while the bot is stopped. [running-the-bot.md](running-the-bot.md#stored-data-and-upgrades) gives the details and the command.
+After the update that first opens `bot.sqlite` with `secure_delete`, run `VACUUM` once while the bot is stopped. [running-the-bot.md](running-the-bot.md#stored-data-and-upgrades) gives the details and the command.
 
 ## Bootstrap reference
 

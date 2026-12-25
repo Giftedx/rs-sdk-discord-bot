@@ -344,7 +344,7 @@ If no guild remains or another attach error occurs, the bot exits with code 1. T
   - `scripts/` and `seed-hashes.json`
   - `notes.md`, `notes.md.prev`, `notes.md.peak` and `notes-archive/`
   - `task.md`, `diary.md` and `personality.md`
-- **Schema upgrades.** A newer build migrates `bot.sqlite` at startup. An older build then refuses to open it (`The database schema version <n> is newer than this program (<m>).`). To return to that build, [restore a backup](deploy-server.md#restore-a-backup) from before the upgrade.
+- **Schema upgrades.** A newer build migrates `bot.sqlite` at startup. An older build then refuses to open it (`The database schema version <n> is newer than this program (<m>).`). To return to that build, [restore a backup](deploy-server.md#restore-a-backup) from before the upgrade. [Step 6 of an update](deploy-server.md#update-a-running-server) takes that backup.
 
 ## Limits of this version
 
