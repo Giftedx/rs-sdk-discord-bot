@@ -249,6 +249,8 @@ export function createGuildRouter(ctx: GuildContext) {
     text: string;
     loadHistory: () => Promise<ChannelLine[]>;
     botName: string;
+    /** It came too soon, or the bot could not read it. */
+    later: boolean;
   }>();
   let lastPromotableSweepAt = 0;
   function sweepPromotable(now = Date.now()): void {
@@ -680,6 +682,7 @@ export function createGuildRouter(ctx: GuildContext) {
     const early = inWork.get(messageId);
     if (early) early.deleted = true;
     const byPlayer = asked.delete(messageId);
+    promotable.delete(messageId);
     if (ctx.stopping) return;
     ctx.card?.messageDeleted(messageId);
     // A cleanup of the bot's own notices takes no request back.
@@ -845,8 +848,8 @@ export function createGuildRouter(ctx: GuildContext) {
     if (shown !== db.isPaused(guildCfg.name)) void entry.refresh();
   }
 
-  /** Remembers a plain message that the bot did not take, so that its author can send it with 🤖. */
-  function rememberUntaken(message: Message, text: string, loadHistory: () => Promise<ChannelLine[]>, botName: string): void {
+  /** Remembers a message that the bot did not take, so that its author can send it with 🤖, or with "try again" when it was `later`. */
+  function rememberUntaken(message: Message, text: string, loadHistory: () => Promise<ChannelLine[]>, botName: string, later: boolean): void {
     const now = Date.now();
     if (promotable.size >= MAX_PROMOTABLE || (promotable.size > 0 && now - lastPromotableSweepAt >= 60_000)) {
       sweepPromotable(now);
@@ -860,7 +863,14 @@ export function createGuildRouter(ctx: GuildContext) {
       text,
       loadHistory,
       botName,
+      later,
     });
+  }
+
+  /** The message that "try again" of this player means, or null when it means their last result: that one ended later. */
+  function turnedDown(userId: string) {
+    const last = [...promotable.values()].findLast(m => m.later && m.userId === userId && Date.now() - m.sentAt <= PROMOTE_WINDOW_MS && !resumeReply(m.text));
+    return last && last.sentAt > (db.newestResult(guildCfg.name, { userId })?.endedAt ?? 0) ? last : null;
   }
 
   /** A 🤖 reaction of the author on a message that the bot did not take: handle it as a mention, once. */
@@ -931,15 +941,15 @@ export function createGuildRouter(ctx: GuildContext) {
       if (may) await reply(content, [], false, components);
       return may;
     };
-    const remember = () => rememberUntaken(message, inHand?.text ?? text, loadHistory, botName);
+    const remember = (later = false) => rememberUntaken(message, inHand?.text ?? text, loadHistory, botName, later);
     // A limit dropped a plain message. In a channel for the bot alone, its author waits for an answer.
-    const miss = async () => {
-      remember();
+    const miss = async (later = false) => {
+      remember(later);
       if (dedicatedChannel) await message.react(PROMOTE_EMOJI).catch(() => {});
     };
     // With no words left for a refusal, a stopwatch says "not yet". Only after the sort, which bounds it.
-    const turnDown = async (content: string, kind: 'refusal' | 'limit' = 'refusal', components: ActionRowBuilder<ButtonBuilder>[] = []) => {
-      remember();
+    const turnDown = async (content: string, kind: 'refusal' | 'limit' = 'refusal', components: ActionRowBuilder<ButtonBuilder>[] = [], later = true) => {
+      remember(later);
       if (!await refuse(content, kind, components)) await message.react('\u23f1\ufe0f').catch(() => {});
     };
 
@@ -998,6 +1008,7 @@ export function createGuildRouter(ctx: GuildContext) {
         if (isPlainStop(text)) {
           await stopReply();
         } else {
+          remember(true);
           await refuse('Too many requests right now; wait a moment before sending another.');
         }
       } else {
@@ -1027,7 +1038,7 @@ export function createGuildRouter(ctx: GuildContext) {
 
     log(`message from ${author} sorted: ${addr.toBot ? addr.kind : 'not for the bot'}${addr.failed ? ' (sort failed)' : ''}`);
     if (!addr.toBot) {
-      if (addr.failed) await miss();
+      if (addr.failed) await miss(addr.apiError);
       else remember();
       // Only an API error: a reply that could not be parsed is often a one-off on chat between people.
       if (addr.apiError && sortFailedNoticeLimit(guildCfg.name)) await reply(addr.needsOperator ? SORT_NEEDS_OPERATOR_NOTICE : SORT_FAILED_NOTICE);
@@ -1063,6 +1074,13 @@ export function createGuildRouter(ctx: GuildContext) {
       return;
     }
     const isRequest = addr.kind === 'instruction';
+    const again = (direct || isRequest) && /\b(?:try (?:it |that )?again|retry)\b/i.test(words) && resumeReply(words)?.detail === null
+      && !(target && db.rowByMessage(guildCfg.name, target)) && turnedDown(uid);
+    if (again) {
+      promotable.delete(again.message.id);
+      await onMessage(again.message, again.text, true, again.loadHistory, again.botName, member);
+      return;
+    }
     // Right after an offer, "go on" takes the offer.
     const approval = matches && resumeReply(words)?.detail === null ? 'accept' : offerReply(words);
     const further = (matches && approval) || !(direct || isRequest) ? null
@@ -1091,7 +1109,7 @@ export function createGuildRouter(ctx: GuildContext) {
       return;
     }
     if ('refuse' in asks) {
-      await turnDown(asks.refuse, 'refusal', asks.board ? boardRow() : []);
+      await turnDown(asks.refuse, 'refusal', asks.board ? boardRow() : [], false);
       return;
     }
 

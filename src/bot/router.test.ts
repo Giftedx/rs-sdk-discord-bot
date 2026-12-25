@@ -2760,6 +2760,46 @@ describe('nobody talks to a wall', () => {
     t.db.close();
   });
 
+  test('"try again" after a message that the bot turned down means that message, not an older result', async () => {
+    const t = talk();
+    const model = t.ctx.anthropic.messages.create;
+    const now = Date.now();
+    const at = (s: number) => setSystemTime(new Date(now + s * 1_000));
+    try {
+      t.past('mia', 'chop 100 oak logs', 'unverified');
+      at(60);
+      t.ctx.anthropic.messages.create = (async () => { throw new Error('500 overloaded'); }) as never;
+      const lost = await t.say('mia', 'cook my fish');
+      expect(lost.replies[0]!.content).toEndWith('Try again in a minute.');
+      // These words can get lost in the same way.
+      await t.say('mia', 'try again');
+      t.ctx.anthropic.messages.create = model;
+      at(120);
+      await t.say('mia', 'try again');
+      expect([t.queue(), lost.reacts]).toEqual([['Mia: cook my fish'], ['\u2705']]);
+
+      // A result that came after the message is newer.
+      const early = await t.say('mia', 'buy a net');
+      expect(early.replies[0]!.content).toStartWith('Please wait ');
+      at(160);
+      t.finish('unsuccessful');
+      await t.say('mia', 'try again');
+      expect(t.queue()).toEqual(['Mia: cook my fish']);
+      t.finish('unsuccessful');
+
+      // A reply to the notice means the message too. A deleted message is taken back.
+      at(170);
+      const notice = (await t.say('mia', 'buy a net')).replies[0]!;
+      t.router.onMessageDelete((await t.say('mia', 'buy a rod')).id);
+      at(200);
+      await t.say('mia', 'try again', { to: notice.id });
+      expect(t.queue()).toEqual(['Mia: buy a net']);
+    } finally {
+      setSystemTime();
+    }
+    t.db.close();
+  });
+
   test('only a player whose request still waits is told to edit it', async () => {
     const t = talk({ paused: true });
     await t.say('robin', 'chop 20 oak logs');

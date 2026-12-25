@@ -168,7 +168,7 @@ After the account arrives, choose **Bank** again.
 ## If nothing happens
 
 - **No slash commands.** Mention the bot or reply to it in plain words. For requests, ✅ means started, ⏳ means queued and ⏸️ means paused. ⏱️ means that your message came too soon: react 🤖 to it later. If your request waits for more than a minute, **Working on** arrives as a reply to your message.
-- **Missed message.** React 🤖 to your own message within 10 minutes, and the bot reads it again. This works for a message that the bot missed or that came too soon. In a channel for the bot alone, the bot puts 🤖 there itself when it could not read a message. A restart clears missed messages.
+- **Missed message.** React 🤖 to your own message within 10 minutes, and the bot reads it again. This works for a message that the bot missed or that came too soon. After a message that came too soon, or that the bot could not read, you can also say `try again`. In a channel for the bot alone, the bot puts 🤖 there itself when it could not read a message. A restart clears missed messages.
 - **Request limit.** Keep requests within 1,000 characters. Some emoji count as two. By default, wait 30 seconds between requests. The default queue holds five requests, at most two per player.
 - **Confirmation prompt.** In open channels, the bot can ask for confirmation before it queues a potentially destructive request. Choose **Confirm** or **Cancel** within 60 seconds.
 - **Resting.** The account is logged out because nobody played for a while. The next request logs it back in. A status check leaves the account at rest.
