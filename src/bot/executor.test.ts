@@ -1601,7 +1601,7 @@ describe('continue mode', () => {
       };
       ctx.freshState = () => ({
         tick: 10 + step, inGame: true, player: { worldX: 3200, worldZ: 3200, level: 0, hp: 10, maxHp: 10 },
-        skills: [{ name: 'Fishing', baseLevel: 10, experience: 1200 }], inventory: [], equipment: [],
+        skills: [{ name: 'Fishing', baseLevel: 10, experience: 1200 + 10 * (ctx.current?.gainedItems?.['Raw shrimps'] ?? 0) }], inventory: [], equipment: [],
         bank: { isOpen: true, items: [{ id: 1521, name: 'Oak logs', count: banked }] },
       } as unknown as BotWorldState);
       const executor = createGuildExecutor(ctx);

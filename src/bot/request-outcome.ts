@@ -312,6 +312,10 @@ function side(text: string, f: Facts, last: boolean): Finding | null {
 const VERB_SKILL: Record<string, string> = {
   cook: 'Cooking', smelt: 'Smithing', smith: 'Smithing', bury: 'Prayer', burn: 'Firemaking', light: 'Firemaking', fletch: 'Fletching', craft: 'Crafting', spin: 'Crafting',
 };
+/** These verbs give XP with every item. Without XP the items came from the ground, a shop or another player. */
+const GAIN_SKILL: Record<string, string> = {
+  chop: 'Woodcutting', mine: 'Mining', catch: 'Fishing', fish: 'Fishing', cook: 'Cooking', smelt: 'Smithing', smith: 'Smithing', fletch: 'Fletching', spin: 'Crafting',
+};
 const xpLine = (skill: string, n: number) => skill + ' +' + plural(n) + ' xp';
 /** "3 cows" and "3 men": a name with a number before it. */
 const counted = (n: number, name: string) => plural(n) + ' ' + (n === 1 ? name.replace(/s$/, '') : /(?:s|men|sheep)$/.test(name) ? name : name + 's');
@@ -495,13 +499,22 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
   const slayer = slayerTask(text, f);
   if (slayer) return slayer;
 
-  const buy = /^buy (?:an? |one |1 )?(.+?) for (?:up to |at most |no more than )?(\d+) (?:coins?|gp)$/.exec(text);
+  const buy = /^buy ((?:(?! for | and |,).)+) for (?:up to |at most |no more than )?(\d+) (?:coins?|gp)$/.exec(text);
   if (buy) {
-    if (!before || !after) return unknown('I could not verify the item and coin balances.');
-    const change = (name: string) => quantity(Object.entries(after.inventory), name) - quantity(Object.entries(before.inventory), name);
-    const spent = -change('coins');
-    if (spent > Number(buy[2])) return no('The coin balance fell by ' + spent + ', above the requested limit.');
-    return spent > 0 && change(buy[1]!) === 1 ? yes('Bought: ' + buy[1] + ' for ' + plural(spent) + ' gp') : unknown('I could not verify the purchase and price.');
+    if (!did.coins) return unknown('I could not verify the item and coin balances.');
+    const { min, name } = amount(buy[1]!);
+    // Coins that went into the bank are not spent.
+    const spent = -did.coins.made;
+    if (spent > Number(buy[2])) {
+      // The bot knows only what the whole request cost. "For 5 gp" can also mean the price of each.
+      if (parts.length > 1 || min > 1) return unknown('The request cost ' + plural(spent) + ' gp in all, so I could not check the price of the ' + name + '.');
+      return no('The coin balance fell by ' + spent + ', above the requested limit.');
+    }
+    // The item can be worn or in the bank by now. The gains still have it.
+    const held = (s: CompactState | null) => quantity(Object.entries(s?.inventory ?? {}), name);
+    const { n, need } = share([[name, quantity(Object.entries(did.gained), name) || held(after) - held(before)]], f.taken.gained, item => sameName(item, name), min);
+    if (spent <= 0 || n < need) return unknown('I could not verify the purchase and price.');
+    return yes('Bought: ' + (n > 1 ? counted(n, name) : name) + ' for ' + (parts.length > 1 ? 'at most ' : '') + plural(spent) + ' gp');
   }
 
   const talk = TALK.exec(text);
@@ -553,6 +566,10 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
       return share(Object.entries(did.gained), f.taken.gained, name => names.includes(name), min);
     });
     const short = counts.find(c => c.n < c.need);
+    const skill = GAIN_SKILL[verb];
+    if (!short && skill && before?.skills[skill] && after?.skills[skill] && !did.xp[skill]) return unknown('I saw no new ' + skill + ' XP.');
+    // Coins that came in during the work can hide the ones that went out.
+    if (!short && verb === 'buy' && did.coins && did.coins.made >= 0 && !quantity(Object.entries(did.gained), 'coins')) return unknown('I saw no payment for it.');
     if (!short) return yes(items.map((item, i) => item[0]!.toUpperCase() + item.slice(1) + ' +' + plural(counts[i]!.n)).join(', '));
     // With a verb such as "get" or "make" the words can name something that is no item: "get 5 kills".
     if (exact && (short.n > 0 || /^(?:gather|collect|catch|chop|mine)$/.test(verb))) return unknown('I only observed ' + short.n + ' of the requested ' + short.need + ' items gained.');
