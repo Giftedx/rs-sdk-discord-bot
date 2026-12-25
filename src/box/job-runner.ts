@@ -192,6 +192,44 @@ export function boxCleanupCommand(opts: Pick<JobRunnerOptions, 'boxUser' | 'sudo
   ];
 }
 
+const PROBE_LIMIT_MS = 30_000;
+const PROBE_REASON_CHARS = 300;
+
+/**
+ * Runs Bun once as the box user, with the command of a job. Resolves null when that works, else the
+ * reason. Without this check, a wrong BOX_USER or sudo rule shows only when the first job fails.
+ */
+export async function probeBoxUser(opts: Pick<JobRunnerOptions, 'rootDir' | 'boxdSocket' | 'sudoPath' | 'spawn'> & {
+  boxUser: string;
+  bunPath: string;
+  inCgroup: boolean; // jobs enter a cgroup: sudo then starts Bun itself, without a shell
+}): Promise<string | null> {
+  const run = async (): Promise<{ exitCode: number; stderr: string }> => {
+    if (opts.boxdSocket) {
+      // Every job loads protections.ts. Run by itself, it only defines functions.
+      const file = join(opts.rootDir, 'src', 'box', 'protections.ts');
+      return runBoxdJob(opts.boxdSocket, { file, cwd: opts.rootDir, env: {}, timeoutMs: PROBE_LIMIT_MS });
+    }
+    const cmd = jobCommand({ ...opts, tmpDir: '/tmp', cgroupProcsPath: opts.inCgroup ? '/dev/null' : undefined }, '--version');
+    const child = (opts.spawn ?? Bun.spawn)(cmd, { cwd: opts.rootDir, stdin: 'ignore', stdout: 'ignore', stderr: 'pipe', env: { PATH: '/usr/bin:/bin' } });
+    const [exitCode, stderr] = await Promise.all([child.exited, readBoundedText(child.stderr, SIGNAL_BOX_STDERR_BYTES)]);
+    return { exitCode, stderr };
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`no answer in ${PROBE_LIMIT_MS / 1000} s`)), PROBE_LIMIT_MS);
+  });
+  try {
+    const { exitCode, stderr } = await Promise.race([run(), late]);
+    return exitCode === 0 ? null : stderr.trim().replace(/\s*\n\s*/g, '; ').slice(0, PROBE_REASON_CHARS) || `exit ${exitCode}`;
+  } catch (err) {
+    // rs-boxd runs one job at a time. A job of the bot before this one shows that jobs can run.
+    return /already active/.test(errText(err)) ? null : errText(err);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export interface JobResult {
   exitCode: number;
   output: string;             // the tail of stdout and stderr, redacted

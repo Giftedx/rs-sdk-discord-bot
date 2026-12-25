@@ -17,6 +17,7 @@ import { cardChannel, logThreadHost, postChannel } from '../discord/adapters';
 import { AdventureLog, logLine } from '../discord/adventure-log';
 import { Gallery, isGalleryEvent } from '../discord/gallery';
 import type { GameArt } from '../discord/game-art';
+import { missingPermissions } from '../discord/permissions';
 import { MainPosts, xpGains, type CardSubject } from '../discord/posts';
 import { currentSkill, STATUS_ID, StatusCard, XP_RATE_WINDOW_MS, type CardButton } from '../discord/status-card';
 import { realTimers } from '../discord/types';
@@ -578,8 +579,9 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     proxyStatus: () => link.proxyStatus(),
 
     // onFatal gets the fetch error too, so that the bot can tell a permanent refusal from a
-    // transient failure. Keep the `why` texts: src/bot/main.ts matches them.
-    async attach(discord: Client, onFatal: (why: string, err?: unknown) => void): Promise<void> {
+    // transient failure. Keep the `why` texts: src/bot/main.ts matches them. onWarning gets a problem
+    // that the operator must fix while the guild runs.
+    async attach(discord: Client, onFatal: (why: string, err?: unknown) => void, onWarning: (text: string) => void = () => {}): Promise<void> {
       if (ctx.stopping) return;
       let ch: Awaited<ReturnType<Client['channels']['fetch']>>;
       try {
@@ -605,6 +607,18 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
         log('ALERT the channel is not a reachable text channel: the bot takes no requests here');
         onFatal('channel is not a text channel');
         return;
+      }
+      const missing = missingPermissions(ch, discord.user);
+      const vital = missing.filter(p => p.without === null);
+      if (vital.length > 0) {
+        const why = `the bot lacks permissions in the channel (${vital.map(p => p.name).join(', ')})`;
+        log(`ALERT ${why}: it takes no requests here`);
+        // Discord answers each post with this code, so no retry fixes it.
+        onFatal(why, { code: 50013 });
+        return;
+      }
+      if (missing.length > 0) {
+        onWarning(`the bot lacks permissions in the channel: ${missing.map(p => `${p.name} (${p.without})`).join(', ')}. Grant them to the role of the bot, then restart the bot.`);
       }
 
       // Resolve thread links best-effort for StatusCard thread buttons/ephemeral links.

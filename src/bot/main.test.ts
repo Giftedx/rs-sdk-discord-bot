@@ -1,7 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
-import { Events, type Client } from 'discord.js';
+import { DiscordjsErrorCodes, Events, PermissionsBitField, type Client, type PermissionsString } from 'discord.js';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -10,6 +10,7 @@ import { gamelinkWaitReason } from '../gamelink/client';
 import { LOGGED_OUT_REASON, type GamelinkHealthSnapshot, type LocalGameLink, type LocalGuildLink } from '../gamelink/link';
 import { openDb } from '../orchestrator/db';
 import { acquireLock, defaultLockDeps } from '../shared/pid-lock';
+import { createDiscordClient } from './client-options';
 import type { Guild } from './guild';
 import {
   createChannelHistoryBuffer, mentionsBot, readableMentions, runBot, stripMentions, takeRevisionFlag, type BotMainDeps,
@@ -125,6 +126,7 @@ function makeDeps(over: Partial<BotMainDeps> & {
       DISCORD_TOKEN: 'tok-secret-value',
       DISCORD_CHANNEL_ID: '123456789012345678',
       DISCORD_ALLOWED_ROLE_ID: 'role-ok',
+      ANTHROPIC_API_KEY: 'sk-ant-test-key',
       BOT_ALLOW_UNSANDBOXED: '1',
       DATA_DIR: dataDir,
     },
@@ -173,13 +175,16 @@ function makeDeps(over: Partial<BotMainDeps> & {
     createKnowledgePack: () => ({ learnings: [], wiki: [], bodyReady: Promise.resolve(0) }) as never,
     readApiReference: () => '',
     startGuild: async () => fakeGuild,
+    probeBoxUser: async () => null,
     createClient: content => {
       const c = new FakeDiscordClient(content, over.loginFn ?? (async cl => { cl.emit(Events.ClientReady, cl); }));
       clients.push(c);
       return c as unknown as Client;
     },
-    notify: s => { notifications.push(s); return true; },
+    // Each login try also asks systemd for more time: the C11 outage test pins that.
+    notify: s => { if (!s.startsWith('EXTEND_TIMEOUT_USEC=')) notifications.push(s); return true; },
     startWatchdog: () => ({ stop: () => { watchdogStopped = true; } }),
+    statfs: () => ({ bavail: 1_000_000, bsize: 4_096 }),
     exit: code => { exits.push(code); },
     writeErr: l => logs.push(l),
     registerSignals: h => { signalHandlers = h; return () => {}; },
@@ -194,6 +199,22 @@ function makeDeps(over: Partial<BotMainDeps> & {
     isWatchdogStopped: () => watchdogStopped,
     signals: () => signalHandlers!,
   };
+}
+
+/** makeDeps with an alert channel. `alerts` holds what the operator reads there. */
+function withAlerts(over: Parameters<typeof makeDeps>[0] = {}) {
+  const alerts: string[] = [];
+  const config = makeDeps().deps.loadConfig!;
+  const ctx = makeDeps({
+    loadConfig: (e, r) => ({ ...config(e, r), alertChannelId: '999999999999999999' }),
+    loginFn: async c => {
+      const channel = { send: async (p: { content: string }) => { alerts.push(p.content); } };
+      Object.assign(c, { channels: { cache: new Map(), fetch: async (id: string) => (id === '999999999999999999' ? channel : null) } });
+      c.emit(Events.ClientReady, c);
+    },
+    ...over,
+  });
+  return { ...ctx, alerts };
 }
 
 describe('runBot lifecycle, routing, and resilience', () => {
@@ -330,41 +351,150 @@ describe('runBot lifecycle, routing, and resilience', () => {
     expect(ctx2.clients).toHaveLength(1);
   });
 
-  test('C11: a network error at login (DNS EAI_AGAIN) retries with a new client instead of stopping the bot', async () => {
+  test('C11: an outage at login (DNS, HTTP 5xx, no answer) is waited out with a new client for each try, however long it takes', async () => {
+    const http503 = Object.assign(new Error('Service Unavailable'), { name: 'HTTPError', status: 503 });
+    const failures = [
+      Object.assign(new Error('getaddrinfo EAI_AGAIN discord.com'), { code: 'EAI_AGAIN' }),
+      http503,
+      new DOMException('The operation was aborted.', 'AbortError'),
+      new DOMException('The operation timed out.', 'TimeoutError'),
+      http503,
+      http503,
+    ];
+    const sent: string[] = [];
+    const waits: number[] = [];
     let tries = 0;
     const ctx = makeDeps({
-      discordLoginRetry: { deadlineMs: 1_000, delayMs: 1 },
+      notify: s => { sent.push(s); return true; },
+      loginSleep: async ms => { waits.push(ms); },
       loginFn: async c => {
-        tries++;
-        if (tries <= 2) throw Object.assign(new Error('getaddrinfo EAI_AGAIN discord.com'), { code: 'EAI_AGAIN' });
+        const err = failures[tries++];
+        if (err) throw err;
         c.emit(Events.ClientReady, c);
       },
     });
     const h = await runBot(ctx.deps);
-    expect(tries).toBe(3);
-    expect(ctx.clients).toHaveLength(3);
-    expect(ctx.clients.slice(0, 2).every(c => c.destroyed)).toBe(true);
-    expect(ctx.clients.map(c => c.contentIntent)).toEqual([true, true, true]);
-    expect(ctx.notifications).toEqual(['READY=1']);
+    expect(tries).toBe(7);
+    expect(ctx.clients).toHaveLength(7);
+    expect(ctx.clients.slice(0, 6).every(c => c.destroyed)).toBe(true);
+    expect(ctx.clients.every(c => c.contentIntent)).toBe(true);
     expect(ctx.exits).toEqual([]);
-    expect(ctx.logs.filter(l => l.includes('Discord login failed (getaddrinfo EAI_AGAIN discord.com)'))).toHaveLength(2);
+    expect(waits).toEqual([5_000, 10_000, 20_000, 40_000, 60_000, 60_000]);
+    expect(ctx.logs.flatMap(l => /Discord login failed.*/.exec(l) ?? [])).toEqual([
+      'Discord login failed (getaddrinfo EAI_AGAIN discord.com); try 2 in 5 s',
+      'Discord login failed (HTTP 503 Service Unavailable); try 3 in 10 s',
+      'Discord login failed (no answer in time); try 4 in 20 s',
+      'Discord login failed (no answer in time); try 5 in 40 s',
+      'Discord login failed (HTTP 503 Service Unavailable); try 6 in 60 s',
+      'Discord login failed (HTTP 503 Service Unavailable); try 7 in 60 s',
+    ]);
+    // Each try moves the start limit of systemd on by 5 minutes: a try takes at most 90 s and the wait after it 60 s.
+    expect(sent).toEqual([...Array(7).fill('EXTEND_TIMEOUT_USEC=300000000'), 'READY=1']);
     await h.shutdown(0);
   });
 
-  test('C11: a login error that is not a network error (bad token) stops the bot without a retry', async () => {
-    let tries = 0;
-    let resolveDone!: () => void;
-    const done = new Promise<void>(r => { resolveDone = r; });
+  test('C11: a silent or closed gateway is waited out too, and the client of a failed try never comes back', async () => {
+    // The parts of Discord that a login needs. The first REST answer comes late, then the gateway has two faults.
+    const late = Promise.withResolvers<void>();
+    const faults = ['http 503', 'close'];
+    let answers = 0;
+    let connections = 0;
+    let sessions = 0;
+    const gateway = Bun.serve<{ fault?: string }>({
+      port: 0,
+      fetch(req, server) {
+        const fault = faults[connections++];
+        if (fault === 'http 503') return new Response('', { status: 503 });
+        return server.upgrade(req, { data: { fault } }) ? undefined : new Response('', { status: 400 });
+      },
+      websocket: {
+        open(ws) {
+          if (ws.data.fault) ws.close(1001);
+          else ws.send(JSON.stringify({ op: 10, d: { heartbeat_interval: 45_000 } }));
+        },
+        message(ws, text) {
+          if (JSON.parse(String(text)).op !== 2) return;
+          sessions++;
+          const d = { v: 10, user: { id: '1', username: 'bot', discriminator: '0' }, guilds: [], session_id: 's', resume_gateway_url: '', application: { id: '1', flags: 0 } };
+          ws.send(JSON.stringify({ op: 0, t: 'READY', s: 1, d }));
+        },
+      },
+    });
+    const rest = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        if (!req.url.endsWith('/gateway/bot')) return new Response('{}', { status: 404 });
+        if (answers++ === 0) await late.promise;
+        return Response.json({ url: `ws://127.0.0.1:${gateway.port}`, shards: 1, session_start_limit: { total: 9, remaining: 9, reset_after: 0, max_concurrency: 1 } });
+      },
+    });
     const ctx = makeDeps({
-      discordLoginRetry: { deadlineMs: 1_000, delayMs: 1 },
-      exit: code => { ctx.exits.push(code); resolveDone(); },
-      loginFn: async () => { tries++; throw new Error('An invalid token was provided.'); },
+      loginSleep: async () => {},
+      loginTryMs: 1_000,
+      createClient: content => {
+        const client = createDiscordClient(content);
+        client.rest.options.api = `http://127.0.0.1:${rest.port}/api`;
+        return client;
+      },
+    });
+    const h = await runBot(ctx.deps);
+    late.resolve();
+    // discord.js waits 500 ms between two connections of a shard.
+    await Bun.sleep(700);
+    expect(ctx.logs.flatMap(l => /Discord (?!ready|game art).*/.exec(l) ?? [])).toEqual([
+      'Discord login failed (no answer in time); try 2 in 5 s',
+      `Discord login failed (WebSocket connection to 'ws://127.0.0.1:${gateway.port}/?v=10&encoding=json' failed: Expected 101 status code: 503); try 3 in 10 s`,
+      'Discord login failed (no connection to the gateway); try 4 in 20 s',
+    ]);
+    expect(ctx.notifications).toEqual(['READY=1']);
+    expect(ctx.exits).toEqual([]);
+    expect({ connections, sessions }).toEqual({ connections: 3, sessions: 1 });
+    await h.shutdown(0);
+    await Promise.all([gateway.stop(true), rest.stop(true)]);
+  });
+
+  test('C11: a stop while Discord does not answer the login ends the start at once, with the normal cleanup', async () => {
+    const ctx = makeDeps({ loginFn: () => new Promise(() => {}) });
+    const botPromise = runBot(ctx.deps);
+    while (ctx.clients[0]!.listenerCount(Events.ClientReady) === 0) await Bun.sleep(1);
+    ctx.signals().onTerm();
+    await botPromise;
+    expect(ctx.exits).toEqual([0]);
+    expect(ctx.isStopped()).toBe(true);
+    expect(ctx.clients).toHaveLength(1);
+    expect(ctx.logs.some(l => l.includes('login failed') || l.includes('start failed'))).toBe(false);
+  });
+
+  test('C11: a stop during a Discord outage ends the wait at once, without another try', async () => {
+    let tries = 0;
+    const ctx = makeDeps({
+      loginFn: async () => { tries++; throw Object.assign(new Error('Bad Gateway'), { name: 'HTTPError', status: 502 }); },
+    });
+    const botPromise = runBot(ctx.deps);
+    while (!ctx.logs.some(l => l.includes('try 2 in 5 s'))) await Bun.sleep(1);
+    ctx.signals().onTerm();
+    await botPromise;
+    expect(tries).toBe(1);
+    expect(ctx.exits).toEqual([0]);
+  });
+
+  test('C11: a refused token stops the bot without a retry, with exit code 2 and one line that names DISCORD_TOKEN and the next step', async () => {
+    let tries = 0;
+    const ctx = makeDeps({
+      loginFn: async () => {
+        tries++;
+        throw Object.assign(new Error('An invalid token was provided.'), { code: DiscordjsErrorCodes.TokenInvalid });
+      },
     });
     await runBot(ctx.deps);
-    await done;
     expect(tries).toBe(1);
-    expect(ctx.exits).toEqual([1]);
+    expect(ctx.exits).toEqual([2]);
     expect(ctx.notifications).toEqual([]);
+    const lines = ctx.logs.filter(l => l.includes('start '));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('start refused: Discord does not accept DISCORD_TOKEN.');
+    expect(lines[0]).toContain('Bot > Reset Token');
+    expect(ctx.logs.join('\n')).not.toMatch(/tok-secret-value|^\s+at /m);
   });
 
   test('O5 + C7: seeds history once, fast-skips ambient chatter, and filters bots & unauthorized users', async () => {
@@ -705,7 +835,8 @@ describe('runBot lifecycle, routing, and resilience', () => {
   });
 
   describe('a guild whose channel stays unreachable at attach', () => {
-    const twoGuilds = (attachFor: (name: string, onFatal: (why: string, err?: unknown) => void) => Promise<void>, over: Partial<BotMainDeps> = {}) => {
+    type AttachArgs = Parameters<Guild['attach']>;
+    const twoGuilds = (attachFor: (name: string, onFatal: AttachArgs[1], onWarning: NonNullable<AttachArgs[2]>) => Promise<void>, over: Partial<BotMainDeps> = {}) => {
       const baseDeps = makeDeps().deps;
       const cfgBase = baseDeps.loadConfig!(baseDeps.env!, baseDeps.root!);
       const gBase = cfgBase.guilds[0]!;
@@ -738,7 +869,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
           currentInstruction: () => null,
           tabStatus: () => 'in_game', tabReason: () => null,
           proxyStatus: () => ({ connected: true, gateway: 'direct', lastError: null, reconnects: 0 }),
-          attach: async (_c, onFatal) => attachFor(g.name, onFatal),
+          attach: async (_c, onFatal, onWarning) => attachFor(g.name, onFatal, onWarning!),
           tick: () => { ticks.push(g.name); }, allowed: () => true,
           onMessage: async (_m, text) => { seen.push({ guild: g.name, text }); },
           onMessageEdit: async () => {}, onMessageDelete: () => {}, onReaction: async () => {}, onButton: async () => {}, onModal: async () => {}, onCommand: async () => {},
@@ -822,6 +953,21 @@ describe('runBot lifecycle, routing, and resilience', () => {
       expect(t.alerts.some(m => m.includes('[g2] channel fetch failed') && m.includes('detached'))).toBe(true);
       await handle.shutdown(0);
       expect(t.ctx.exits).toEqual([0]);
+    });
+
+    test('a missing permission reaches the operator once: with a detached guild, or as a warning while the guild runs', async () => {
+      const t = twoGuilds(async (name, onFatal, onWarning) => {
+        if (name === 'g1') onWarning('the bot lacks permissions in the channel: Attach Files (no status card and no pictures).');
+        else onFatal('the bot lacks permissions in the channel (Send Messages)', { code: 50013 });
+      });
+      const handle = await runBot(t.ctx.deps);
+      for (let i = 0; i < 3; i++) { handle.tick(); await Bun.sleep(1); }
+      expect({ exits: t.ctx.exits, guilds: handle.guilds.map(g => g.name) }).toEqual({ exits: [], guilds: ['g1'] });
+      expect(t.alerts).toEqual([
+        expect.stringContaining('⚠️ [g2] the bot lacks permissions in the channel (Send Messages): this guild is detached'),
+        '⚠️ [g1] the bot lacks permissions in the channel: Attach Files (no status card and no pictures).',
+      ]);
+      await handle.shutdown(0);
     });
 
     test('in a multi-guild bot, a transient channel fetch failure still exits so that systemd restarts the bot', async () => {
@@ -1183,6 +1329,121 @@ describe('runBot lifecycle, routing, and resilience', () => {
     expect(readFileSync(lockPath, 'utf8')).toBe(`${process.pid}\n`);
   });
 
+  test.each([
+    ['a file that is not a database', 'file is not a database.', 'The file is damaged. Restore a backup (docs/deploy-server.md#restore-a-backup).',
+      (p: string) => writeFileSync(p, 'not a database, '.repeat(300))],
+    ['a file that is cut off', 'database disk image is malformed.', 'The file is damaged. Restore a backup (docs/deploy-server.md#restore-a-backup).',
+      (p: string) => {
+        openDb(p).close();
+        writeFileSync(p, readFileSync(p).subarray(0, 12_000));
+      }],
+    ['a database of a newer build', 'is newer than this program (', 'Install the newer build again, or restore a backup from before the update (docs/deploy-server.md#restore-a-backup).',
+      (p: string) => {
+        const db = new Database(p);
+        db.exec('PRAGMA user_version = 99');
+        db.close();
+      }],
+    ['a path that is not a file', 'unable to open database file.', 'Check the owner of the file and the free space on its disk.',
+      (p: string) => { mkdirSync(p); }],
+  ])('a start with %s is refused in one line that names the file and the next step', async (_what, why, advice, prepare) => {
+    const ctx = makeDeps();
+    const dataDir = ctx.deps.loadConfig!(ctx.deps.env!, ctx.deps.root!).dataDir;
+    const dbPath = join(dataDir, 'bot.sqlite');
+    mkdirSync(dataDir, { recursive: true });
+    prepare(dbPath);
+    await runBot(ctx.deps);
+    expect(ctx.exits).toEqual([2]);
+    expect(ctx.clients).toHaveLength(0);
+    expect(ctx.logs).toHaveLength(1);
+    expect(ctx.logs[0]).toContain(`start refused: cannot open the database ${dbPath}: `);
+    expect(ctx.logs[0]).toContain(why);
+    expect(ctx.logs[0]!.endsWith(` ${advice}`)).toBe(true);
+    expect(ctx.logs[0]).not.toContain('\n');
+    expect(existsSync(join(dataDir, 'bot.lock'))).toBe(false);
+  });
+
+  test('a start while another program holds the database is refused in one line that says so', async () => {
+    const ctx = makeDeps({ openDb: () => { throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' }); } });
+    await runBot(ctx.deps);
+    expect(ctx.exits).toEqual([2]);
+    expect(ctx.logs).toEqual([expect.stringMatching(/start refused: cannot open the database .*bot\.sqlite: database is locked\. Another program uses the file, for example sqlite3\. Close it, then start the bot again\.$/)]);
+  });
+
+  test('a database error that nobody expects still ends the start with its stack, and releases the lock', async () => {
+    const ctx = makeDeps({ openDb: () => { throw new TypeError('bug in a migration'); } });
+    const dataDir = ctx.deps.loadConfig!(ctx.deps.env!, ctx.deps.root!).dataDir;
+    await expect(runBot(ctx.deps)).rejects.toThrow('bug in a migration');
+    expect(existsSync(join(dataDir, 'bot.lock'))).toBe(false);
+  });
+
+  test('the start line shows the monthly cap, and an unknown setting gets one warning with its name only', async () => {
+    const ctx = makeDeps();
+    writeFileSync(join(ctx.deps.root!, '.env.example'), '#AI_MODEL=claude-sonnet-5-5\n#AI_MONTHLY_CAP_USD=30\n#DISCORD_TOKEN=\n#DISCORD_CHANNEL_ID=\n#DISCORD_ALLOWED_ROLE_ID=\n');
+    ctx.deps.env = { ...ctx.deps.env, AI_MONTHLY_CAP: 'five-dollars' };
+    const handle = await runBot(ctx.deps);
+    expect(ctx.logs.find(l => l.includes('guild(s), model'))).toContain('1 guild(s), model claude-sonnet-5-5, escalation off, effort medium, monthly cap $30.00, jobs up to 15 min');
+    expect(ctx.logs.filter(l => l.includes('does not know the setting'))).toEqual([
+      expect.stringContaining('warning: the bot does not know the setting AI_MONTHLY_CAP, so it has no effect. Did you mean AI_MONTHLY_CAP_USD?'),
+    ]);
+    expect(ctx.logs.join('\n')).not.toContain('five-dollars');
+    await handle.shutdown(0);
+  });
+
+  test('a DATA_DIR that cannot be made is refused in one line that names it', async () => {
+    const ctx = makeDeps();
+    const file = join(ctx.deps.root!, 'a-file');
+    writeFileSync(file, '');
+    const config = ctx.deps.loadConfig!;
+    ctx.deps.loadConfig = (e, r) => ({ ...config(e, r), dataDir: join(file, 'data') });
+    await runBot(ctx.deps);
+    expect(ctx.exits).toEqual([2]);
+    expect(ctx.logs).toHaveLength(1);
+    expect(ctx.logs[0]).toContain('start refused: ');
+    expect(ctx.logs[0]).toContain(join(file, 'data'));
+  });
+
+  test.each([
+    ['sudo', null, 'sudo: a password is required', '#the-box-user'],
+    ['rs-boxd', '/run/rs-boxd/boxd.sock', 'connect ENOENT /run/rs-boxd/boxd.sock', '#optional-socket-activated-rs-boxd'],
+  ])('with %s, a start where no guild can run a job is refused in one line, before the login', async (_mode, boxdSocket, reason, section) => {
+    const probes: unknown[] = [];
+    let logins = 0;
+    const ctx = makeDeps({
+      probeBoxUser: async o => { probes.push([o.boxUser, o.bunPath, o.boxdSocket ?? null, o.inCgroup]); return reason; },
+      loginFn: async () => { logins++; },
+    });
+    const config = ctx.deps.loadConfig!;
+    ctx.deps.loadConfig = (e, r) => {
+      const cfg = config(e, r);
+      return { ...cfg, boxdSocket, guilds: ['g1', 'g2'].map(name => ({ ...cfg.guilds[0]!, name, boxUser: 'rsbox' })) };
+    };
+    await runBot(ctx.deps);
+    expect({ exits: ctx.exits, logins, probes }).toEqual({ exits: [2], logins: 0, probes: [['rsbox', '/usr/local/bin/bun', boxdSocket, false]] });
+    expect(ctx.logs.filter(l => l.includes('No job can run'))).toEqual([
+      expect.stringContaining(`start refused: [g1, g2] No job can run as BOX_USER rsbox (${reason}). Check the steps of docs/deploy-server.md${section}, then restart the bot.`),
+    ]);
+  });
+
+  test('one box user that cannot run a job sends one alert with its guilds, and the bot starts for the others', async () => {
+    const probes: string[] = [];
+    const ctx = withAlerts({
+      probeBoxUser: async o => { probes.push(o.boxUser); return o.boxUser === 'rsbox1' ? 'sudo: unknown user rsbox1' : null; },
+    });
+    const config = ctx.deps.loadConfig!;
+    const users = { g1: 'rsbox1', g2: 'rsbox2', g3: 'rsbox1', g4: null };
+    ctx.deps.loadConfig = (e, r) => {
+      const cfg = config(e, r);
+      return { ...cfg, guilds: Object.entries(users).map(([name, boxUser], i) => ({ ...cfg.guilds[0]!, name, channelId: `${i + 1}`.repeat(18), boxUser })) };
+    };
+    const handle = await runBot(ctx.deps);
+    for (let i = 0; i < 3; i++) { handle.tick(); await Bun.sleep(1); }
+    expect({ exits: ctx.exits, probes, guilds: handle.guilds.length }).toEqual({ exits: [], probes: ['rsbox1', 'rsbox2'], guilds: 4 });
+    const text = '[g1, g3] No job can run as BOX_USER rsbox1 (sudo: unknown user rsbox1). Check the steps of docs/deploy-server.md#the-box-user, then restart the bot.';
+    expect(ctx.alerts).toEqual([`⚠️ ${text}`]);
+    expect(ctx.logs.filter(l => l.includes('No job can run'))).toEqual([expect.stringContaining(`ALERT ${text}`)]);
+    await handle.shutdown(0);
+  });
+
   test('the bot holds DATA_DIR/bot.lock while it runs, removes it at shutdown, and takes over a stale lock', async () => {
     const ctx = makeDeps();
     const dataDir = ctx.deps.loadConfig!(ctx.deps.env!, ctx.deps.root!).dataDir;
@@ -1234,7 +1495,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
     expect(err).toContain('DISCORD_TOKEN');
   });
 
-  test('F-018 + F-019: alertChannelCache retries after transient fetch failure, and pollHealth alerts on browser disconnect, authFailures, and proxyAuthFailures', async () => {
+  test('F-018 + F-019: the alert channel is fetched again after a transient failure, and pollHealth alerts on browser disconnect, authFailures, and proxyAuthFailures', async () => {
     let nowMs = 2_000_000;
     let fetchAttempt = 0;
     const alertMessages: string[] = [];
@@ -1289,7 +1550,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
           fetch: async (id: string) => {
             if (id !== '999999999999999999') return null;
             fetchAttempt++;
-            if (fetchAttempt === 1) throw new Error('transient Discord 503');
+            if (fetchAttempt <= 2) throw new Error('transient Discord 503');
             return { send: async (p: { content: string }) => { alertMessages.push(p.content); } };
           },
         };
@@ -1299,10 +1560,11 @@ describe('runBot lifecycle, routing, and resilience', () => {
     });
 
     const handle = await runBot(ctx.deps);
-    // Poll 1: fetchAttempt === 1 fails -> alertChannelCache must NOT latch null; browser disconnect logged.
+    // The start check is attempt 1. Poll 1: attempt 2 fails too -> a failed fetch must NOT be kept; browser disconnect logged.
+    expect(fetchAttempt).toBe(1);
     handle.tick();
     await new Promise(r => setTimeout(r, 20));
-    expect(fetchAttempt).toBe(1);
+    expect(fetchAttempt).toBe(2);
     expect(alertMessages).toHaveLength(0);
     expect(getHealth?.('main')).toContain('browser down');
 
@@ -1316,7 +1578,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
     };
     handle.tick();
     await new Promise(r => setTimeout(r, 20));
-    expect(fetchAttempt).toBe(2);
+    expect(fetchAttempt).toBe(3);
     expect(alertMessages.some(m => m.includes('Gamelink auth failures increased (0 -> 2)'))).toBe(true);
     expect(alertMessages.some(m => m.includes('Proxy auth failures increased (0 -> 3)'))).toBe(true);
     expect(getHealth?.('main')).toContain('authFailures 2');
@@ -1330,7 +1592,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
     };
     handle.tick();
     await new Promise(r => setTimeout(r, 20));
-    expect(fetchAttempt).toBe(2); // cached non-null channel reused without re-fetching
+    expect(fetchAttempt).toBe(3); // cached non-null channel reused without re-fetching
     expect(alertMessages.some(m => m.includes('Browser disconnected'))).toBe(true);
 
     await handle.shutdown(0);
@@ -2100,6 +2362,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
 
   test('F-022: logs startup warning when Anthropic credentials are missing unless createAnthropic is injected', async () => {
     const noCreds = makeDeps();
+    delete noCreds.deps.env!.ANTHROPIC_API_KEY;
     const h1 = await runBot(noCreds.deps);
     expect(noCreds.logs.some(l => l.includes('neither ANTHROPIC_API_KEY nor ANTHROPIC_AUTH_TOKEN is set'))).toBe(true);
     await h1.shutdown(0);
@@ -2271,6 +2534,248 @@ describe('runBot lifecycle, routing, and resilience', () => {
     }
     await new Promise(r => setTimeout(r, 20));
     expect(seen).toEqual(['msg-chat 🤖', 'msg-chat2 🤖\u{fe0f}']);
+    await handle.shutdown(0);
+  });
+});
+
+describe('an alert channel that the bot cannot use', () => {
+  const refusal = (code: number, message: string) => Object.assign(new Error(message), { code });
+  const without = (flag: PermissionsString) => new PermissionsBitField(PermissionsBitField.All).remove('Administrator', flag);
+  const muted = async () => { throw refusal(50013, 'Missing Permissions'); };
+
+  /** A bot with a refused game login, an alert of the guild, and a full disk, an alert for the operator only. */
+  async function start(fetchAlertChannel: () => Promise<unknown>) {
+    let now = 10_000_000;
+    const guildPosts: string[] = [];
+    const guild = await makeDeps().deps.startGuild!({} as never, {} as never);
+    const ctx = withAlerts({
+      now: () => now,
+      statfs: () => ({ bavail: 0, bsize: 4_096 }),
+      startGuild: async () => ({ ...guild, tabStatus: () => 'login_refused', tabReason: () => 'wrong password' }),
+      loginFn: async c => {
+        const guildChannel = { send: async (p: { content: string }) => { guildPosts.push(p.content); } };
+        Object.assign(c, { channels: { cache: new Map([[guild.channelId, guildChannel]]), fetch: fetchAlertChannel } });
+        c.emit(Events.ClientReady, c);
+      },
+    });
+    const handle = await runBot(ctx.deps);
+    const tickAfter = async (seconds: number) => { now += seconds * 1000; handle.tick(); await Bun.sleep(1); };
+    const startLines = ctx.logs.filter(l => l.includes('ALERT_CHANNEL_ID'));
+    return { ctx, handle, guildPosts, tickAfter, startLines };
+  }
+
+  test.each([
+    ['an ID that Discord does not know', async () => { throw refusal(10003, 'Unknown Channel'); }, 'Unknown Channel'],
+    ['no access', async () => { throw refusal(50001, 'Missing Access'); }, 'Missing Access'],
+    ['no Send Messages', async () => ({ permissionsFor: () => without('SendMessages'), send: muted }), 'no Send Messages'],
+    ['a thread without Send Messages in Threads', async () => ({ isThread: () => true, permissionsFor: () => without('SendMessagesInThreads'), send: muted }), 'no Send Messages in Threads'],
+  ])('%s: the start log names the setting, and only the alerts of a guild go to its channel', async (_what, fetchAlertChannel, reason) => {
+    const t = await start(fetchAlertChannel);
+    expect(t.startLines).toEqual([
+      expect.stringContaining(`ALERT the bot cannot post in the channel of ALERT_CHANNEL_ID (${reason}). Check the ID, and let the bot view that channel and send messages there.`),
+    ]);
+    await t.tickAfter(60);
+    expect(t.ctx.logs.some(l => l.includes('ALERT The disk is nearly full'))).toBe(true);
+    expect(t.guildPosts).toEqual(['⚠️ [main] Game login refused: wrong password']);
+    await t.handle.shutdown(0);
+  });
+
+  test('a thread gives no false alarm when its channel denies Send Messages, which a thread does not need', async () => {
+    const t = await start(async () => ({ isThread: () => true, permissionsFor: () => without('SendMessages'), send: async () => {} }));
+    expect(t.startLines).toEqual([]);
+    await t.handle.shutdown(0);
+  });
+
+  test('in a Discord outage no alert goes to the players, and the alert channel gets them all when it is back', async () => {
+    const alerts: string[] = [];
+    let outage = false;
+    const t = await start(async () => ({
+      permissionsFor: () => new PermissionsBitField(PermissionsBitField.All),
+      send: async (p: { content: string }) => {
+        if (outage) throw Object.assign(new Error('Service Unavailable'), { status: 503 });
+        alerts.push(p.content);
+      },
+    }));
+    expect(t.startLines).toEqual([]);
+    outage = true;
+    await t.tickAfter(60);
+    outage = false;
+    await t.tickAfter(60);
+    expect(alerts).toEqual(['⚠️ [main] Game login refused: wrong password', expect.stringContaining('The disk is nearly full')]);
+    expect(t.guildPosts).toEqual([]);
+    await t.handle.shutdown(0);
+  });
+});
+
+describe('disk alert', () => {
+  test('less than 300 MB free sends one alert with the free space and the directory, and room again re-arms it', async () => {
+    let now = 10_000_000;
+    let freeMb = 5_000;
+    const looks: string[] = [];
+    const ctx = withAlerts({ now: () => now, statfs: p => { looks.push(p); return { bavail: freeMb, bsize: 1_048_576 }; } });
+    const handle = await runBot(ctx.deps);
+    const tickAfter = async (seconds: number) => { now += seconds * 1000; handle.tick(); await Bun.sleep(1); };
+    const { dataDir } = ctx.deps.loadConfig!(ctx.deps.env!, ctx.deps.root!);
+    for (let i = 0; i < 12; i++) await tickAfter(5);
+    expect(looks).toEqual([dataDir]);
+    expect(ctx.alerts).toEqual([]);
+
+    freeMb = 212;
+    for (let i = 0; i < 24; i++) await tickAfter(5);
+    expect(looks).toHaveLength(3);
+    const text = `The disk is nearly full: 212 MB free in ${dataDir}. Make room, or requests will start to fail.`;
+    expect(ctx.alerts).toEqual([`⚠️ ${text}`]);
+    expect(ctx.logs.filter(l => l.includes('ALERT'))).toEqual([expect.stringContaining(`ALERT ${text}`)]);
+
+    // A disk at the limit does not alert again and again.
+    for (freeMb of [310, 290, 310, 290]) await tickAfter(60);
+    expect(ctx.alerts).toHaveLength(1);
+    for (freeMb of [5_000, 100]) await tickAfter(60);
+    expect(ctx.alerts).toHaveLength(2);
+    expect(ctx.alerts[1]).toContain('100 MB free');
+    await handle.shutdown(0);
+  });
+
+  test('a tick or a command that fails on a full disk alerts at once, also when the data directory shows room', async () => {
+    // The real error of SQLite when it cannot grow its file.
+    const small = new Database(':memory:');
+    small.exec('CREATE TABLE t (x); PRAGMA max_page_count = 4');
+    let full: unknown;
+    try { for (;;) small.query('INSERT INTO t VALUES (zeroblob(4096))').run(); } catch (err) { full = err; }
+    small.close();
+    expect((full as Error).message).toBe('database or disk is full');
+
+    for (const how of ['tick', 'command'] as const) {
+      let now = 10_000_000;
+      let broken = false;
+      const guild = await makeDeps().deps.startGuild!({} as never, {} as never);
+      const ctx = withAlerts({
+        now: () => now,
+        startGuild: async () => ({
+          ...guild,
+          tick: () => { if (broken && how === 'tick') throw full; },
+          onCommand: async () => { if (broken) throw full; },
+        }),
+      });
+      const handle = await runBot(ctx.deps);
+      const act = async (seconds: number) => {
+        now += seconds * 1000;
+        if (how === 'command') ctx.clients[0]!.emit(Events.InteractionCreate, { channelId: guild.channelId, isButton: () => false, isChatInputCommand: () => true });
+        handle.tick();
+        await Bun.sleep(1);
+      };
+      await act(5);
+      expect(ctx.alerts).toEqual([]);
+      broken = true;
+      await act(5);
+      const { dataDir } = ctx.deps.loadConfig!(ctx.deps.env!, ctx.deps.root!);
+      expect(ctx.alerts).toEqual([`⚠️ The disk was full when the bot saved its data. Now 3906 MB free in ${dataDir}. Requests fail while there is no room.`]);
+      expect(ctx.logs.some(l => l.includes(`[main] ${how} failed: database or disk is full`))).toBe(true);
+      // The free space alone does not end the alert while the database still fails.
+      for (let i = 0; i < 24; i++) await act(10);
+      expect(ctx.alerts).toHaveLength(1);
+      broken = false;
+      for (let i = 0; i < 13; i++) await act(10);
+      broken = true;
+      await act(10);
+      expect(ctx.alerts).toHaveLength(2);
+      await handle.shutdown(0);
+    }
+  });
+});
+
+describe('alerts for a key or a model that the API refuses', () => {
+  const API_ERRORS = {
+    401: { type: 'authentication_error', message: 'invalid x-api-key' },
+    403: { type: 'permission_error', message: 'Your API key does not have permission to use the specified resource.' },
+    404: { type: 'not_found_error', message: 'model: wrong' },
+  };
+
+  /** A bot whose model calls fail with the status in `refused`, by model. */
+  async function start(over: Partial<BotMainDeps> = {}) {
+    const refused = new Map<string, keyof typeof API_ERRORS>();
+    let anthropic!: Anthropic;
+    const guild = await makeDeps().deps.startGuild!({} as never, {} as never);
+    const ctx = withAlerts({
+      createAnthropic: () => new Anthropic({
+        apiKey: 'x',
+        fetch: (async (_url: unknown, init: { body: string }) => {
+          const { model } = JSON.parse(init.body) as { model: string };
+          const status = refused.get(model);
+          const body = status
+            ? { type: 'error', error: API_ERRORS[status] }
+            : { id: 'm', type: 'message', role: 'assistant', model, content: [], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } };
+          return new Response(JSON.stringify(body), { status: status ?? 200, headers: { 'content-type': 'application/json' } });
+        }) as never,
+      }),
+      startGuild: async sh => { anthropic = sh.anthropic; return guild; },
+      ...over,
+    });
+    const config = ctx.deps.loadConfig!;
+    ctx.deps.loadConfig = (e, r) => ({ ...config(e, r), escalationModel: 'claude-opus-5-5' });
+    if (!ctx.deps.createAnthropic) delete ctx.deps.env!.ANTHROPIC_API_KEY;
+    const handle = await runBot(ctx.deps);
+    const call = async (model: string) => {
+      await anthropic.messages.create({ model, max_tokens: 16, messages: [{ role: 'user', content: 'hi' }] }, { maxRetries: 0 }).catch(() => undefined);
+      await Bun.sleep(1);
+    };
+    return { ctx, handle, refused, call };
+  }
+
+  test.each([401, 403] as const)('a refused key (%d) sends one alert that names ANTHROPIC_API_KEY, whatever the model', async status => {
+    const { ctx, handle, refused, call } = await start();
+    refused.set('claude-haiku-5-5', status).set('claude-sonnet-5-5', status);
+    for (let i = 0; i < 2; i++) for (const model of ['claude-haiku-5-5', 'claude-sonnet-5-5']) await call(model);
+    const text = '⚠️ The Anthropic API refuses the key. Check ANTHROPIC_API_KEY and restart the bot.';
+    expect(ctx.alerts).toEqual([text]);
+
+    // A key that may not use one model still works for the other: that is no end of the problem.
+    refused.delete('claude-haiku-5-5');
+    for (const model of ['claude-haiku-5-5', 'claude-sonnet-5-5']) await call(model);
+    expect(ctx.alerts).toEqual([text]);
+    refused.delete('claude-sonnet-5-5');
+    await call('claude-sonnet-5-5');
+    refused.set('claude-haiku-5-5', status);
+    await call('claude-haiku-5-5');
+    expect(ctx.alerts).toEqual([text, text]);
+    await handle.shutdown(0);
+  });
+
+  test('an unknown model sends one alert that names the model and its setting, and only a success of that model re-arms it', async () => {
+    const { ctx, handle, refused, call } = await start();
+    const alert = (model: string, setting: string) => `⚠️ The Anthropic API does not know the model \`${model}\`. Check ${setting} and restart the bot.`;
+    refused.set('claude-sonnet-5-5', 404);
+    for (let i = 0; i < 3; i++) for (const model of ['claude-haiku-5-5', 'claude-sonnet-5-5']) await call(model);
+    expect(ctx.alerts).toEqual([alert('claude-sonnet-5-5', 'AI_MODEL')]);
+
+    refused.set('claude-haiku-5-5', 404).set('claude-opus-5-5', 404);
+    await call('claude-haiku-5-5');
+    await call('claude-opus-5-5');
+    expect(ctx.alerts.slice(1)).toEqual([alert('claude-haiku-5-5', 'SMALL_MODEL'), alert('claude-opus-5-5', 'ESCALATION_MODEL')]);
+
+    refused.delete('claude-sonnet-5-5');
+    await call('claude-sonnet-5-5');
+    refused.set('claude-sonnet-5-5', 404);
+    await call('claude-sonnet-5-5');
+    expect(ctx.alerts.slice(3)).toEqual([alert('claude-sonnet-5-5', 'AI_MODEL')]);
+    await handle.shutdown(0);
+  });
+
+  test('a bot without a key starts, and tells the operator after the login until the alert is posted', async () => {
+    let now = 10_000_000;
+    const { ctx, handle } = await start({ now: () => now, createAnthropic: undefined });
+    expect(ctx.notifications).toEqual(['READY=1']);
+    const { channels } = ctx.clients[0] as unknown as { channels: { fetch: (id: string) => Promise<{ send: unknown }> } };
+    const channel = await channels.fetch('999999999999999999');
+    const { send } = channel;
+    channel.send = async () => { throw new Error('outage'); };
+    const tickAfter = async (seconds: number) => { now += seconds * 1000; handle.tick(); await Bun.sleep(1); };
+    await tickAfter(5);
+    expect(ctx.alerts).toEqual([]);
+    channel.send = send;
+    await tickAfter(60);
+    await tickAfter(3_600);
+    expect(ctx.alerts).toEqual(['⚠️ The bot has no key for the Anthropic API. Set ANTHROPIC_API_KEY and restart the bot.']);
     await handle.shutdown(0);
   });
 });

@@ -43,7 +43,7 @@ One bot can serve [up to 20 channels](#multi-guild-configuration-guilds_file). E
 2. On **Bot**, use **Reset Token** for the new application. Save the token as `DISCORD_TOKEN` in a private file. Never paste it into Discord.
 3. For plain messages without a mention, enable **Message Content Intent** on **Bot**. Save the change. To limit message handling to mentions and replies, set `DISCORD_READ_ALL=0`.
 4. On [Installation](https://docs.discord.com/developers/quick-start/getting-started), select **Guild Install** and **Discord Provided Link**. Under **Default Install Settings**, select the `bot` and `applications.commands` scopes for **Guild Install**.
-5. To create an invite URL, save the [permissions](https://docs.discord.com/developers/topics/permissions) below. Grant these permissions: View Channels, Send Messages, Read Message History, Add Reactions, Attach Files, Pin Messages, Create Public Threads, and Send Messages in Threads. The bot searches pins and the newest 50 messages for its status card. It retries a failed pin once per start.
+5. To create an invite URL, save the [permissions](https://docs.discord.com/developers/topics/permissions) below. Grant these permissions: View Channels, Send Messages, Read Message History, Add Reactions, Attach Files, Pin Messages, Create Public Threads, and Send Messages in Threads. The bot searches pins and the newest 50 messages for its status card. It retries a failed pin once per start. At each start it checks this list in the channel and names what is missing.
 6. Open the invite URL and add the bot to your guild (Discord server).
 7. In Discord, enable **Developer Mode**. Copy the target text channel ID to `DISCORD_CHANNEL_ID`. Copy the player role ID to `DISCORD_ALLOWED_ROLE_ID`. Give that role to the people who can send instructions.
 
@@ -130,11 +130,26 @@ BOX_USER=rsbox
 | The local stack fails to start | Check the ports and the [log for the failed part](development.md#local-stack). |
 | `No usable sandbox!` | Follow the [Chromium checks](development.md#tests-that-launch-chromium). Keep the sandbox on. |
 | `start refused: another bot runs` (exit 2) | Check the PID in the log. Stop the other instance before you retry. A dead process leaves a lock the bot can reclaim. |
+| `start refused: Discord does not accept DISCORD_TOKEN` (exit 2) | The token is wrong, or somebody replaced it. In the [developer portal](https://discord.com/developers/applications), use **Bot > Reset Token**. Put the new token in the environment file of the bot, then start the bot again. |
+| `start refused: cannot open the database <file>` (exit 2) | Do the step that the line names: install the newer build again, [restore a backup](deploy-server.md#restore-a-backup), close the other program that uses the file, or give the file back to the user that runs the bot. Do not delete the file: it holds the queue, the story and the spend. |
+| `start refused: EACCES` or `start refused: EROFS` (exit 2) | The user that runs the bot cannot write to the directory that the line names. Give it `DATA_DIR`, or correct that setting. |
+| `dataSubdir (by default the name) cannot be "jobs"` (exit 2) | Every backup leaves a directory with the name `jobs` out, so a guild cannot keep its notes and scripts there. Stop the bot and gamelink. Give the guild another `dataSubdir` in each `GUILDS_FILE`, and rename its directory under `DATA_DIR` to match. |
+| `No job can run as BOX_USER <user> (<reason>)` | At each start the bot runs Bun once as every box user, with the command of a job. `a password is required` means that no `sudoers` rule fits. `not found` means that `BOX_BUN_PATH` is wrong. Follow [the box user](deploy-server.md#the-box-user) or, with `BOXD_SOCKET`, [rs-boxd](deploy-server.md#optional-socket-activated-rs-boxd). Then restart the bot. When no guild can run a job, the start is refused (exit 2). |
+| `Discord login failed (<reason>); try <n> in <s> s` | The bot waits for Discord. It tries again, at most 60 s apart, until the login works. For `HTTP 5xx`, `no answer in time`, `no connection to the gateway` or `WebSocket connection to <address> failed`, look at <https://discordstatus.com>. For `EAI_AGAIN` or `ENOTFOUND`, check the DNS of the server. |
+| `The Anthropic API refuses the key` or `The bot has no key for the Anthropic API` | Put a valid key in the environment file of the bot as `ANTHROPIC_API_KEY`, then restart the bot. Until then the bot cannot sort messages or run requests. If the bot still takes requests from messages but each one fails, the key works, but not for the model in `AI_MODEL`. |
+| `The Anthropic API does not know the model` | The setting that the alert names holds a misspelled or retired model ID. Correct it in the environment file, then restart the bot. |
+| `The disk is nearly full: <n> MB free in <directory>` or `The disk was full when the bot saved its data` | Make room on that disk. The first alert comes below 300 MB, and it clears when there is room again. When the second one shows much free space, something filled the disk for a moment, or a quota limits `rsbot`. The journal and the archives take the most space: `sudo journalctl --vacuum-size=200M` shortens the journal, and `/var/backups/rs-discord-bot` holds 14 archives. |
+| `the bot does not know the setting <name>` | The name is misspelled or old, so the setting has no effect. Take the name from the [settings reference](#settings-reference), or delete the line from the environment file. Only names that start with `AI_` or `DISCORD_` get this warning. |
 | `/help` is missing | Check the channel, `applications.commands` scope and `DISCORD_REGISTER_SLASH_COMMANDS`. Check the log for `slash command registration failed`. |
 | The bot answers mentions only | Check `DISCORD_READ_ALL` and **Message Content Intent**. If Discord refuses that intent at login, the bot retries without it. Mention the bot user directly. |
 | The status card stays unpinned | Check **Pin Messages**, **Read Message History** and space for a pin. After 50 newer messages, a restart can create a new card if the old one has no pin. |
 | `I have been out of the game for 15 minutes`, or `The game refuses my login` | Check the game host, gateway and bot page. For a refused login, fix the account issue first. After a password change, [restart gamelink](deploy-server.md#split-mode) to reload its file. |
+| `the bot cannot post in the channel of ALERT_CHANNEL_ID` or `ALERT_CHANNEL_ID cannot be used` | The alerts do not arrive in that channel. Check its ID. Give the bot **View Channels** and **Send Messages** in that channel, or **Send Messages in Threads** for a thread, then restart the bot. |
+| `the bot lacks permissions in the channel` | Without **View Channels** or **Send Messages** nobody can see an answer, so the bot does not serve that guild. Any other missing permission costs only what the alert names. Grant them to the role of the bot, or in the settings of the channel, then restart the bot. |
 | One guild stops receiving requests | Check its text channel and access. After a permanent channel error, [restore the detached guild](#multi-guild-configuration-guilds_file) and restart the bot. |
+| `Start request repeated too quickly` or `start of the service was attempted too often` | The unit failed three times in 10 minutes, and systemd now refuses every start, also yours. Fix the cause that `journalctl -u <unit>` shows. Then run `sudo systemctl reset-failed <unit>; sudo systemctl start <unit>`. |
+| `rs-alert: message about <unit> not delivered, HTTP status <n>` | Discord did not take the warning that a unit is down. After `000`, `429` or `5xx` the next try comes in 5 minutes. After a `4xx`, check `DISCORD_TOKEN`, `ALERT_CHANNEL_ID` and the access of the bot to that channel. |
+| `the newest backup is <n> h old` (`rs-restore-test`, `backup-pull.ps1`) or `the timer is not active` (`server-deploy-check.sh`) | Run `systemctl status rs-backup.timer rs-backup.service` on the server. Start a stopped timer with `sudo systemctl enable --now <timer>`. A [restore](deploy-server.md#restore-a-backup) stops the timers, and its last command starts them again. |
 
 ## Playing in Discord
 
@@ -192,7 +207,7 @@ The [bot](../src/bot/config.ts) and [gamelink](../src/shared/game-config.ts) sha
 | `DISCORD_OPERATOR_ROLE_ID` | | unset | Role ID (or per-guild `operatorRoleId`) of the operators. Operators pause and resume the guild, cancel other members' waiting rows and waiting timer wakes, remove pending AI timers, and can stop the running instruction without the allowed role. Unset: the allowed members who have `ManageGuild` or `Administrator` are the operators. |
 | `DISCORD_REGISTER_SLASH_COMMANDS` | | `1` | `0` disables guild-scoped slash command registration (`/help`, `/status`, `/story`, `/queue`, `/stop`, `/goal`, `/pause`, `/cancel`). |
 | `DISCORD_CONFIRM_DESTRUCTIVE` | | `0` | `1` requires button confirmation in open channels (when `DISCORD_ALLOWED_ROLE_ID` / `allowedRoleId` is unset) before queueing requests with destructive verbs, including `/queue`. |
-| `ALERT_CHANNEL_ID` | | unset | Private operator channel ID for `rs-alert@.service` (`server-alert.sh` refuses player channels) and for the bot's alerts. When it is unset, guild alerts fall back to the guild channel: a refused game login, a gateway disconnected for more than 5 minutes, and in split mode the per-guild `/health` counters (card errors, proxy auth failures, proxy slot counters). Gamelink-wide `/health` alerts (browser disconnected, gamelink auth failures, `/dev/shm` usage, browser PSS) and the alert for a detached guild only go to the log when it is unset. |
+| `ALERT_CHANNEL_ID` | | unset | Private operator channel ID for `rs-alert@.service` (`server-alert.sh` refuses player channels) and for the bot's alerts. When it is unset, guild alerts fall back to the guild channel: a refused game login, a gateway disconnected for more than 5 minutes, and in split mode the per-guild `/health` counters (card errors, proxy auth failures, proxy slot counters). Every other alert only goes to the log when it is unset: gamelink-wide `/health` alerts (browser disconnected, gamelink auth failures, `/dev/shm` usage, browser PSS), a disk that runs full, a key or a model that the Anthropic API refuses, a box user that cannot run a job, a missing channel permission, and a detached guild. At the start the bot checks that it can post in the alert channel. If Discord refuses that channel for good, the log names `ALERT_CHANNEL_ID`, and alerts go the same ways as without the setting. |
 
 ### AI and spend limits
 
@@ -211,9 +226,9 @@ The bot [estimates spend](../src/agent/spend.ts) from token counts. The [budget]
 | `AI_CONTINUE_MAX_USD` | | `1.5` | Continuation threshold (0 to 100 USD). The first step uses `AI_MAX_INSTRUCTION_USD`. A continuation needs at least $0.10 left after earlier steps. Its limit is the smaller of the balance and `AI_MAX_INSTRUCTION_USD`. |
 | `AI_MAX_JOB_MIN` | | `15` | Longest job timeout in minutes (1 to 60). |
 | `NOTES_REVIEW_HOUR_UTC` | | unset | UTC hour (0 to 23) for the daily notes review. It uses `ESCALATION_MODEL` when available and only the tools in `REVIEW_TOOLS`. |
-| `AI_MONTHLY_CAP_USD` | | `30` | Monthly UTC spend cap across all guilds (0 to 10000). At 80% of a guild share or the cap, the loop drops to `SMALL_MODEL` with no escalation. |
+| `AI_MONTHLY_CAP_USD` | | `30` | Monthly UTC spend cap across all guilds (0 to 10000). The log shows it at each start. At 80% of a guild share or the cap, the loop drops to `SMALL_MODEL` with no escalation. |
 | `SPEND_RESET_DAY` | | `1` | Day of the month (1 to 28) when the spend period resets. |
-| `ESCALATION_MODEL` | | `claude-opus-5-5` | Model used after `escalate` and for trigger wakes (`low_hp`, `death`). Set `none` to disable escalation. |
+| `ESCALATION_MODEL` | | `claude-opus-5-5` | Model used after `escalate` and for trigger wakes (`low_hp`, `death`). Set `off` or `none` to disable escalation. |
 | `SMALL_MODEL` | | `claude-haiku-5-5` | Model that filters channel messages and answers short questions. |
 
 ### Message handling
@@ -309,7 +324,7 @@ To serve up to 20 channels, point `GUILDS_FILE` at a JSON array. Use a unique na
 | `allowedRoleId` or `allowEveryone: true` | yes | Who can give and stop instructions. |
 | `account` | yes | Game account name (must be unique per guild). |
 | `passwordEnv` | yes | Environment variable holding the password (stored in `secrets/bot.env` in single-process mode, or `/etc/rs-gamelink/account.env` in split mode). |
-| `dataSubdir` | | Subdirectory under `DATA_DIR` (cannot be `revision-changed`). Default: `name`. |
+| `dataSubdir` | | Subdirectory under `DATA_DIR`. Default: `name`. It cannot be `jobs`, which every backup leaves out, or `revision-changed`. |
 | `boxUser` | | Box Unix user for this guild in `sudo` mode. Default: `BOX_USER`. With `BOXD_SOCKET`, leave it unset or set it to `BOX_USER`: `rs-boxd` runs every job as its own single `BOX_USER`, and the bot refuses to start when the guilds' `boxUser` values differ from each other or from `BOX_USER`. |
 | `operatorRoleId` | | Discord operator role ID. Default: `DISCORD_OPERATOR_ROLE_ID`. |
 | `dedicatedChannel` | | `true` or `false`: the channel is only for the bot. Default: `DISCORD_DEDICATED_CHANNEL`. |
@@ -318,7 +333,7 @@ To serve up to 20 channels, point `GUILDS_FILE` at a JSON array. Use a unique na
 
 Guilds that share a `boxUser` run jobs one at a time. In `sudo` mode, the bot stops every process of that user after a job. For concurrent jobs, use [separate box users](deploy-server.md#several-channels) in `sudo` mode. `rs-boxd` uses one `BOX_USER` for all jobs.
 
-**Detached guilds.** At startup, a permanent channel error can leave one guild offline while the others run. Causes include a non-text channel, Unknown Channel, Missing Access and Missing Permissions. Check `ALERT_CHANNEL_ID` or the log. Correct the channel or its permissions, then restart the bot.
+**Detached guilds.** At startup, a permanent channel error can leave one guild offline while the others run. Causes include a non-text channel, Unknown Channel, Missing Access and Missing Permissions. A channel where the bot may not view or send messages counts too. Check `ALERT_CHANNEL_ID` or the log. Correct the channel or its permissions, then restart the bot.
 
 A detached guild keeps its data. In split mode, gamelink can keep the account online. To remove it, update the guild list for both processes and restart them. For a separate instance, stop its `rs-gamelink@<guild>` service.
 
@@ -342,7 +357,7 @@ If no guild remains or another attach error occurs, the bot exits with code 1. T
   - `scripts/` and `seed-hashes.json`
   - `notes.md`, `notes.md.prev`, `notes.md.peak` and `notes-archive/`
   - `task.md`, `diary.md` and `personality.md`
-- **Schema upgrades.** A newer build migrates `bot.sqlite` at startup. An older build then refuses to open it (`The database schema version <n> is newer than this program (<m>).`). To return to that build, [restore a backup](deploy-server.md#restore-a-backup) from before the upgrade.
+- **Schema upgrades.** A newer build migrates `bot.sqlite` at startup. An older build then refuses to open it (`The database schema version <n> is newer than this program (<m>).`). To return to that build, [restore a backup](deploy-server.md#restore-a-backup) from before the upgrade. [Step 6 of an update](deploy-server.md#update-a-running-server) takes that backup.
 
 ## Limits of this version
 

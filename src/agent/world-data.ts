@@ -475,7 +475,8 @@ function formatTilesSummary(tiles: readonly WorldTile[], nearPos?: { x: number; 
   return tiles.length > deduped.length ? `${shown} (+${tiles.length - deduped.length} more)` : shown;
 }
 
-function editDistance(a: string, b: string, cap: number): number {
+/** The number of single-letter edits from `a` to `b`, or `cap + 1` when it is more than `cap`. */
+export function editDistance(a: string, b: string, cap: number): number {
   if (Math.abs(a.length - b.length) > cap) return cap + 1;
   let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
   for (let i = 1; i <= a.length; i++) {

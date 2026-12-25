@@ -807,6 +807,13 @@ test('the alert unit gives the script time for its wait', () => {
   expect(read('../../scripts/server-alert.sh')).toContain('ALERT_WAIT_SEC="${ALERT_WAIT_SEC:-300}"');
 });
 
+test('the alert unit runs the script again after an outage of Discord, with no limit, and not after a wrong setting', () => {
+  // systemd reads StartLimitIntervalSec in [Unit], and the restart settings in [Service].
+  const [unit, service] = read('../../deploy/systemd/rs-alert@.service').split('\n[Service]\n').map(lines) as [string[], string[]];
+  expect(unit).toContain('StartLimitIntervalSec=0');
+  for (const want of ['Type=oneshot', 'Restart=on-failure', 'RestartSec=300', 'RestartPreventExitStatus=1']) expect(service).toContain(want);
+});
+
 test('D-303: every shell script runs in the C locale, set right after `set -euo pipefail`', () => {
   // systemd passes the system locale (/etc/locale.conf) to its units: under tr_TR, [a-z] leaves out i.
   const dir = path('../../scripts/');

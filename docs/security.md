@@ -139,10 +139,11 @@ The bot keeps Discord data in `DATA_DIR/bot.sqlite` (mode `0o600`, for `rsbot` o
 | `request_results` | Bot receipt message ID, outcome and links between steps, the original instruction and a resume | Deleted with the step or its original instruction. |
 | `feats`: `user_id`, `user` | The user ID and display name of the player whose request led to a level, a quest or a finished request. It holds no message text. | No age limit. `/story forget_me:true` clears both for the player who uses it. |
 | `queue_votes`: `user_id` | The user IDs of the voters | As long as the instruction that they voted on. |
+| `seen`: `key` of the `welcomed:<user id>` rows | The user ID of each member who wrote to the bot, and when the bot first noted it. It stops a second greeting. | No age limit. |
 | `events`: `text` and `data` of `instruction_done` rows | Up to 200 characters of the cleaned instruction text, with no user ID, and the outcome: the stop reason and the AI's summary, up to 300 characters, which can quote Discord messages | 14 days (`item_gain` rows are pruned after 24 hours). |
 | `guild_state.goal`, `timers.note` | Text that the AI wrote, which can quote Discord messages | Until the AI changes the goal, and until the timer fires or is removed. A fired timer's note moves into an `instructions` row (wake `timer`), which is kept as above. |
 
-The other tables hold game data and counts, not Discord data: `snapshots` (7 days), `spend` (90 days, extended for active continuations as above), `item_ledger` (90 days after the last gain of a row), `seen`, `script_stats`, `script_effects` and `finished_quests` (no age limit). Discord data also goes to these places:
+The other tables hold game data and counts, not Discord data: `snapshots` (7 days), `spend` (90 days, extended for active continuations as above), `item_ledger` (90 days after the last gain of a row), `script_stats`, `script_effects` and `finished_quests` (no age limit). The other rows of `seen` name no member (no age limit). Discord data also goes to these places:
 
 - The AI's notes, diary and saved scripts (files under `DATA_DIR`) are written by the AI and can quote Discord text. They have no age limit; the diary keeps its last 200 lines.
 - The journal of `rs-discord-bot.service` logs the display name of each author whose message the bot sorts (`message from <name> sorted: ...`). The settings of journald decide how long that stays.
@@ -153,21 +154,25 @@ A guild that is no longer configured (removed from `GUILDS_FILE`, or renamed: th
 
 The bot opens the database with `PRAGMA secure_delete=ON`, so a delete overwrites the removed rows in the file. Rows that an older build deleted before this setting can stay in the free pages of an existing file: after the upgrade, stop the bot and run one `VACUUM` as `rsbot`. Backup archives made with `sqlite3 .backup` before that `VACUUM` keep those remnants until they rotate out (14 days with the default `KEEP`); `scripts/server-backup.sh` uses `VACUUM INTO` when `sqlite3` is not installed, and such an archive holds no free pages.
 
-Deleting a Discord message does not touch the database: the bot only drops the message from its in-memory channel history. `/story forget_me:true` takes a player's ID and name out of `feats` only. No command erases the other data of one user. To do it by hand, stop the bot, then run these statements as `rsbot` with the `sqlite3` tool on `DATA_DIR/bot.sqlite` (replace `<user id>`, `<display name>` and `<words>`; a row from before the `user_id` column has only the display name). The bootstrap does not install that tool: run `sudo apt install sqlite3` first. From then on, `scripts/server-backup.sh` copies the database with `sqlite3 .backup` in place of `VACUUM INTO`.
+Deleting a Discord message does not touch the database: the bot only drops the message from its in-memory channel history. `/story forget_me:true` takes a player's ID and name out of `feats` only. No command erases the other data of one user. To do it by hand, stop the bot, then run these statements as `rsbot` with the `sqlite3` tool on `DATA_DIR/bot.sqlite`. Replace `<user id>` and `<display name>`, and write each `'` in the name twice. A row from before the `user_id` column has only the display name. The bootstrap does not install that tool: run `sudo apt install sqlite3` first. From then on, `scripts/server-backup.sh` copies the database with `sqlite3 .backup` in place of `VACUUM INTO`.
 
 ```sql
+-- instruction_done events carry no user ID: each belongs to the last run that ended before it.
+DELETE FROM events WHERE type = 'instruction_done' AND '<user id>' = (
+  SELECT i.user_id FROM instructions i WHERE i.guild = events.guild AND i.started_at IS NOT NULL
+    AND i.ended_at <= events.time ORDER BY i.ended_at DESC, i.id DESC LIMIT 1);
 DELETE FROM queue_votes WHERE user_id = '<user id>'
   OR instruction_id IN (SELECT id FROM instructions WHERE user_id = '<user id>');
 UPDATE feats SET user_id = NULL, user = NULL WHERE user_id = '<user id>';
 DELETE FROM instructions WHERE user_id = '<user id>'
   OR (user_id IS NULL AND wake = 'instruction' AND user = '<display name>');
--- instruction_done events carry no user ID: find them by their text, then delete them by id.
-SELECT id, time, data FROM events WHERE type = 'instruction_done' AND data LIKE '%<words>%';
-DELETE FROM events WHERE id IN (<ids from the query above>);
+DELETE FROM seen WHERE key = 'welcomed:<user id>';
 VACUUM;
 ```
 
-The backup archives still hold the data until they rotate out, so delete them too if the data must go at once, and look through the AI's notes and diary by hand.
+If the member writes to the bot again, the bot greets them like a new member and stores a new `seen` row.
+
+Text of other players and of the AI can still name the member: look through the goal, the timer notes, the AI's notes and the diary by hand. The backup archives and the journal hold the data until they rotate out, so delete them too if the data must go at once.
 
 ## Known gaps in the current code
 
@@ -256,4 +261,4 @@ Code and unit or CI tests enforce these controls. A test does not prove that a c
 - **Continuous integration (`.github/workflows/ci.yml`):**
   - Job `check` runs `bun audit --audit-level=high`, `tsc --noEmit`, `bun run lint:boundaries` (`depcruise src`), `shellcheck scripts/*.sh`, `systemd-analyze verify --man=no` on all units (including `rsgame-egress-refresh.service` and `rs-gamelink@alpha.service`), an `apparmor_parser` check of `deploy/apparmor/rsbot-chrome-for-testing`, and `bun test` with `RS_SKIP_BROWSER_TESTS=1`.
   - Job `windows` runs `tsc --noEmit`, `bun run lint:boundaries`, `bun test` with `RS_SKIP_BROWSER_TESTS=1`, and `Invoke-ScriptAnalyzer` on `scripts/backup-pull.ps1`. No CI job launches Chromium on Windows, so the Windows launch path (DevTools on a loopback port instead of a pipe) has an option unit test only.
-  - Job `browser-tests` runs `game-tab.test.ts` and `card-tab.test.ts` after disabling the runner's AppArmor user-namespace restriction. CI therefore tests the game tab under a kernel setting that a server does not have; step 5 of [deploy-server.md](deploy-server.md) verifies the server AppArmor setting. `.github/dependabot.yml` checks the SHA-pinned actions and the packages of `bun.lock` (ecosystem `bun`, ignoring `puppeteer` / `puppeteer-core`) daily, and `.github/workflows/audit.yml` runs `bun audit --audit-level=high` weekly and on demand. In a public repository, GitHub turns off a scheduled workflow after 60 days without repository activity, so the weekly audit stops on a quiet repository until someone turns it on again in the Actions tab. `.github/workflows/merge-dependabot.yml` runs on `workflow_run` when `CI` succeeds on a `dependabot/` pull request from this repository. It requests `contents: write` only on its single job, never checks out or runs PR code, retries briefly while `.mergeable` is `null` (failing closed on `false` or persistent `null`), verifies the `dependabot[bot]` author, `main` base, matching SHAs, non-draft open state, `mergeable_state == "clean"`, and passing `check`, `windows`, and `browser-tests` jobs, and then squash-merges the PR.
+  - Job `browser-tests` runs `game-tab.test.ts` and `card-tab.test.ts` after disabling the runner's AppArmor user-namespace restriction. CI therefore tests the game tab under a kernel setting that a server does not have; step 5 of [deploy-server.md](deploy-server.md) verifies the server AppArmor setting. `.github/dependabot.yml` checks the SHA-pinned actions and the packages of `bun.lock` (ecosystem `bun`, ignoring `puppeteer` / `puppeteer-core`) daily. It proposes a new version 7 days after its release (`cooldown`), because a poisoned release is often found and removed within days; a security update does not wait. `.github/workflows/audit.yml` runs `bun audit --audit-level=high` weekly and on demand. In a public repository, GitHub turns off a scheduled workflow after 60 days without repository activity, so the weekly audit stops on a quiet repository until someone turns it on again in the Actions tab. `.github/workflows/merge-dependabot.yml` runs on `workflow_run` when `CI` succeeds on a `dependabot/` pull request from this repository. It requests `contents: write` only on its single job, never checks out or runs PR code, retries briefly while `.mergeable` is `null` (failing closed on `false` or persistent `null`), verifies the `dependabot[bot]` author, `main` base, matching SHAs, non-draft open state, `mergeable_state == "clean"`, and passing `check`, `windows`, and `browser-tests` jobs, and then squash-merges the PR. It leaves a change of the major version, or an update whose type the commit does not name, for a person.

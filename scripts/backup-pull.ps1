@@ -4,6 +4,7 @@
 #   pwsh scripts/backup-pull.ps1 -Server admin@203.0.113.10 -KeyPath ~/.ssh/id_ed25519 -Destination D:\rs-bot-backups
 # It keeps the newest -Keep files in -Destination. The server makes one backup a day
 # (deploy/systemd/rs-backup.timer). To run it each day, add it to Task Scheduler.
+# It warns when the newest backup on the server is older than 72 hours, and still ends with 0.
 param(
   [Parameter(Mandatory)] [string] $Server,
   [Parameter(Mandatory)] [string] $KeyPath,
@@ -58,7 +59,11 @@ bash -o pipefail -c 'sudo -n find /var/backups/rs-discord-bot -maxdepth 1 -type 
 $nameOut = (& ssh @ssh $remoteListCmd)
 if ($LASTEXITCODE -ne 0) { throw "Failed to list backups on the server (ssh exit $LASTEXITCODE)." }
 $name = "$nameOut".Trim()
-if ($name -notmatch '^rs-discord-bot-[0-9TZ]+\.tar\.gz(\.age)?$') { throw "No backup found on the server (got '$name')." }
+if ($name -notmatch '^rs-discord-bot-([0-9]{8}T[0-9]{6}Z)\.tar\.gz(\.age)?$') { throw "No backup found on the server (got '$name')." }
+# The same limit as MAX_AGE_H in scripts/server-restore-test.sh. The name holds the time in UTC.
+$made = [datetime]::ParseExact($Matches[1], "yyyyMMdd'T'HHmmss'Z'", [cultureinfo]::InvariantCulture, [System.Globalization.DateTimeStyles]'AssumeUniversal, AdjustToUniversal')
+$ageHours = [math]::Floor(([datetime]::UtcNow - $made).TotalHours)
+if ($ageHours -ge 72) { Write-Warning "On the server, the newest backup is $ageHours h old (limit 72 h). Read there: systemctl status rs-backup.timer rs-backup.service" }
 if (-not (Test-Path -LiteralPath $Destination)) { [void][System.IO.Directory]::CreateDirectory($Destination) }
 
 # Restrict NTFS ACLs on $Destination to the current user only.

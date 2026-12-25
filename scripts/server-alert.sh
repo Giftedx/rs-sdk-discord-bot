@@ -7,6 +7,8 @@
 # It reads DISCORD_TOKEN and ALERT_CHANNEL_ID (a private operator channel) from ENV_FILE (default
 # /opt/rs-discord-bot/secrets/bot.env) without running the file, and sends the token only in
 # an HTTP header from a file, never on a command line. At most one message per unit per hour.
+# Exit 75: Discord gave no answer, 429 or 5xx, and the unit runs the script again after 5 minutes.
+# Exit 1: a file or a setting is wrong, and a repeat would not help.
 #
 # Environment overrides:
 #   APP_DIR                App root (default /opt/rs-discord-bot)
@@ -113,8 +115,16 @@ esc="${esc//\"/\\\"}"
 body="{\"content\":\"${esc}\",\"allowed_mentions\":{\"parse\":[]}}"
 code="$("$CURL" -sS --max-time 15 -o /dev/null -w '%{http_code}' -X POST -H @"$hdr" -H 'Content-Type: application/json' \
   --data "$body" "https://discord.com/api/v10/channels/$channel/messages" || true)"
-echo "rs-alert: message about $unit sent to Discord, HTTP status ${code:-none}"
-[ "$code" = 200 ] || exit 1
+# curl prints 000 when it gets no answer.
+case "${code:-000}" in
+  200) echo "rs-alert: message about $unit sent to Discord, HTTP status 200" ;;
+  000 | 429 | 5??)
+    echo "rs-alert: message about $unit not delivered, HTTP status ${code:-000}; the next try is in 5 min" >&2
+    exit 75 ;;
+  *)
+    echo "rs-alert: message about $unit not delivered, HTTP status $code; check DISCORD_TOKEN, ALERT_CHANNEL_ID and the access of the bot to that channel" >&2
+    exit 1 ;;
+esac
 # The stamp only after a delivered message: a failed send must not hide the next alerts.
 mkdir -p "$DATA_DIR"
 echo "$now" > "$stamp"

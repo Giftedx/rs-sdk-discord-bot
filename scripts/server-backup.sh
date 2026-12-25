@@ -65,10 +65,14 @@
 #      owner and mode. The archive records root as the owner of every file, so this step sets them:
 #        /usr/local/sbin/rs-server-backup restore-gamelink-etc /root/rs-restore
 #   6. rm -rf /root/rs-restore /root/rs-restore.tar.gz
-#   7. Start the units of your mode, then the timers:
-#        split mode:        systemctl start rs-gamelink.service rs-discord-bot.service
-#        per-guild gamelink: systemctl start rs-gamelink@<guild>.service (each guild) rs-discord-bot.service
-#        one process:       systemctl start rs-discord-bot-single.service
+#   7. Start the units of your mode, then the timers. reset-failed clears the count of failed
+#      starts, because systemd refuses a start after three failed ones in 10 minutes. It prints a
+#      harmless error for a unit that is not loaded, so a ";" follows it, not "&&".
+#      Split mode (per-guild gamelink: name each rs-gamelink@<guild> in place of rs-gamelink):
+#        systemctl reset-failed rs-gamelink rs-discord-bot; systemctl start rs-gamelink rs-discord-bot
+#      One-process mode:
+#        systemctl reset-failed rs-discord-bot-single; systemctl start rs-discord-bot-single
+#      Both modes:
 #        systemctl start rs-backup.timer rs-revision-check.timer rs-restore-test.timer
 #
 #   server-backup.sh restore-gamelink-etc DIR

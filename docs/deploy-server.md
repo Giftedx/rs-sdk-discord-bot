@@ -138,6 +138,8 @@ ssh <user>@<server> "sudo -u rsbot -H bash -lc 'cd /opt/rs-discord-bot && BOX_US
 
 The check prints one JSON line. Exit code 0 means the job ran as `rsbox` and could read the code. It could not read `secrets/` or the bot’s environment. It left no process behind.
 
+At each start the bot itself runs Bun once as every box user, with the command of a job. When that fails, the log and an alert in `ALERT_CHANNEL_ID` name the user and the reason. When no guild can run a job, the bot refuses to start.
+
 ## Deploy scripts
 
 Root units never execute scripts from `/opt/rs-discord-bot` because `rsbot` owns that directory. Install root-owned copies of `rs-server-firewall`, `rs-server-backup` and `rs-server-restore-test` in `/usr/local/sbin`. [Socket-activated rs-boxd](#optional-socket-activated-rs-boxd) uses its own root-owned copy under `/usr/local/lib/rs-boxd`.
@@ -517,12 +519,12 @@ On a new server, run the bootstrap first. Create the users and groups for your m
    It knows these names: `account.env` (`rsgame:rsgame` 600), `token` and `guilds.json` (`root:rsgate` 640), and every other `*.env`, such as `gamelink.env` and `<guild>.env` (`root:rsgame` 640). It installs any other regular file as `root:root` 600 and logs `warning: <name> is not a known gamelink file; set its owner by hand`. It skips symbolic links and directories with a warning, so put a subdirectory back by hand. It replaces files of the same name and deletes nothing.
 
 6. Remove the extracted copy: `rm -rf /root/rs-restore /root/rs-restore.tar.gz`.
-7. Start the units of your mode, then the timers:
+7. Start the units of your mode, then the timers. After three failed starts in 10 minutes, systemd refuses your start too (`Start request repeated too quickly`), so clear that count first. For a unit that is not loaded, `reset-failed` prints a harmless error:
 
    ```bash
-   systemctl start rs-gamelink.service rs-discord-bot.service   # split mode
-   systemctl start rs-gamelink@alpha.service rs-discord-bot.service   # per-guild gamelink: every instance
-   systemctl start rs-discord-bot-single.service   # one-process mode
+   systemctl reset-failed rs-gamelink rs-discord-bot; systemctl start rs-gamelink rs-discord-bot   # split mode
+   systemctl reset-failed rs-gamelink@alpha rs-discord-bot; systemctl start rs-gamelink@alpha rs-discord-bot   # per-guild gamelink: every instance
+   systemctl reset-failed rs-discord-bot-single; systemctl start rs-discord-bot-single   # one-process mode
    systemctl start rs-backup.timer rs-revision-check.timer rs-restore-test.timer
    ```
 
@@ -580,7 +582,7 @@ In split mode, use a limited restart only if all these conditions hold.
 - The deployment check in step 7 passes before the update and after the checkout changes.
 
 For a limited restart, skip the box installation and restart in steps 4 and 6. Restart gamelink only if its frame rate changed.
-Stop and start the bot as in step 6. Complete step 7.
+Stop the bot, take the backup and start the bot as in step 6. Complete step 7.
 The bot logs the first successful gamelink health check and then one sample every 15 minutes per socket.
 Each sample includes the response time, the peak since the last sample, browser PSS and bot RSS.
 Discord shard resume logs include the elapsed time when the bot saw the reconnect start.
@@ -608,25 +610,41 @@ Run these commands from the root of your local clone with the target commit on `
    ssh <user>@<server> 'sudo systemctl stop rs-discord-bot'
    ```
 
+   In one-process mode, stop `rs-discord-bot-single` instead.
+
+   Take a backup before the new build starts. Go on only if this command succeeds. It prints the name of the new archive:
+
+   ```bash
+   ssh <user>@<server> 'sudo systemctl start rs-backup.service && sudo ls /var/backups/rs-discord-bot | tail -n 1'
+   ```
+
+   That archive is the way back. The new build can migrate `bot.sqlite` to a newer schema, and an older build then refuses to open it. To go back, deploy the old version with steps 2 to 5 and [restore](#restore-a-backup) that archive. Add `--force` to the `git push` of step 2: git refuses an older commit without it.
+
    For a full restart with `rs-boxd`, install its copy again (step 2 of [Optional: socket-activated `rs-boxd`](#optional-socket-activated-rs-boxd), with `main` as `<branch>`) and restart it:
 
    ```bash
    ssh <user>@<server> 'sudo systemctl restart rs-boxd.service'
    ```
 
-   For a limited restart with no frame rate change, keep gamelink active. Run only this command after the bot stops.
+   The start commands clear the count of failed starts first. After three failed starts in 10 minutes, systemd refuses your start too (`Start request repeated too quickly`). For a unit that is not loaded, `reset-failed` prints a harmless error, so a `;` follows it.
+
+   For a limited restart with no frame rate change, keep gamelink active and start only the bot:
 
    ```bash
-   ssh <user>@<server> 'sudo systemctl start rs-discord-bot'
+   ssh <user>@<server> 'sudo systemctl reset-failed rs-discord-bot; sudo systemctl start rs-discord-bot'
    ```
 
    Otherwise, restart gamelink and start the bot:
 
    ```bash
-   ssh <user>@<server> 'sudo systemctl restart rs-gamelink && sudo systemctl start rs-discord-bot'
+   ssh <user>@<server> 'sudo systemctl reset-failed rs-gamelink rs-discord-bot; sudo systemctl restart rs-gamelink && sudo systemctl start rs-discord-bot'
    ```
 
-   With per-guild gamelink, restart each `rs-gamelink@<guild>` in place of `rs-gamelink`. In one-process mode, run `sudo systemctl restart rs-discord-bot-single`.
+   With per-guild gamelink, name each `rs-gamelink@<guild>` in place of `rs-gamelink`. In one-process mode, start the only unit:
+
+   ```bash
+   ssh <user>@<server> 'sudo systemctl reset-failed rs-discord-bot-single; sudo systemctl start rs-discord-bot-single'
+   ```
 
 7. Inspect logs and run the drift check:
 
@@ -635,7 +653,7 @@ Run these commands from the root of your local clone with the target commit on `
    ssh <user>@<server> 'sudo bash -s --' < scripts/server-deploy-check.sh
    ```
 
-An update can migrate `bot.sqlite` to a newer schema, and an older build then refuses to open it, so going back needs a backup from before the update. After the update that first opens `bot.sqlite` with `secure_delete`, run `VACUUM` once while the bot is stopped. [running-the-bot.md](running-the-bot.md#stored-data-and-upgrades) gives the details and the command.
+After the update that first opens `bot.sqlite` with `secure_delete`, run `VACUUM` once while the bot is stopped. [running-the-bot.md](running-the-bot.md#stored-data-and-upgrades) gives the details and the command.
 
 ## Bootstrap reference
 
@@ -657,11 +675,11 @@ The bootstrap changes no sysctl value and installs no firewall.
 |---|---|---|
 | `scripts/server-firewall.sh` | `rsbox-egress.service`, `rsbox-egress-watch.timer`, `rsgame-egress.service`, `rsgame-egress-refresh.service`, `rsgame-egress.timer`, `ufw-rs-egress.conf` (a `ufw.service` drop-in that `server-deploy-check.sh` skips when it is absent) | Limits `rsbox` (`BOX_USERS`) to `127.0.0.1` on `PROXY_PORTS` (default `7790`) and drops IPv6. Limits `rsgame` to DNS (TCP/UDP 53 to `/etc/resolv.conf` nameservers including `127.0.0.53`), `ESTABLISHED,RELATED` replies, and TCP `443,7443` (plus explicit URL ports) to configured `RS_SERVER_HOST` hosts (read from env, `gamelink.env`, `account.env`, and per-guild `/etc/rs-gamelink/*.env`, skipping `.example` and symlinks). Reloading via `ExecReload=` (triggered hourly by `rsgame-egress.timer` -> `rsgame-egress-refresh.service`) re-inserts `RSBOX-EGRESS` and `RSGAME-EGRESS` above `ufw` rules without restarting bot or gamelink units. At boot, `rsgame-egress.service` runs `game-egress-refresh --wait 600`: when the game host does not resolve, it puts in DNS-only rules and looks the host up again every `GAME_DNS_RETRY_SEC` seconds (default 15) for up to 10 minutes. Gamelink starts after it, and the bot after gamelink, so a DNS outage at boot can delay them and `multi-user.target` by up to 10 minutes; a longer outage fails the unit, which alerts. `BOX_PORT_MAP` (entries `user:port`) gives each box user only the proxy port of its own guild ([Several channels](#several-channels)). `game-egress` and `game-egress-refresh` exit 1 when `RS_GATEWAY_URL` or `RS_BOT_PAGE_URL` has port 0, so `rsgame-egress.service` fails and gamelink, which `Requires=` it, does not start. A port with a leading zero (such as `07790`) in `PROXY_PORTS` or `SSH_PORT` is refused, because iptables would read it as octal. |
 | `scripts/server-backup.sh` | `rs-backup.service`, `rs-backup.timer` | Daily backup of `secrets/`, `data/` (excluding `jobs/` and `jobs.quarantine-*/`), and `/etc/rs-gamelink` to `/var/backups/rs-discord-bot`. Uses `sqlite3 .backup` or `bun:sqlite` `VACUUM INTO` (failing non-zero if `bot.sqlite` fails), verifies with `tar -tzf`, and optionally encrypts with `BACKUP_AGE_RECIPIENT`. Keeps `KEEP=14`. Mode `restore-gamelink-etc DIR` puts the files of `/etc/rs-gamelink` back with their owners ([Restore a backup](#restore-a-backup)). |
-| `scripts/server-restore-test.sh` | `rs-restore-test.service`, `rs-restore-test.timer` | Weekly restore check in a temporary directory. Decrypts `.tar.gz.age` with `BACKUP_AGE_IDENTITY` if encrypted, rejects `-wal` sidecars beside `bot.sqlite`, and runs `PRAGMA integrity_check` plus table checks (rejecting 0-byte or 0-table databases). SQLite opens a private copy of the database as `nobody`, through `sqlite3` (`SQLITE3`, a name or an absolute path) when it is installed, else `bun:sqlite`. |
+| `scripts/server-restore-test.sh` | `rs-restore-test.service`, `rs-restore-test.timer` | Weekly restore check of the newest archive in a temporary directory. It fails when that archive is older than 72 h, because a stopped `rs-backup.timer` makes no unit fail. An archive that you name can have any age. Decrypts `.tar.gz.age` with `BACKUP_AGE_IDENTITY` if encrypted, rejects `-wal` sidecars beside `bot.sqlite`, and runs `PRAGMA integrity_check` plus table checks (rejecting 0-byte or 0-table databases). SQLite opens a private copy of the database as `nobody`, through `sqlite3` (`SQLITE3`, a name or an absolute path) when it is installed, else `bun:sqlite`. |
 | `scripts/server-revision-check.sh` | `rs-revision-check.service`, `rs-revision-check.timer` | Fetches `/bot` (normalizing `client.js?v=...`) and hashes `client.js`. Without `RS_BOT_PAGE_URL`, it builds `https://<RS_SERVER_HOST>/bot` from the host as the bot reads it, and stops with an error that names `RS_SERVER_HOST` when the value is not a host name. On change, logs `REVISION CHANGED`, writes `DATA_DIR/revision-changed` (read by the bot) and `RESTART_FILE` (`/opt/rs-discord-bot/data/revision-restart` by default, consumed by root `ExecStartPost=+` to `try-restart` `rs-gamelink.service` and active `rs-gamelink@*.service` instances). |
-| `scripts/server-alert.sh` | `rs-alert@.service` (`OnFailure=`) | Runs as `rsbot`. Waits `300` s (`10` s if already `failed`) and posts one hourly alert to `ALERT_CHANNEL_ID`. Refuses `DISCORD_CHANNEL_ID` and player channels in `GUILDS_FILE`. |
+| `scripts/server-alert.sh` | `rs-alert@.service` (`OnFailure=`) | Runs as `rsbot`. Waits `300` s (`10` s if already `failed`) and posts one hourly alert to `ALERT_CHANNEL_ID`. Refuses `DISCORD_CHANNEL_ID` and player channels in `GUILDS_FILE`. When Discord gives no answer, `429` or `5xx`, it exits 75 and the unit tries again every 5 minutes until the message is delivered or the unit runs again. A `4xx` or an unreadable file exits 1 and is not tried again. |
 | `scripts/server-chrome-prune.sh` | Run over SSH as root | Lists (or deletes with `--apply`) unused versions under `/opt/rs-chrome` and stale `.download.*` directories older than 60 minutes, preserving versions in `RS_CHROME_PATH` or active `/proc` mappings. |
-| `scripts/server-deploy-check.sh` | Run over SSH as root | Read-only check. Compares the SHA-256 of `/usr/local/sbin/rs-server-*`, `/etc/systemd/system/{rs-,rsbox-,rsgame-}*.{service,timer,socket}`, the drop-ins `rs-discord-bot.service.d/boxd.conf` and `ufw.service.d/rs-egress.conf` (when installed), and `/etc/apparmor.d/rsbot-chrome-for-testing` against `/opt/rs-discord-bot`, and checks that each is a root-owned regular file that is not group- or world-writable. When `rs-boxd.service` is installed, it checks that `/usr/local/lib/rs-boxd` holds exactly the files of `BOXD_FILES`, each root-owned and equal to the checkout. It checks that `/usr/local/bin/bun` and its directory are root-owned and not group- or world-writable, and only then runs it to compare its version with `BUN_VERSION`. In split mode it checks that `rsgame` can read `src/`, `vendor/`, `node_modules/` and the package files, because one closed file stops `rs-gamelink` at its next start. It also checks the required units of split or one-process mode and runs `systemd-analyze verify`. A file of the checkout that is not a regular non-symlink file counts as drift. The check reads each file of the checkout through one open that neither follows a symbolic link nor waits on a FIFO, so a file that is swapped in during the check is reported as drift, and is never followed or waited on. A symbolic link in a directory above that file is still followed. Exits 1 on drift. |
+| `scripts/server-deploy-check.sh` | Run over SSH as root | Read-only check. Compares the SHA-256 of `/usr/local/sbin/rs-server-*`, `/etc/systemd/system/{rs-,rsbox-,rsgame-}*.{service,timer,socket}`, the drop-ins `rs-discord-bot.service.d/boxd.conf` and `ufw.service.d/rs-egress.conf` (when installed), and `/etc/apparmor.d/rsbot-chrome-for-testing` against `/opt/rs-discord-bot`, and checks that each is a root-owned regular file that is not group- or world-writable. When `rs-boxd.service` is installed, it checks that `/usr/local/lib/rs-boxd` holds exactly the files of `BOXD_FILES`, each root-owned and equal to the checkout. It checks that `/usr/local/bin/bun` and its directory are root-owned and not group- or world-writable, and only then runs it to compare its version with `BUN_VERSION`. In split mode it checks that `rsgame` can read `src/`, `vendor/`, `node_modules/` and the package files, because one closed file stops `rs-gamelink` at its next start. It also checks the required units of split or one-process mode, reports each installed `rs-*.timer` that is not active, and runs `systemd-analyze verify`. A file of the checkout that is not a regular non-symlink file counts as drift. The check reads each file of the checkout through one open that neither follows a symbolic link nor waits on a FIFO, so a file that is swapped in during the check is reported as drift, and is never followed or waited on. A symbolic link in a directory above that file is still followed. Exits 1 on drift. |
 
 ### How root runs the script
 

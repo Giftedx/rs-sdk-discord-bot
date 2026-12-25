@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, setSystemTime, test } from 'bun:test';
 import type Anthropic from '@anthropic-ai/sdk';
-import { ChannelType, MessageFlags, PermissionFlagsBits, type ButtonInteraction, type ChatInputCommandInteraction, type Client, type Message, type TextChannel } from 'discord.js';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { Database } from 'bun:sqlite';
+import { ChannelType, MessageFlags, PermissionFlagsBits, PermissionsBitField, type ButtonInteraction, type ChatInputCommandInteraction, type Client, type Message, type PermissionsString, type TextChannel } from 'discord.js';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { JobCgroup } from '../box/cgroup';
@@ -15,7 +16,7 @@ import { continuationText } from '../shared/continuation';
 import { createKeyedLock } from '../shared/concurrency';
 import { loadBotConfig } from './config';
 import { jobSignal, wakeContextText } from './executor';
-import { itemLedgerSource, startGuild, type Shared } from './guild';
+import { isPermanentDiscordError, itemLedgerSource, startGuild, type Shared } from './guild';
 import type { RunningInstruction } from './guild-context';
 import { isResting, OUT_WAIT_MS, RESTING_NOTE, STARTING_NOTE } from './idle-logout';
 import { BOARD_BTN_ID, STOP_BTN_PREFIX } from './next-moves';
@@ -1162,6 +1163,51 @@ describe('Wave 2 bot behaviors in guild', () => {
       expect(logs.some(l => l.includes('ALERT the channel cannot be fetched'))).toBe(true);
       await guild.stop();
       db.close();
+    }
+  });
+
+  /** Attaches a guild with one waiting request, in a channel where the bot lacks these permissions. null: discord.js does not know. */
+  async function attachWithout(denied: PermissionsString[] | null) {
+    const fx = makeFixture();
+    // An administrator has every permission, so that one goes too.
+    const granted = denied && new PermissionsBitField(PermissionsBitField.All).remove('Administrator', ...denied);
+    Object.assign(fx.channel, { permissionsFor: () => granted });
+    Object.assign(fx.discord, { user: { id: 'bot-1' } });
+    const guild = await startGuild(fx.sh, fx.gCfg);
+    const id = fx.db.enqueueInstruction(fx.gCfg.name, 'alice', 'chop trees');
+    const fatal: { why: string; err: unknown }[] = [];
+    const warnings: string[] = [];
+    await guild.attach(fx.discord, (why, err) => fatal.push({ why, err }), text => warnings.push(text));
+    for (let i = 0; i < 50 && fatal.length === 0 && fx.db.getInstruction(id)?.status !== 'done'; i++) await Bun.sleep(5);
+    const status = fx.db.getInstruction(id)?.status;
+    await guild.stop();
+    fx.db.close();
+    return { fatal, warnings, status, sent: fx.channelSent.length, logs: fx.logs };
+  }
+
+  test.each<[PermissionsString[], string]>([
+    [['SendMessages'], 'Send Messages'],
+    [['ViewChannel', 'SendMessages', 'AttachFiles'], 'View Channels, Send Messages'],
+  ])('without %j nobody can see an answer: attach fails for good, names what is missing and starts no request', async (denied, names) => {
+    const r = await attachWithout(denied);
+    const why = `the bot lacks permissions in the channel (${names})`;
+    expect(r.fatal).toEqual([{ why, err: { code: 50013 } }]);
+    expect(isPermanentDiscordError(r.fatal[0]!.err)).toBe(true);
+    expect(r.logs.some(l => l.includes(`ALERT ${why}`))).toBe(true);
+    expect({ status: r.status, sent: r.sent, warnings: r.warnings }).toEqual({ status: 'waiting', sent: 0, warnings: [] });
+  });
+
+  test('any other missing permission gives one warning that names it and what stops, and the guild runs', async () => {
+    const r = await attachWithout(['AttachFiles', 'SendMessagesInThreads']);
+    expect(r.warnings).toEqual([
+      'the bot lacks permissions in the channel: Attach Files (no status card and no pictures), Send Messages in Threads (no posts in the adventure log and the gallery). Grant them to the role of the bot, then restart the bot.',
+    ]);
+    expect({ fatal: r.fatal, status: r.status }).toEqual({ fatal: [], status: 'done' });
+  });
+
+  test('all permissions, or a bot member that discord.js does not know yet, give no warning', async () => {
+    for (const r of [await attachWithout([]), await attachWithout(null)]) {
+      expect({ fatal: r.fatal, warnings: r.warnings, status: r.status }).toEqual({ fatal: [], warnings: [], status: 'done' });
     }
   });
 
@@ -4399,6 +4445,85 @@ describe('the role check of reactions', () => {
     expect(f.db.getInstruction(f.second)?.status).toBe('waiting');
     await f.guild.stop();
     f.db.close();
+  });
+});
+
+describe('erasing a player by hand', () => {
+  const robin = { id: '777777777777777777', name: "Robin O'Hara", message: 'msg-robin' };
+  const sam = { id: '888888888888888888', name: 'Sam', message: 'msg-sam' };
+
+  /** A bot that sorts each message as a request and ends each request with the name of its player. */
+  async function boot(dbPath: string) {
+    const usage = { input_tokens: 1, output_tokens: 1 };
+    const names = [robin.name, sam.name];
+    const fx = makeFixture({
+      dbPath,
+      env: { DISCORD_WELCOME: '1' },
+      anthropicCreate: async () => ({ content: [{ type: 'text', text: '{"to_bot":true,"kind":"instruction"}' }], usage, stop_reason: 'end_turn', model: 'claude-haiku-5-5' }),
+      betaCreate: async () => ({
+        content: [{ type: 'tool_use', id: 't1', name: 'finish', input: { status: 'done', summary: `Done, ${names.shift()}.` } }], usage, stop_reason: 'tool_use', model: 'claude-sonnet-5-5',
+      }),
+    });
+    const guild = await startGuild(fx.sh, fx.gCfg);
+    await guild.attach(fx.discord, () => {});
+    const replies: string[] = [];
+    const say = (who: typeof robin, text: string) => guild.onMessage({
+      id: who.message, channel: {}, author: { id: who.id, username: who.name }, member: { displayName: who.name, roles: [] },
+      react: async () => {}, reply: async (p: { content: string }) => { replies.push(p.content); },
+    } as unknown as Message, text, true, async () => [], 'bot');
+    return { ...fx, guild, replies, say };
+  }
+
+  test('the statements of docs/security.md leave nothing of a player who used every feature, and keep the others', async () => {
+    const guide = readFileSync(join(import.meta.dir, '..', '..', 'docs', 'security.md'), 'utf8');
+    const dbPath = join(makeTmp(), 'bot.sqlite');
+    const { db, gCfg, guild, say } = await boot(dbPath);
+    // Both players write for the first time, vote for each other and get a result.
+    guild.setPaused(true);
+    await say(robin, 'cut ten willow logs');
+    await say(sam, 'fish some shrimps');
+    await guild.onReaction({ messageId: sam.message, userId: robin.id, userIsBot: false, emoji: '👍' });
+    await guild.onReaction({ messageId: robin.message, userId: sam.id, userIsBot: false, emoji: '👍' });
+    guild.setPaused(false);
+    guild.tick();
+    await waitFor(() => db.countEventsSince(gCfg.name, 'instruction_done', 0) === 2, 'two results');
+    await guild.stop();
+    db.raw.query("INSERT INTO instructions (guild, user, text, status, created_at) VALUES (?, ?, 'a row without a user ID', 'done', 1)").run(gCfg.name, robin.name);
+    db.close();
+
+    const file = new Database(dbPath);
+    const tables = (file.query("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map(t => t.name);
+    /** Each row of the whole database that holds the ID, the name or the message ID, after the name of its table. */
+    const rowsOf = (who: typeof robin) => tables.flatMap(t => file.query(`SELECT * FROM ${t}`).all().map(row => `${t} ${JSON.stringify(row)}`))
+      .filter(row => [who.id, who.name, who.message].some(x => row.includes(x)));
+    const inFile = () => [robin.id, robin.name].filter(x => ['', '-wal'].some(end => existsSync(dbPath + end) && readFileSync(dbPath + end).includes(x)));
+    const used = [...new Set(rowsOf(robin).map(row => row.split(' ')[0]!))].sort();
+    expect(used).toEqual(['events', 'feats', 'instructions', 'queue_votes', 'seen']);
+    expect(used.filter(t => !guide.includes(`\n| \`${t}\``))).toEqual([]); // the table of the guide names them all
+    expect(inFile()).toHaveLength(2);
+    const others = rowsOf(sam);
+    const vote = others.filter(row => row.startsWith('queue_votes '));
+    expect(vote).toHaveLength(1);
+
+    const steps = guide.match(/```sql\n([\s\S]*?)```/)![1]!
+      .replaceAll('<user id>', robin.id).replaceAll('<display name>', robin.name.replaceAll("'", "''"));
+    expect(steps).not.toMatch(/<[a-z ]+>/);
+    file.exec(steps);
+
+    expect(rowsOf(robin)).toEqual([]);
+    // Sam keeps everything but the vote for the request that is gone. The feat of Robin stays without a name.
+    expect(rowsOf(sam)).toEqual(others.filter(row => !vote.includes(row)));
+    expect(file.query('SELECT (SELECT COUNT(*) FROM feats) AS feats, (SELECT COUNT(*) FROM request_results) AS results').get()).toEqual({ feats: 2, results: 1 });
+    file.close();
+    expect(inFile()).toEqual([]); // no remnant in a free page either
+
+    const again = await boot(dbPath);
+    await again.say(sam, 'what is in the bank?');
+    await again.say(robin, 'cut ten oak logs');
+    expect(again.replies.filter(r => r.includes('👋 Welcome!'))).toHaveLength(1);
+    expect(again.db.getSeen(gCfg.name, `welcomed:${robin.id}`)).not.toBeNull();
+    await again.guild.stop();
+    again.db.close();
   });
 });
 
