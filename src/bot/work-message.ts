@@ -6,7 +6,7 @@ import type { AttachmentBuilder, MessageCreateOptions, TextChannel } from 'disco
 import { cardIsGone } from '../discord/status-card';
 import type { InstructionRow } from '../orchestrator/db';
 import { SNOWFLAKE } from '../shared/config';
-import { parseContinuation } from '../shared/continuation';
+import { CLARIFICATION, parseContinuation } from '../shared/continuation';
 import { errText } from '../shared/runtime';
 import { capCodePoints } from '../shared/sanitize';
 import type { GuildContext } from './guild-context';
@@ -25,8 +25,14 @@ const HEADER_TEXT_MAX = 250;
  */
 export function rowDisplayText(row: { wake?: string; text: string }): string {
   const c = row.wake === 'continue' ? parseContinuation(row.text) : null;
-  if (c) return `${c.request} (step ${c.step} of ${c.maxSteps})`;
-  return row.wake === undefined || row.wake === 'instruction' ? row.text : row.text.split('\n', 1)[0]!;
+  if (c) return `${asSaid(c.request)} (step ${c.step} of ${c.maxSteps})`;
+  return row.wake === undefined || row.wake === 'instruction' ? asSaid(row.text) : row.text.split('\n', 1)[0]!;
+}
+
+/** The request and each answer of the player to a question of the bot. */
+function asSaid(request: string): string {
+  const [first, ...answers] = request.split(CLARIFICATION);
+  return first + answers.map(a => ` (answer: ${a})`).join('');
 }
 
 /** The first line of a message about a row: what happens, for whom, and the request. */

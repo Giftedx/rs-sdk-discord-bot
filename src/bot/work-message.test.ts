@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { FULL_INVENTORY_TEXT, REVIEW_TEXT } from '../orchestrator/wakes';
-import { continuationText } from '../shared/continuation';
+import { CLARIFICATION, continuationText } from '../shared/continuation';
 import type { WakeKind } from '../shared/runtime';
 import { openDb } from '../orchestrator/db';
 import { CALL_AFTER_MS, callPlayer, rowDisplayText } from './work-message';
@@ -11,6 +11,7 @@ describe('rowDisplayText', () => {
   test('players read their own words, and the step of a request that goes on', () => {
     expect(rowDisplayText({ wake: 'instruction', text: 'Fish 100 trout.\nThen cook them' })).toBe('Fish 100 trout.\nThen cook them');
     expect(rowDisplayText({ wake: 'continue', text: step })).toBe('Fish 100 trout.\nThen cook them (step 2 of 6)');
+    expect(rowDisplayText({ wake: 'instruction', text: `get inside${CLARIFICATION}the west gate${CLARIFICATION}yes` })).toBe('get inside (answer: the west gate) (answer: yes)');
   });
 
   test('a row that the bot queued for itself shows its first line, and none of the orders for the AI', () => {

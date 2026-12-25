@@ -407,7 +407,7 @@ describe('createGuildRouter', () => {
     };
     const labels = (r: Reply) => r.components.map(row => row.components.map(b => b.data.label));
     const refused = await press([]);
-    expect(refused).toMatchObject({ content: 'You do not have the role that can see that.', flags: MessageFlags.Ephemeral, components: [] });
+    expect(refused).toMatchObject({ content: 'You need the <@&223456789012345678> role to see that.', flags: MessageFlags.Ephemeral, components: [] });
     ctx.logThreadInfo = { id: '2', url: 'https://discord.com/channels/1/2' };
     expect(labels(await press([]))).toEqual([['Adventure Log']]);
     expect(labels(await press(['223456789012345678']))).toEqual([['Equipment', 'Nearby', 'Prayer', 'Dialogue', 'Market (GE)'], ['Adventure Log']]);
@@ -2217,7 +2217,7 @@ describe('a question of the bot, and "continue"', () => {
       const { t, receipt } = await asked();
       const { replies, reacts } = await t.say('robin', text, { to: receipt, kind });
       expect([replies, reacts]).toEqual([[], ['\u2705']]);
-      expect(t.queue()).toEqual([`${REQUEST}\nPlayer clarification: ${answer}`]);
+      expect(t.queue()).toEqual([`${REQUEST} (answer: ${answer})`]);
       expect(t.db.resumeCandidates(t.guild, { target: receipt })).toEqual([]);
       t.db.close();
     }
@@ -2240,7 +2240,7 @@ describe('a question of the bot, and "continue"', () => {
     t.db.close();
     const next = await asked();
     await next.t.say('robin', 'yes');
-    expect(next.t.queue()).toEqual([`${REQUEST}\nPlayer clarification: yes`]);
+    expect(next.t.queue()).toEqual([`${REQUEST} (answer: yes)`]);
     next.t.db.close();
   });
 
@@ -2341,7 +2341,7 @@ describe('a question of the bot, and "continue"', () => {
     expect(full!.content).toBe(`${ADMIT_TEXT.full}\nYour answer was: Use the west gate, as in <https://example.org/map>`);
     t.db.cancelWaiting(t.db.listQueue(t.guild)[0]!.id);
     await t.submitForm('robin', form, 'the west gate');
-    expect(t.queue()).toContain(`${REQUEST}\nPlayer clarification: the west gate`);
+    expect(t.queue()).toContain(`${REQUEST} (answer: the west gate)`);
     const [late] = await t.submitForm('sam', form, 'the north gate');
     expect(late!.content).toContain('already picked up');
     expect(late!.content).toEndWith('Your answer was: the north gate');

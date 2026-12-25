@@ -737,7 +737,7 @@ export function createGuildRouter(ctx: GuildContext) {
     userId: string | undefined,
   ): Promise<void> {
     if (!allowed(member) && !canOperate(member)) {
-      await interaction.reply({ content: 'You do not have the role that can see the status.', flags: MessageFlags.Ephemeral }).catch(() => {});
+      await privately(interaction, needsRole('see the status'));
       return;
     }
     const canDefer = typeof interaction.deferReply === 'function' && typeof interaction.editReply === 'function';
@@ -1216,9 +1216,9 @@ export function createGuildRouter(ctx: GuildContext) {
       .flatMap(([label, url]) => url ? [new ButtonBuilder().setURL(url).setLabel(label!).setStyle(ButtonStyle.Link)] : []);
     const rows = [cards, threads].filter(row => row.length > 0);
     await interaction.reply({
-      content: rows.length ? 'More to look at:' : 'You do not have the role that can see that.',
+      content: rows.length ? 'More to look at:' : needsRole('see that'),
       components: rows.map(row => new ActionRowBuilder<ButtonBuilder>().addComponents(row)),
-      flags: MessageFlags.Ephemeral,
+      flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] },
     }).catch(() => {});
   }
 
