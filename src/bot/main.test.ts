@@ -452,6 +452,33 @@ describe('runBot lifecycle, routing, and resilience', () => {
     await done;
   });
 
+  test('a reply "cancel" to the message of an own request needs no mention', async () => {
+    const seen: { text: string; direct: boolean }[] = [];
+    const ctx = makeDeps({
+      openDb: p => {
+        const db = openDb(p);
+        db.setMessageId(db.enqueueInstruction('main', 'Sam', 'walk to Varrock', 'instruction', { userId: 'sam' }), 'sam-1');
+        return db;
+      },
+      onGuildMsg: async (text, direct) => { seen.push({ text, direct }); },
+    });
+    const handle = await runBot(ctx.deps);
+    const reply = (author: string, content: string) => ctx.clients[0]!.emit(Events.MessageCreate, {
+      id: `${author}-reply`, channelId: '123456789012345678', channel: {}, attachments: new Map(), content,
+      guild: { members: { me: { roles: { botRole: null } } } },
+      author: { id: author, username: author, bot: false }, member: { displayName: author, roles: ['role-ok'] },
+      mentions: { everyone: false, users: new Map([['sam', {}]]), roles: new Map(), repliedUser: { id: 'sam' } },
+      reference: { messageId: 'sam-1' }, reply: async () => {},
+    });
+    // Talk between players stays theirs: another player's "stop", and other words of the player.
+    reply('mia', 'stop');
+    reply('sam', 'that was a typo');
+    reply('sam', 'cancel');
+    await new Promise(r => setTimeout(r, 10));
+    expect(seen).toEqual([{ text: 'cancel', direct: true }]);
+    await handle.shutdown(0);
+  });
+
   test('I9: bound-awaits waitKnowledgeReady(knowledge, 2_000) before starting guilds', async () => {
     let bodyResolved = false;
     let bodyReadyWhenGuildStarted = false;

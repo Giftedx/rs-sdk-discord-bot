@@ -26,7 +26,7 @@ import { errText } from '../shared/runtime';
 import type { GuildConfig } from '../shared/game-config';
 import { DISCORD_MAX, escapeRe, sanitizeDiscordText } from '../shared/sanitize';
 import { sdNotify, startWatchdog, type WatchdogHandle } from '../shared/sd-notify';
-import { shouldFastSkipAmbient, type ChannelLine } from './addressee';
+import { isUnambiguousStop, shouldFastSkipAmbient, type ChannelLine } from './addressee';
 import { discordClientOptions } from './client-options';
 import { startDiscordArt } from './discord-art';
 import { boxLockKey, loadBotConfig, type BotConfig } from './config';
@@ -687,7 +687,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       const mentioned = mentionsBot(message.mentions.users.keys(), message.mentions.roles.keys(), botId, botRoleId);
       const repliedId = message.mentions.repliedUser?.id ?? null;
       const target = message.reference?.messageId;
-      const direct = mentioned || repliedId === botId || (!!target && (historyBuffer.isBotMessage(message.channelId, target) || db.isReceipt(g.name, target)));
+      let direct = mentioned || repliedId === botId || (!!target && (historyBuffer.isBotMessage(message.channelId, target) || db.isReceipt(g.name, target)));
       if (!readAll && !direct) return;
 
       if (message.content === '' && message.attachments.size === 0) {
@@ -707,6 +707,9 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
         }
         return;
       }
+
+      // "cancel" under the message of an own request is for the bot, although a person wrote that message.
+      if (!direct && target && isUnambiguousStop(stripped)) direct = db.rowByMessage(g.name, target)?.userId === message.author.id;
 
       // O5: Fast-skip non-direct messages replying to/mentioning others (including @everyone), or pure URL/emoji chatter.
       if (!direct) {
