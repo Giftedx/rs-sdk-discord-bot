@@ -95,7 +95,7 @@ export function helpEmbed(h: HelpInput): HelpEmbed {
       value: [
         'I do one request at a time, and the others wait their turn.',
         'React 👍 to a waiting request to move it up, or ❌ to your own to take it back.',
-        'Say "stop", press **Stop** or use `/stop` at any time. It also stops the request of somebody else.',
+        'Press **Stop**, or reply "stop" to a request, to end that one. `/stop` ends all that runs, also for the others.',
       ].join('\n'),
     },
     {
