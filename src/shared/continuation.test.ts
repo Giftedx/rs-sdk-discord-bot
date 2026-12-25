@@ -78,7 +78,7 @@ describe('continuationDecision', () => {
   test('the step limit, the dollar limit, a pause and the monthly cap end the chain with a reason', () => {
     expect(continuationDecision({ ...base, limits: { maxSteps: 0, maxUsd: 1.5 } })).toEqual({ next: null, why: 'continuing is off' });
     expect(continuationDecision({ ...base, wake: 'continue', rowText: continuationText(chain({ step: 6 })) }))
-      .toEqual({ next: null, why: 'the limit of 6 continuation steps is reached' });
+      .toEqual({ next: null, why: 'the limit of 6 steps for one request is reached' });
     expect(continuationDecision({ ...base, usedUsd: 1.5 })).toEqual({ next: null, why: 'the request used its spend limit' });
     // A step needs CONTINUE_MIN_STEP_USD of headroom: less would stop at its first model call.
     expect(CONTINUE_MIN_STEP_USD).toBe(0.1);
@@ -90,6 +90,6 @@ describe('continuationDecision', () => {
 
   test('a limit lowered since the chain started applies at once', () => {
     const d = continuationDecision({ ...base, wake: 'continue', rowText: continuationText(chain({ step: 3, maxSteps: 6 })), limits: { maxSteps: 3, maxUsd: 1.5 } });
-    expect(d).toEqual({ next: null, why: 'the limit of 3 continuation steps is reached' });
+    expect(d).toEqual({ next: null, why: 'the limit of 3 steps for one request is reached' });
   });
 });

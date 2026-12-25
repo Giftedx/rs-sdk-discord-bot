@@ -38,7 +38,7 @@ export function dayOf(at: number, now: number): string {
 }
 
 // A display name is any text. Without these signs it cannot format or hide the text around it.
-const playerName = (raw: string, clean: (s: string) => string): string => clean(raw).replace(/[*`~|\\]/g, '').replace(/\s+/g, ' ').trim();
+export const playerName = (raw: string, clean: (s: string) => string): string => clean(raw).replace(/[*`~|\\]/g, '').replace(/\s+/g, ' ').trim();
 
 /** The party with names that are safe to show. */
 function partyData(party: Story['party'], clean: (s: string) => string): PartyMember[] {

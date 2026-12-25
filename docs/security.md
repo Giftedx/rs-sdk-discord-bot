@@ -39,7 +39,7 @@ Each player’s latest offer stays in memory for the guild. A restart, a stop or
 The router checks the Discord user ID, the bot message ID and the exact delivered text in recent history. It checks the referenced message for a reply and the preceding line otherwise.
 It passes only the visible action from the final “Shall I …?” sentence through the usual admission and confirmation checks. The gameplay model receives it as an untrusted Discord instruction. A qualified yes needs a full request. The answer model returns optional action text separately. The router compares it with what Discord actually delivered. A legacy plain reply may end with a single “Shall I …?” or “Want me to …?” proposal.
 
-A typed resume uses the Discord user ID and guild on a finished step and its original instruction. A **Continue**, **Try again** or **Answer** button works for every allowed player in the guild, and the new request belongs to the player who pressed it. Results from the past 24 hours qualify once, unless they are done. The bot takes only the result ID from a button or form, and it reads the request from the database for the guild of the press. The answer in the form has at most 300 characters, and the request and the answer together stay within the limit of one request. The bot joins it to the original request as untrusted text. A blocked result needs an answer. An idea button holds a key, and the bot makes the request from that key. Admission, budget and confirmation apply to the combined text. A receipt reference selects the work. It grants no permissions. Deleting the instruction removes its result and receipt link. Earlier instructions have no inferred result. Script observations store counts and short descriptions of game changes without raw dialogue.
+A typed resume uses the Discord user ID and guild on a finished step and its original instruction. A **Continue**, **Do it again**, **Try again** or **Answer** button works for every allowed player in the guild, and the new request belongs to the player who pressed it. Results from the past 24 hours qualify once, unless they are done. The bot takes only the result ID from a button or form, and it reads the request from the database for the guild of the press. The answer in the form has at most 300 characters, and the request and the answer together stay within the limit of one request. The bot joins it to the original request as untrusted text. A blocked result needs an answer. An idea button holds a key, and the bot makes the request from that key. Admission, budget and confirmation apply to the combined text. A receipt reference selects the work. It grants no permissions. Deleting the instruction removes its result and receipt link. Earlier instructions have no inferred result. Script observations store counts and short descriptions of game changes without raw dialogue.
 
 The design treats four sources as untrusted: Discord users, game chat, the output of the box, and the files that the box writes. The bot's nickname in each guild is untrusted too: anyone with Manage Nicknames there can set it. It reaches the small model only as JSON data inside data tags: for the classifier, as the JSON string in a `<bot_name>` tag and as the `from` of the bot's own lines in `<history>`; for the answer to a question, as the `from` of the bot's own lines in `<history>`.
 
@@ -131,11 +131,13 @@ The bot shows the player's location in the **Working on** message and on its ser
 
 In `seen` the bot keeps the current request's route and the travel since the last banner update. Each trail holds up to 512 positions per guild. The bot also stores the instruction ID, banner and image hashes, upload time and retry times. Set `DISCORD_GAME_BANNER=0` to stop collection and uploads. This leaves the last banner on Discord.
 
+Also in `seen` is the ID of the bot's own message about the current request, until that message shows the result.
+
 The bot keeps Discord data in `DATA_DIR/bot.sqlite` (mode `0o600`, for `rsbot` only). The hourly maintenance of `src/bot/main.ts` deletes old rows (its first run is at the first tick after start):
 
 | Table and columns | Discord data | Kept for |
 |---|---|---|
-| `instructions`: `user`, `user_id`, `message_id`, `text`, `summary` | The display name, user ID and message ID of the requester, the full text of the instruction, and the AI's summary | 90 days after the instruction ended. Waiting and running rows, and the newest review row of each guild, have no age limit. Earlier steps and their spend stay while a continuation waits or runs. |
+| `instructions`: `user`, `user_id`, `message_id`, `text`, `summary` | The display name, user ID and message ID of the requester, the full text of the instruction, and the summary: the AI's words, or the display name of the member who stopped the instruction. Its `events` row repeats the summary | 90 days after the instruction ended. Waiting and running rows, and the newest review row of each guild, have no age limit. Earlier steps and their spend stay while a continuation waits or runs. |
 | `request_results` | Bot receipt message ID, outcome and links between steps, the original instruction and a resume | Deleted with the step or its original instruction. |
 | `feats`: `user_id`, `user` | The user ID and display name of the player whose request led to a level, a quest or a finished request. It holds no message text. | No age limit. `/story forget_me:true` clears both for the player who uses it. |
 | `queue_votes`: `user_id` | The user IDs of the voters | As long as the instruction that they voted on. |
@@ -164,6 +166,10 @@ DELETE FROM events WHERE type = 'instruction_done' AND '<user id>' = (
 DELETE FROM queue_votes WHERE user_id = '<user id>'
   OR instruction_id IN (SELECT id FROM instructions WHERE user_id = '<user id>');
 UPDATE feats SET user_id = NULL, user = NULL WHERE user_id = '<user id>';
+-- An instruction that a member stopped names them, without the signs * ` ~ | \ ("topped" fits "Stopped" and "stopped").
+UPDATE instructions SET summary = replace(summary, 'topped by <display name>', 'topped by a player');
+UPDATE events SET text = replace(text, 'topped by <display name>', 'topped by a player'),
+  data = replace(data, 'topped by <display name>', 'topped by a player') WHERE type = 'instruction_done';
 DELETE FROM instructions WHERE user_id = '<user id>'
   OR (user_id IS NULL AND wake = 'instruction' AND user = '<display name>');
 DELETE FROM seen WHERE key = 'welcomed:<user id>';

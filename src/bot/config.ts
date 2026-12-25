@@ -66,7 +66,7 @@ export interface BotConfig {
   // The skill levels that get a main-channel post; null = the default list of posts.ts.
   milestoneLevels: number[] | null;
   recapHourUtc: number | undefined;
-  /** DISCORD_SHOW_SPEND: show the month's spend on the public status card and to players in /status. */
+  /** DISCORD_SHOW_SPEND: show turns and dollars under results, and the month's spend on the status card and to players in /status. */
   showSpend: boolean;
   gameEmojis?: boolean;
   gameAvatar?: boolean;

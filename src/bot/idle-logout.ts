@@ -96,7 +96,7 @@ export function createIdleLogout(d: IdleLogoutDeps): IdleLogout {
       return;
     }
     if (now - lastBusyAt < d.idleMs || d.link.tabStatus() !== 'in_game') return;
-    // A row that waits (paused, or over the spend cap) or a timer that is due soon needs the game.
+    // A row that waits for the end of a pause, or a timer that is due soon, needs the game.
     if (d.workAhead(now)) {
       lastBusyAt = now;
       return;

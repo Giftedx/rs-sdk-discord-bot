@@ -5,7 +5,7 @@ import { createDeathEnricher, diffStates, guessKiller } from '../events/diff';
 import { createQuestWatcher } from '../events/quest';
 import { createPageReader } from '../events/speech';
 import { createSlayerWatcher, nextSlayerTask, type SlayerEvent, type SlayerTask } from '../events/slayer';
-import { goalSummary } from '../shared/goal';
+import { goalSummary, goalTarget } from '../shared/goal';
 import { errText } from '../shared/runtime';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import type { GuildContext } from './guild-context';
@@ -405,12 +405,13 @@ export function createGuildPoller(ctx: GuildContext) {
     ctx.runNext(bStatus, paused);
   }
 
-  /** The queue text of an autopilot run: the goal line, so the queue and the logs say what it is for. */
+  /** The queue text of an autopilot run: our goal for the players, then the script and the progress for the logs. */
   function autopilotText(): string {
     const gp = ctx.goalProgress();
     const ap = gp?.spec.autopilot;
     if (!gp || !ap) return 'Autopilot run.';
-    return `Autopilot run of ${ap.script}: ${goalSummary(ctx.getGoal(), gp.spec, gp.progress)}`;
+    const goal = (ctx.getGoal() ?? goalTarget(gp.spec)).replace(/\s+/g, ' ').trim();
+    return `Our goal: ${goal}\nAutopilot run of ${ap.script}: ${goalSummary(ctx.getGoal(), gp.spec, gp.progress)}`;
   }
 
   return {

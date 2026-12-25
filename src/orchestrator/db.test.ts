@@ -170,6 +170,57 @@ describe('orchestrator db', () => {
     expect(db.getInstruction(a)!.summary).toContain('restarted');
   });
 
+  test('the third restart leaves a result that a player can take further', () => {
+    let t = 1_000;
+    const db = openDb(':memory:', () => t);
+    const giveUp = (id: number) => {
+      for (let i = 0; i < 3; i++) {
+        expect(db.startInstruction(id)).toBe(true);
+        db.recoverAfterRestart();
+      }
+      expect(db.getInstruction(id)).toMatchObject({ status: 'stopped', summary: 'I restarted three times during this request, so I stopped it.' });
+    };
+    const ended = (text: string, outcome: string) => {
+      const id = db.enqueueInstruction('g1', 'alice', text, 'instruction', { userId: 'u1' });
+      db.startInstruction(id);
+      db.finishInstruction(id, 'done', 'Half.', 0);
+      db.saveRequestOutcome(id, id, outcome);
+      return id;
+    };
+
+    // A request that takes an older result further: both can go on, because this one did not do its work.
+    const older = ended('bank 20 oak logs', 'incomplete');
+    const again = db.enqueueInstruction('g1', 'alice', 'bank 20 oak logs', 'instruction', { userId: 'u1' });
+    db.markResumed(older, again);
+    giveUp(again);
+    expect(db.requestOutcome(again)).toBe('stopped');
+    expect(db.resumeTarget('g1', again)).toMatchObject({ id: again, request: 'bank 20 oak logs' });
+    expect(db.resumeTarget('g1', older)).toMatchObject({ id: older });
+
+    // A next step: the request goes on from the step that ended, and only from there.
+    const root = ended('complete 3 quests', 'continuing');
+    const step = db.enqueueInstruction('g1', 'alice', `Continue request #${root} (step 1 of 6): complete 3 quests\nLast step: One.`, 'continue', { userId: 'u1' });
+    giveUp(step);
+    expect(db.resumeCandidates('g1', { userId: 'u1' })).toMatchObject([{ id: step, request: 'complete 3 quests', outcome: 'stopped' }]);
+    expect(db.resumeTarget('g1', root)).toBeNull();
+
+    // Nobody asked for a timer, so it leaves no result.
+    const timer = db.enqueueInstruction('g1', 'timer', 'check the farm', 'timer');
+    giveUp(timer);
+    expect(db.requestOutcome(timer)).toBeNull();
+
+    // Every result that no message shows is missing. A message that can still change is left alone, unless a restart was the end.
+    const missing = (other: number | null) => db.unshownResults('g1', other).map(r => r.id);
+    expect(missing(null)).toEqual([older, again, root, step]);
+    expect(missing(root)).toEqual([older, again, step]);
+    expect(missing(step)).toEqual([older, again, root, step]);
+    expect(db.unshownResults('g2', null)).toEqual([]);
+    db.linkReceipt(again, 'msg-1');
+    expect(missing(root)).toEqual([older, step]);
+    t += 86_400_001;
+    expect(missing(null)).toEqual([]);
+  });
+
   test('a clean stop requeues the row and does not count as a restart', () => {
     const db = openDb(':memory:');
     const a = db.enqueueInstruction('g1', 'alice', 'one');

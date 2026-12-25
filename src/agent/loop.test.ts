@@ -553,7 +553,7 @@ describe('context, diary, time cap and escalation from the start', () => {
     expect(timeouts).toEqual([120_000]);
     expect(r.stopReason).toBe('time_cap');
     expect(r.turns).toBe(1);
-    expect(r.summary).toBe('I ran out of time (time limit reached), so I stopped here.');
+    expect(r.summary).toBe('This request used its time limit, so I stopped.');
   });
 
   test('no maxInstructionMs means no time cap', async () => {

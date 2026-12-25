@@ -25,6 +25,11 @@ import type {
 
 export type { AgentDeps, AgentJobResult, AgentTimerInfo, InstructionResult, RunOptions, WakeKind };
 
+/** The summary of a request that the model refused. A new try gets the same answer. */
+export const REFUSED_SUMMARY = 'I cannot carry out this request as asked.';
+/** The summary of a request that ran into the time limit, here or in the backstop of the caller. */
+export const TIME_LIMIT_SUMMARY = 'This request used its time limit, so I stopped.';
+
 function budgetWarningText(
   deps: Pick<AgentDeps, 'maxTurns' | 'maxInstructionUsd'>,
   turns: number,
@@ -140,7 +145,7 @@ export async function runInstruction(
   // (the backstop of the time limit) or 'shutdown' (the bot restarts).
   const stopped = (): InstructionResult => {
     const why = signal.reason;
-    if (why === 'time_cap') return done('I ran out of time (time limit reached), so I stopped here.', 'time_cap');
+    if (why === 'time_cap') return done(TIME_LIMIT_SUMMARY, 'time_cap');
     if (why === 'shutdown') return done('The bot is restarting. This request waits in the queue.', 'aborted');
     return done('Stopped by a user.', 'aborted');
   };
@@ -153,7 +158,7 @@ export async function runInstruction(
   const checkLimits = (): InstructionResult | null => {
     if (deps.spend.overCap()) return done(MONTH_CAP_SUMMARY, 'month_cap');
     if (usd >= deps.maxInstructionUsd) return done('I hit the budget limit for this request and stopped here.', 'spend_cap');
-    if (leftMs() <= 0) return done('I ran out of time (time limit reached), so I stopped here.', 'time_cap');
+    if (leftMs() <= 0) return done(TIME_LIMIT_SUMMARY, 'time_cap');
     return null;
   };
 
@@ -221,12 +226,12 @@ export async function runInstruction(
             await sleep(delay, signal);
             if (signal.aborted) return stopped();
             if (deps.spend.overCap()) return done(MONTH_CAP_SUMMARY, 'month_cap');
-            if (leftMs() <= 0) return done('I ran out of time (time limit reached), so I stopped here.', 'time_cap');
+            if (leftMs() <= 0) return done(TIME_LIMIT_SUMMARY, 'time_cap');
             continue;
           }
           if (leftMs() - 50 <= 0) {
             if (deps.spend.overCap()) return done(MONTH_CAP_SUMMARY, 'month_cap');
-            return done('I ran out of time (time limit reached), so I stopped here.', 'time_cap');
+            return done(TIME_LIMIT_SUMMARY, 'time_cap');
           }
         }
         break;
@@ -250,7 +255,7 @@ export async function runInstruction(
       return done('I ran into trouble saving my cost notes and had to stop.', 'error');
     }
 
-    if (response.stop_reason === 'refusal') return done('I cannot carry out this request as asked.', 'refusal');
+    if (response.stop_reason === 'refusal') return done(REFUSED_SUMMARY, 'refusal');
     if (response.stop_reason === 'model_context_window_exceeded') {
       if (!order && !contextCompactedOnce && compactMessagesForOverflow(messages)) {
         contextCompactedOnce = true;
@@ -280,7 +285,7 @@ export async function runInstruction(
       .filter((b): b is Anthropic.Beta.BetaToolUseBlock => b.type === 'tool_use');
     if (order) {
       if (uses.length !== 1 || uses[0]?.name !== 'approve_order' || response.stop_reason !== 'tool_use') {
-        return unproven('The proposed shop order did not match the full instruction. No purchase was made.');
+        return unproven('The proposed shop order did not match the full request. No purchase was made.');
       }
       return executeSteps(order);
     }

@@ -44,12 +44,14 @@ import { createIdleLogout, isResting } from './idle-logout';
 import { npcOpponent, type BankSeen } from './info-cards';
 import { createGuildPoller } from './poller';
 import { BOARD_BTN_ID } from './next-moves';
+import { endNextSteps, requestOf } from './next-steps';
 import { createQuestBook } from './quests';
 import { dayStory, featOf, playerOf } from './story';
-import { cardFor, cardLastEvent, cardView, createItemIdBook, tabLine, wakeLabel } from './receipt';
+import { cardFor, cardLastEvent, cardView, createItemIdBook, tabLine } from './receipt';
 import {
   BANK_BTN_ID, createGuildRouter, HELP_BTN_ID, INVENTORY_BTN_ID, MORE_BTN_ID, QUESTS_BTN_ID, SKILLS_BTN_ID, STORY_BTN_ID,
 } from './router';
+import { requestHead } from './work-message';
 
 export interface Shared {
   art?: GameArt;
@@ -466,9 +468,10 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     log,
     now: () => Date.now(),
     endRow: (row, text) => {
-      if (!db.cancelWaiting(row.id, text)) return;
-      const what = capCodePoints(clean(row.text).replace(/\s+/g, ' ').trim(), 250);
-      sendNote(cleanUntrusted(`**Not started** (${wakeLabel(row.wake, row.user)}): ${what}\n${text}`));
+      // The result before a next step promised that step.
+      const request = row.wake === 'continue' ? requestOf(row) : null;
+      const ended = request === null ? db.cancelWaiting(row.id, text) : endNextSteps(ctx, { summary: text, why: text, request }).length > 0;
+      if (ended) sendNote(cleanUntrusted(`${requestHead(ctx, 'Not started', row)}\n${text}`));
     },
     onWait: sendNote,
     onChange: () => { void ctx.card?.update(); },
@@ -509,8 +512,8 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     ];
 
     const queueItems = waiting.slice(0, 3).map(r => ({
-      text: clean(r.text),
-      ...(r.wake === 'instruction' ? { user: clean(r.user) } : {}),
+      text: clean(rowDisplayText(r)),
+      ...(r.wake === 'instruction' || r.wake === 'continue' ? { user: clean(r.user) } : {}),
       votes: db.countQueueVotes(r.id),
     }));
     const totalLevel = s
@@ -718,6 +721,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       });
       ctx.posts.start();
       ctx.channel = ch;
+      await executor.repair();
       executor.runNext();
     },
 

@@ -370,7 +370,9 @@ const wakePriority = (wake: WakeKind): number => (
 // instructions_queue reads only the waiting and running rows. The planner otherwise picks
 // instructions_guild_wake_created and reads every finished autopilot row of the guild.
 export const ACTIVE_WAKE_SQL = "SELECT 1 FROM instructions INDEXED BY instructions_queue WHERE guild = ? AND status IN ('waiting', 'running') AND wake = ? LIMIT 1";
+// The summary names the number.
 const MAX_RESTARTS = 3;
+const GAVE_UP_SUMMARY = 'I restarted three times during this request, so I stopped it.';
 
 // Retain the whole spend chain while a queued or interrupted step can still run.
 const ACTIVE_CHAIN = `SELECT 1 FROM instructions AS active INDEXED BY instructions_queue
@@ -440,11 +442,20 @@ export function openDb(path: string, now: () => number = Date.now) {
   migrate(db);
   ensurePerformanceIndexes(db);
 
+  const saveOutcome = (id: number, root: number, outcome: string): void => {
+    db.query(
+      'INSERT INTO request_results (instruction_id, root_id, outcome) VALUES (?, ?, ?) ON CONFLICT (instruction_id) DO UPDATE SET root_id = excluded.root_id, outcome = excluded.outcome',
+    ).run(id, root, outcome);
+  };
+  const reopenResult = (resumedBy: number): void => {
+    db.query('UPDATE request_results SET resumed_by = NULL WHERE resumed_by = ?').run(resumedBy);
+  };
+
   /** Ends a waiting row. It never ran, so the result that it was to take further is open again. */
   const endWaiting = (id: number, summary: string): boolean => {
     const row = db.query("UPDATE instructions SET status = 'stopped', ended_at = ?, summary = ? WHERE id = ? AND status = 'waiting' RETURNING wake, text").get(now(), summary, id) as { wake: string; text: string } | null;
     if (!row) return false;
-    db.query('UPDATE request_results SET resumed_by = NULL WHERE resumed_by = ?').run(id);
+    reopenResult(id);
     // The step before promised this one.
     const root = row.wake === 'continue' ? parseContinuation(row.text)?.rootId : undefined;
     if (root !== undefined) {
@@ -583,17 +594,25 @@ export function openDb(path: string, now: () => number = Date.now) {
         WHERE guild = ? AND started_at IS NOT NULL AND wake <> 'review'`).get(guild) as { ended: number | null };
       return row.ended;
     },
-    saveRequestOutcome(id: number, root: number, outcome: string): void {
-      db.query(
-        'INSERT INTO request_results (instruction_id, root_id, outcome) VALUES (?, ?, ?) ON CONFLICT (instruction_id) DO UPDATE SET root_id = excluded.root_id, outcome = excluded.outcome',
-      ).run(id, root, outcome);
-    },
+    saveRequestOutcome: saveOutcome,
     linkReceipt(id: number, messageId: string): void {
       db.query('UPDATE request_results SET receipt_id = ? WHERE instruction_id = ?').run(messageId, id);
+    },
+    /** The message that shows the result of this row, or null. */
+    receiptOf(id: number): string | null {
+      const r = db.query('SELECT receipt_id AS receipt FROM request_results WHERE instruction_id = ?').get(id) as { receipt: string | null } | null;
+      return r?.receipt ?? null;
     },
     isReceipt(guild: string, messageId: string): boolean {
       return !!db.query(`SELECT 1 FROM request_results r JOIN instructions i ON i.id = r.instruction_id
         WHERE r.receipt_id = ? AND i.guild = ?`).get(messageId, guild);
+    },
+    /** The newest result in the channel from before the result of this row, or null. */
+    resultBefore(guild: string, id: number): number | null {
+      const r = db.query(`SELECT i.id FROM request_results r JOIN instructions i ON i.id = r.instruction_id
+        WHERE i.guild = ? AND i.wake IN ('instruction', 'continue') AND i.status IN ('done', 'stopped') AND i.id <> ? AND r.receipt_id IS NOT NULL
+        ORDER BY i.ended_at DESC, i.id DESC LIMIT 1`).get(guild, id) as { id: number } | null;
+      return r?.id ?? null;
     },
     /** The newest result of a request: the row of its last step, and the message that shows it. */
     lastResultOf(root: number): { id: number; receiptId: string | null } | null {
@@ -728,9 +747,9 @@ export function openDb(path: string, now: () => number = Date.now) {
     startInstruction(id: number): boolean {
       return db.query('UPDATE instructions SET status = \'running\', started_at = ? WHERE id = ? AND status = \'waiting\'').run(now(), id).changes === 1;
     },
-    finishInstruction(id: number, status: 'done' | 'stopped', summary: string, usd: number): void {
-      // Only a running row: a row that already ended keeps its result.
-      db.query('UPDATE instructions SET status = ?, ended_at = ?, summary = ?, usd = ? WHERE id = ? AND status = \'running\'').run(status, now(), summary, usd, id);
+    /** Returns false when the row does not run: a row that already ended keeps its result. */
+    finishInstruction(id: number, status: 'done' | 'stopped', summary: string, usd: number): boolean {
+      return db.query('UPDATE instructions SET status = ?, ended_at = ?, summary = ?, usd = ? WHERE id = ? AND status = \'running\'').run(status, now(), summary, usd, id).changes === 1;
     },
     /** Stops one waiting instruction. Returns false when it is not waiting. */
     cancelWaiting(id: number, summary = 'Removed from the queue.'): boolean {
@@ -746,15 +765,32 @@ export function openDb(path: string, now: () => number = Date.now) {
     },
     /**
      * After a restart no instruction runs. Each running row goes back to waiting, and returns the
-     * count of these. A row that was running at MAX_RESTARTS restarts is stopped.
+     * count of these. A row that was running at MAX_RESTARTS restarts is stopped. unshownResults() has
+     * the player requests among those.
      */
     recoverAfterRestart(): number {
       return db.transaction(() => {
         db.query('UPDATE instructions SET restarts = restarts + 1 WHERE status = \'running\'').run();
-        db.query('UPDATE instructions SET status = \'stopped\', ended_at = ?, summary = ? WHERE status = \'running\' AND restarts >= ?')
-          .run(now(), `Stopped: the bot restarted ${MAX_RESTARTS} times while this ran.`, MAX_RESTARTS);
+        const ended = db.query('UPDATE instructions SET status = \'stopped\', ended_at = ?, summary = ? WHERE status = \'running\' AND restarts >= ? RETURNING id, wake, text')
+          .all(now(), GAVE_UP_SUMMARY, MAX_RESTARTS) as { id: number; wake: string; text: string }[];
+        for (const row of ended) {
+          // The outcome is on this row, so a player goes on from here and not from the step before.
+          const root = row.wake === 'instruction' ? row.id : row.wake === 'continue' ? parseContinuation(row.text)?.rootId : undefined;
+          if (root !== undefined) saveOutcome(row.id, root, 'stopped');
+          reopenResult(row.id);
+        }
         return db.query('UPDATE instructions SET status = \'waiting\' WHERE status = \'running\'').run().changes;
       })();
+    },
+    /**
+     * The player requests of the last day that ended with a result that no message shows. The message of the row
+     * `other` can still change to its result, so that row is not here, unless the third restart ended it: that is
+     * news, and it gets a new message.
+     */
+    unshownResults(guild: string, other: number | null): InstructionRow[] {
+      return (db.query(`SELECT i.* FROM instructions i JOIN request_results r ON r.instruction_id = i.id
+        WHERE i.guild = ? AND i.ended_at >= ? AND r.receipt_id IS NULL AND (i.id IS NOT ? OR i.restarts >= ?) ORDER BY i.id`)
+        .all(guild, now() - DAY_MS, other, MAX_RESTARTS) as Raw[]).map(toInstruction);
     },
 
     // Spend.

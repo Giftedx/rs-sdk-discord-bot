@@ -768,7 +768,7 @@ describe('running-the-bot.md and the bot', () => {
   test('the wakes bullet says that the daily allowance stops the queueing of wakes, and that only a pause or the monthly cap stops a queued wake from starting', () => {
     // The wake planner queues no timer, trigger or review wake while the budget allows none (canWake
     // is false once the daily allowance is used); runNext starts any queued row, an instruction too,
-    // unless the guild is paused or at the monthly cap.
+    // unless the guild is paused or at the monthly cap, which ends the queue.
     expect(read('src/bot/poller.ts')).toContain('budgetOk: bStatus.canWake,');
     const wakes = read('src/orchestrator/wakes.ts');
     expect(wakes).toContain('if (!input.budgetOk) return `No wake for "${kind}": the budget allows no wake.`;');
@@ -777,7 +777,8 @@ describe('running-the-bot.md and the bot', () => {
     expect(wakes).toContain('if (!input.budgetOk) return autopilot();');
     const runNext = functionSource(read('src/bot/executor.ts').replace(/^ {2}/gm, ''), 'runNext');
     expect(runNext).toContain("constoverCap=budgetSnap?budgetSnap.blocked==='month_cap':budget.overCap();");
-    expect(runNext).toContain('if(ctx.stopping||ctx.current||!ch||isPaused||overCap)return;');
+    expect(runNext).toContain('if(ctx.stopping||ctx.current||!ch)return;');
+    expect(runNext).toContain('if(overCap)returnendQueue(ch);if(paused??db.isPaused(guildCfg.name))return;');
     const bullet = lineWith(section(running, '### Autonomous wakes and protections'), '- **Wakes.**');
     for (const words of ['queues no new timer, trigger or review wake', 'safety wakes included', 'still runs', 'instructions from users still run until the monthly cap', 'No wake starts while the guild is paused or at the monthly cap']) {
       expect({ words, named: bullet.includes(words) }).toEqual({ words, named: true });
