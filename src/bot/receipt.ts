@@ -241,6 +241,8 @@ export interface BankObservations {
   before?: boolean;
   first?: Map<string, number>;
   last?: Map<string, number>;
+  /** What stayed in the backpack each time when the bank had got items: the used slots, and the count of each of those items. */
+  deposits?: { slots: number; held: Record<string, number> }[];
 }
 
 /** `start`: no work was done before this state. */
@@ -254,8 +256,15 @@ export function observeBank(bank: BankObservations | undefined, state: InfoState
     bank.first = counts;
     bank.before = start || !isOpen;
   }
+  const same = bank.last?.size === counts.size && [...counts].every(([name, n]) => bank.last!.get(name) === n);
+  // The bot looks every few seconds. New counts at a closed bank mean that a visit ended since the last look.
+  const got = isOpen || !same ? [...counts.keys()].filter(name => counts.get(name)! > (bank.first!.get(name) ?? 0)) : [];
+  if (got.length && state.inventory) {
+    const bag = bankCountMap(state.inventory);
+    (bank.deposits ??= []).push({ slots: state.inventory.length, held: Object.fromEntries(got.map(name => [name, bag.get(name) ?? 0])) });
+  }
   // The same counts prove "nothing changed" only for a bank that is open, with counts from before the work.
-  if (!(isOpen && bank.before) && bank.last?.size === counts.size && [...counts].every(([name, n]) => bank.last!.get(name) === n)) return;
+  if (same && !(isOpen && bank.before)) return;
   bank.last = counts;
 }
 

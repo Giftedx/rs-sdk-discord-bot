@@ -18,12 +18,14 @@ const plural = (n: number) => n.toLocaleString('en-US');
 export interface StepProgress {
   gained: Record<string, number>;
   banked: Record<string, number>;
+  /** What stayed in the backpack at each deposit, in order. */
+  deposits?: NonNullable<RunningInstruction['bank']>['deposits'];
   /** XP by skill. */
   xp?: Record<string, number>;
   deeds?: Deeds;
   /** The Slayer tasks that the steps got and finished, in order. */
   slayer?: RunningInstruction['slayer'];
-  /** A restart lost the counts of an earlier step, so a low count proves nothing. */
+  /** A restart lost the counts of an earlier step, or the first look at the bank came during the work. A low count then proves nothing. */
   partial?: boolean;
 }
 
@@ -43,8 +45,8 @@ export function addStepProgress(earlier: StepProgress | undefined, cur: Pick<Run
   }
   const slayer = [...earlier?.slayer ?? [], ...cur.slayer ?? []];
   return {
-    gained, banked, xp, deeds: addDeeds(earlier?.deeds, cur.deeds),
-    ...(slayer.length ? { slayer } : {}), ...(earlier?.partial ? { partial: true } : {}),
+    gained, banked, xp, deeds: addDeeds(earlier?.deeds, cur.deeds), deposits: [...earlier?.deposits ?? [], ...cur.bank?.deposits ?? []],
+    ...(slayer.length ? { slayer } : {}), ...(earlier?.partial || cur.bank?.before === false ? { partial: true } : {}),
   };
 }
 
@@ -88,8 +90,7 @@ interface Facts {
   before: CompactState | null;
   after: CompactState | null;
   quests: QuestFacts;
-  did: Required<Omit<StepProgress, 'partial'>>;
-  partial: boolean;
+  did: Required<Omit<StepProgress, 'partial'>> & Pick<StepProgress, 'partial'>;
   bankSeen: boolean;
   bankSeenTwice: boolean;
   questCompletions: readonly string[];
@@ -266,8 +267,27 @@ function questsByName(text: string, f: Facts): Finding | null {
   return no('The quest list of the game shows that ' + (names.length > 1 ? names[open] : 'this quest') + ' is ' + (states[open] === 'new' ? 'not started.' : 'started, but not finished.'));
 }
 
-function judgePart(text: string, f: Facts, last: boolean): Finding | null {
+/** A step that moves items into the bank or out of it: the direction, the count and the words for the items. */
+function bankMove(part: string): { out: boolean; count: number | null; what: string } | null {
+  const m = /^(?:bank|deposit|store|(withdraw))(?: (?!1 (?:full )?(?:bag|inv|load))([\d,]*\d)(?= ))?(?: (.+))?$/.exec(part);
+  if (!m) return null;
+  const what = withoutPlace((m[3] ?? 'everything').replace(IN_BANK, '')).replace(/^(?:more )?(?:all )?(?:of )?(?:(?:the|my|your|our) )?/, '');
+  return { out: !!m[1], count: m[2] ? Number(m[2].replaceAll(',', '')) : null, what };
+}
+const PRONOUN = /^(?:them|those|it|these|loot)$/;
+const EVERYTHING = /^(?:all|everything|it all|items|stuff|inventory|backpack|bag|pack|inv)?$/;
+/** Does another step of the request move the same items the other way? The bank count then shows only the difference. */
+const movedBack = (parts: string[], move: { out: boolean; what: string }): boolean => parts.some(p => {
+  const other = bankMove(p);
+  if (!other || other.out === move.out) return false;
+  const vague = (what: string) => PRONOUN.test(what) || EVERYTHING.test(what);
+  return vague(other.what) || vague(move.what) || itemsLike([[other.what, 1]], move.what).length > 0 || itemsLike([[move.what, 1]], other.what).length > 0;
+});
+
+function judgePart(parts: string[], i: number, f: Facts): Finding | null {
   const { before, after, did } = f;
+  const text = parts[i]!;
+  const last = i === parts.length - 1;
 
   // Equipping an item leaves the total held unchanged. Check the worn slot by
   // name, and for removal require the item to have returned to the backpack.
@@ -310,25 +330,25 @@ function judgePart(text: string, f: Facts, last: boolean): Finding | null {
   // The bank shows its counts only while it is open.
   if (/^open (?:up )?(?:(?:the|our|your|my|nearest|closest) )*bank$/.test(text)) return f.bankSeen ? yes('The bank was open') : unknown('I did not see the bank open.');
 
-  const bank = /^(bank|deposit|withdraw) ([\d,]*\d) (.+)$/.exec(text);
-  if (bank) {
-    const withdraw = bank[1] === 'withdraw';
+  const move = bankMove(text);
+  if (move?.count != null) {
+    const { out: withdraw, count: target, what: asked } = move;
     if (!f.bankSeenTwice && !Object.keys(did.banked).length) return unknown('I need bank counts from before and after the transfer.');
-    const target = Number(bank[2]!.replaceAll(',', ''));
-    const asked = withoutPlace(bank[3]!.replace(IN_BANK, '')).replace(/^(?:more )?(?:of )?(?:(?:the|my|your|our) )?/, '');
     const moved = Object.entries(did.banked).map(([name, n]): [string, number] => [name, withdraw ? -n : n]).filter(([, n]) => n > 0);
-    const pronoun = /^(?:them|those|it|these)$/.test(asked);
+    const pronoun = PRONOUN.test(asked);
     const names = pronoun ? (moved.length === 1 ? [moved[0]![0]] : []) : itemsLike(moved, asked);
     const sum = (items: Counts) => total(items, item => names.some(name => normalize(name) === item));
     const delta = sum(moved);
     if (delta < target) {
+      if (movedBack(parts, move)) return unknown('Your request moves ' + asked + ' both ways, so the bank count does not show this step.');
       const why = 'The observed bank ' + (withdraw ? 'decrease' : 'increase') + ' was ' + delta + ' of ' + target + ' requested.';
       // Other items moved, and none has this name: the player can have another word for them.
       const held = [f.did.gained, before?.inventory, after?.inventory].some(items => itemsLike(Object.entries(items ?? {}), asked).length > 0);
-      return f.partial || pronoun || (!names.length && moved.length > 0 && !held) ? unknown(why) : no(why);
+      return did.partial || pronoun || (!names.length && moved.length > 0 && !held) ? unknown(why) : no(why);
     }
     const item = names.length === 1 && quantity([[names[0]!, 1]], asked) === 0 ? names[0]! : pronoun ? names[0]! : asked;
-    if (withdraw && (!before || !after || sum(Object.entries(after.inventory)) - sum(Object.entries(before.inventory)) < target)) {
+    // Items leave the bank only to the backpack, and the next step can use them.
+    if (withdraw && last && (!before || !after || sum(Object.entries(after.inventory)) - sum(Object.entries(before.inventory)) < target)) {
       return unknown('I could not verify that the withdrawn items reached the inventory.');
     }
     return yes('Bank: ' + item + (withdraw ? ' −' : ' +') + plural(delta));
@@ -339,29 +359,30 @@ function judgePart(text: string, f: Facts, last: boolean): Finding | null {
   if (there) return there;
 
   // "Bank everything" and "bank the oak logs" name no count. The bank must hold more and the backpack must hold none of it.
-  const store = /^(?:bank|deposit|store)(?: (.+))?$/.exec(text);
-  if (store) {
-    const { min, name: what } = amount(withoutPlace((store[1] ?? 'everything').replace(IN_BANK, '')).replace(/^(?:all )?(?:of )?(?:the |my |your |our )?/, ''));
-    const all = /^(?:all|everything|it all|items|stuff|inventory|backpack|bag|pack|inv|loot|them|it|those)?$/.test(what);
+  if (move && !move.out && after) {
+    const { min, name: what } = amount(move.what);
     const both = /^(?:everything )?in (?:the |your |our )?(?:pack|bag|backpack|inventory) and worn$/.test(what);
+    const pronoun = PRONOUN.test(what);
     const moved = Object.entries(did.banked).filter(([, n]) => n > 0);
-    const slots = after && (after.slots ?? Object.keys(after.inventory).length);
-    const worn = Object.keys(after?.equipment ?? {}).length;
-    if (after && (all || both)) {
-      const kept = slots! + (both ? worn : 0);
-      const pronoun = /^(?:them|it|those|loot)$/.test(what);
-      const held = pronoun ? moved.reduce((n, [name]) => n + quantity(Object.entries(after.inventory), normalize(name)), 0) : kept;
+    // The next steps can fill the backpack again, so an earlier step needs what stayed in it at the bank.
+    const then = last ? [] : did.deposits;
+    const slots = Math.min(after.slots ?? Object.keys(after.inventory).length, ...then.map(d => d.slots));
+    const held = (names: Counts) => [...names].reduce((n, [name]) => n + Math.min(quantity(Object.entries(after.inventory), normalize(name)), ...then.map(d => d.held[name] ?? Infinity)), 0);
+    const left = (what: string) => unknown(then.length ? 'The bank got more, but the backpack still held ' + what : 'The bank holds more now, but the backpack still holds ' + what);
+    if (both || pronoun || EVERYTHING.test(what)) {
+      const kept = pronoun ? held(moved) : slots + (both ? Object.keys(after.equipment ?? {}).length : 0);
       if (moved.length > 0) {
         const what = moved.length === 1 ? moved[0]![0] + ' +' + plural(moved[0]![1]) : moved.length + ' kinds of items added';
-        return held === 0 ? yes('Bank: ' + what) : unknown('The bank holds more now, but the backpack still holds ' + held + (pronoun ? ' of them.' : ' used slots.'));
+        return kept === 0 ? yes('Bank: ' + what) : left(kept + (pronoun ? ' of them.' : ' used slots.'));
       }
       // Nothing to bank is no failure. The empty backpack at the start and at the end shows it.
       if (!pronoun && kept === 0 && before && (before.slots ?? Object.keys(before.inventory).length) === 0) return yes('The backpack is empty. It was empty before');
-    } else if (after && quantity(moved, what) > 0) {
-      const kept = quantity(Object.entries(after.inventory), what);
-      const n = quantity(moved, what);
-      if (kept > 0) return unknown('The bank holds more now, but the backpack still holds ' + kept + ' of them.');
-      return n >= min ? yes('Bank: ' + what + ' +' + plural(n)) : unknown('The bank got ' + n + ' ' + what + '. You asked for ' + (min === BAG ? 'a full bag.' : min + '.'));
+    } else {
+      const named = moved.filter(([name]) => sameName(normalize(name), what));
+      const n = named.reduce((sum, [, count]) => sum + count, 0);
+      const kept = held(named);
+      if (kept > 0) return left(kept + ' of them.');
+      if (n > 0) return n >= min ? yes('Bank: ' + what + ' +' + plural(n)) : unknown('The bank got ' + n + ' ' + what + '. You asked for ' + (min === BAG ? 'a full bag.' : min + '.'));
     }
   }
 
@@ -488,7 +509,7 @@ function findingsFor(text: string, f: Facts): Finding[] {
     : parts.length > 1 ? 'I could not check "' + part + '" in the game.' : NOT_CHECKED);
   // "Ok, please" has no part that the game can show.
   return parts.length ? parts.flatMap((part, i) => {
-    const found = judgePart(part, f, i === parts.length - 1) ?? fallback(part);
+    const found = judgePart(parts, i, f) ?? fallback(part);
     const end = found.state === 'yes' && END.exec(part);
     return end ? [found, unknown('I could not check "' + end[0] + '".')] : [found];
   }) : [unknown(NOT_CHECKED)];
@@ -514,8 +535,8 @@ export function judgeRequest(
   const findings = singleAttempt(text)
     ? [cur.jobs === 1 && cur.jobActions === 1 ? yes('One try, one action') : unknown('I could not verify a single attempt.')]
     : findingsFor(text, {
-      before, after, quests, did: { ...did, xp: did.xp ?? {}, deeds: addDeeds(did.deeds, undefined), slayer: did.slayer ?? [] },
-      partial: earlier?.partial === true, bankSeen: cur.bank?.opened === true, bankSeenTwice: !!first && !!last && first !== last,
+      before, after, quests, did: { ...did, xp: did.xp ?? {}, deeds: addDeeds(did.deeds, undefined), slayer: did.slayer ?? [], deposits: did.deposits ?? [] },
+      bankSeen: cur.bank?.opened === true, bankSeenTwice: !!first && !!last && first !== last,
       questCompletions: cur.questCompletions ?? [], changedBy: result.changedBy,
     });
   const proof = answer ? findings.map(p => (p.state === 'no' ? unknown(p.text) : p)) : findings;

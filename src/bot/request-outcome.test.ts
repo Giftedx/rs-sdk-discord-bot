@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import type { InstructionResult } from '../agent/loop';
 import type { RunningInstruction } from './guild-context';
 import type { CompactState } from '../events/compact';
+import { observeBank, type BankObservations } from './receipt';
 import { addStepProgress, judgeRequest, requestParts, type StepProgress } from './request-outcome';
 
 const checkCompletion = (...args: Parameters<typeof judgeRequest>) => judgeRequest(...args).correction;
@@ -70,6 +71,70 @@ describe('checkCompletion proves the short requests that players write', () => {
     expect(run('bank and then check your slayer task', {}, at(0, 0))?.finishStatus).toBe('unverified');
     expect(run('bank everything in pack and worn', { bank }, at(0, 0))).toBeNull();
     expect(run('bank everything in pack and worn', { bank }, { ...at(0, 0), equipment: { 'Iron helm': 1 } })?.summary).toContain('still holds 1');
+  });
+
+  // What the bot saw at the bank, in order: is it open, what is in it and what is in the backpack. The first look is from before the work.
+  const looks = (...seen: [open: boolean, bank: Record<string, number>, bag: Record<string, number>][]): BankObservations => {
+    const bank: BankObservations = {};
+    const items = (of: Record<string, number>) => Object.entries(of).map(([name, count], slot) => ({ slot, id: slot, name, count }));
+    seen.forEach(([isOpen, inBank, bag], i) => observeBank(bank, { bank: { isOpen, items: items(inBank) }, inventory: items(bag) } as never, i === 0));
+    return bank;
+  };
+  const proofOf = (request: string, cur: Partial<RunningInstruction>, after: CompactState, before: CompactState | null = null) =>
+    judgeRequest(request, { gainedItems: {}, bank: {}, ...cur } as unknown as RunningInstruction, before, after, noQuests, done).proof.map(p => p.state + ': ' + p.text);
+
+  test('each step is judged at the time when it ended, not by the backpack at the end of the request', () => {
+    const [start, all] = [{ Coins: 5 }, { Coins: 5, Shrimps: 3, 'Bronze axe': 1 }];
+    const bag = { Shrimps: 3, 'Bronze axe': 1 };
+    const chopped = { gainedItems: { 'Oak logs': 10 } };
+    const end = at(3222, 3218, { 'Oak logs': 10 });
+    // The bot sees the open bank with an empty backpack, or it sees the bank only after the visit.
+    for (const open of [true, false]) {
+      const cur = { ...chopped, bank: looks([false, start, bag], [open, all, {}], [false, all, { 'Oak logs': 10 }]) };
+      expect(run('bank everything, then chop 10 oak logs', cur, end)).toBeNull();
+      expect(proofOf('bank everything, then chop 10 oak logs', cur, end)).toEqual(['yes: Bank: 2 kinds of items added', 'yes: Oak logs +10']);
+      // The bank visit can be in an earlier step of the request.
+      expect(run('bank everything, then chop 10 oak logs', chopped, end, 0, addStepProgress(undefined, { bank: cur.bank }))).toBeNull();
+      // Alone, the same step still needs an empty backpack at the end.
+      expect(run('bank everything', cur, end)?.summary).toContain('still holds 1 used slots');
+    }
+    expect(run('bank everything, then chop 10 oak logs', { ...chopped, bank: looks([false, start, bag], [true, { ...start, Shrimps: 3 }, { 'Bronze axe': 1 }]) }, end)?.summary)
+      .toContain('still held 1 used slots');
+    for (const request of ['bank the oak logs, then chop 5 more oak logs', 'bank them, then chop 5 more oak logs']) {
+      const cur = { gainedItems: { 'Oak logs': 5 }, bank: looks([false, start, { 'Oak logs': 20 }], [true, { ...start, 'Oak logs': 20 }, {}]) };
+      expect([request, run(request, cur, at(3222, 3218, { 'Oak logs': 5 }))]).toEqual([request, null]);
+    }
+  });
+
+  test('withdrawn items can be used up by the next step', () => {
+    const cur = { gainedItems: { Lobster: 10 }, xp: { Cooking: 1200 }, bank: looks([false, { 'Raw lobster': 50 }, {}], [true, { 'Raw lobster': 40 }, { 'Raw lobster': 10 }]) };
+    const end = at(3222, 3218, { Lobster: 10 });
+    expect(run('withdraw 10 raw lobsters, then cook them', cur, end)).toBeNull();
+    expect(proofOf('withdraw 10 raw lobsters, then cook them', cur, end)).toEqual(['yes: Bank: raw lobsters −10', 'yes: Cooking +1,200 xp']);
+    expect(run('withdraw 12 raw lobsters, then cook them', cur, end)?.finishStatus).toBe('unsuccessful');
+    expect(run('withdraw 10 raw lobsters', cur, end)?.finishStatus).toBe('unverified');
+  });
+
+  test('a low bank count is no failure when another step moves the same items back, or when the bot came late', () => {
+    const bag = { Coal: 10 };
+    const back = looks([true, { Coal: 5 }, bag], [true, { Coal: 15 }, {}], [true, { Coal: 5 }, bag]);
+    for (const request of ['bank 10 coal, then withdraw 10 coal', 'bank everything, then withdraw 10 coal']) {
+      expect([request, run(request, { bank: back }, at(3185, 3440, bag))?.finishStatus]).toEqual([request, 'unverified']);
+    }
+    expect(run('bank 10 coal, then withdraw 10 coal', { bank: back }, at(3185, 3440, bag))?.summary).toContain('moves coal both ways');
+    expect(run('bank 10 coal, then withdraw 5 lobsters', { bank: back }, at(3185, 3440, bag))?.finishStatus).toBe('unsuccessful');
+    // The first look at the bank came during the work, so some of the logs can be older than the count.
+    const late: BankObservations = {};
+    for (const count of [8, 20]) observeBank(late, { bank: { isOpen: true, items: [{ id: 1521, name: 'Oak logs', count }] }, inventory: [] } as never);
+    expect(run('bank 20 oak logs', { bank: late }, empty)?.finishStatus).toBe('unverified');
+    expect(run('bank 20 oak logs', {}, empty, 0, addStepProgress(undefined, { bank: late }))?.finishStatus).toBe('unverified');
+    expect(run('bank 12 oak logs', { bank: late }, empty)).toBeNull();
+  });
+
+  test('an empty backpack from before the deposit proves nothing', () => {
+    const cur = { gainedItems: { 'Iron ore': 20 }, bank: looks([true, { 'Bronze pickaxe': 1 }, {}], [true, {}, { 'Bronze pickaxe': 1 }], [true, { 'Iron ore': 5 }, { 'Bronze pickaxe': 1, 'Iron ore': 5 }]) };
+    expect(run('mine 10 iron, bank everything, then mine 10 more iron', cur, at(3222, 3218, { 'Bronze pickaxe': 1, 'Iron ore': 15 }))?.summary).toContain('still held 2 used slots');
+    expect(run('mine 10 iron, bank the iron ore, then mine 10 more iron', cur, at(3222, 3218, { 'Bronze pickaxe': 1, 'Iron ore': 15 }))?.summary).toContain('still held 5 of them');
   });
 
   test('a Slayer task needs the words of the game, in the right order', () => {
