@@ -43,7 +43,7 @@ import { createIdleLogout, isResting, LOGIN_NOTE } from './idle-logout';
 import { npcOpponent, type BankSeen } from './info-cards';
 import { createGuildPoller } from './poller';
 import { BOARD_BTN_ID } from './next-moves';
-import { endNextSteps, requestOf } from './next-steps';
+import { cancelWaiting, endNextSteps, requestOf } from './next-steps';
 import { createQuestBook } from './quests';
 import { featOf, partyData, playerOf } from './story';
 import { cardFor, cardLastEvent, cardView, createItemIdBook, tabLine } from './receipt';
@@ -468,7 +468,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     endRow: (row, text) => {
       // The result before a next step promised that step.
       const request = row.wake === 'continue' ? requestOf(row) : null;
-      const ended = request === null ? db.cancelWaiting(row.id, text) : endNextSteps(ctx, { summary: text, why: text, request }).length > 0;
+      const ended = request === null ? cancelWaiting(ctx, row.id, text) : endNextSteps(ctx, { summary: text, why: text, request }).length > 0;
       if (ended) sendNote(cleanUntrusted(`${requestHead(ctx, 'Not started', row)}\n${text}`));
     },
     onLogin: () => sendNote(LOGIN_NOTE),

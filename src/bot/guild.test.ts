@@ -5525,6 +5525,38 @@ describe('idle logout and the login before work', () => {
     fx.db.close();
   });
 
+  test('a request that cannot start gives the result that it was to take further its button back', async () => {
+    const tab = restingLink();
+    const fx = makeFixture(tab.opts);
+    const name = fx.gCfg.name;
+    const older = fx.db.enqueueInstruction(name, 'alice', 'chop 100 oak logs', 'instruction', { userId: 'u1' });
+    fx.db.startInstruction(older);
+    fx.db.finishInstruction(older, 'done', 'Half done.', 0);
+    fx.db.saveRequestOutcome(older, older, 'incomplete');
+    fx.db.linkReceipt(older, 'result-1');
+    // A player pressed Continue, and the press took the button away.
+    const again = fx.db.enqueueInstruction(name, 'alice', 'chop 100 oak logs', 'instruction', { userId: 'u1' });
+    fx.db.markResumed(older, again);
+    const buttons: (string | undefined)[] = [];
+    Object.assign(fx.channel.messages, { edit: async (id: string, p: { components: { components: { toJSON(): { label?: string } }[] }[] }) => {
+      if (id === 'result-1') buttons.push(...p.components.flatMap(r => r.components.map(b => b.toJSON().label)));
+    } });
+    const guild = await startGuild(fx.sh, fx.gCfg);
+    await guild.attach(fx.discord, () => {});
+    try {
+      guild.tick();
+      await waitFor(() => tab.calls.length > 0, 'the login request');
+      setSystemTime(new Date(Date.now() + 91_000));
+      guild.tick();
+      await waitFor(() => fx.db.getInstruction(again)!.status === 'stopped' && buttons.length > 0, 'the button of the older result');
+    } finally {
+      setSystemTime();
+    }
+    expect(buttons).toEqual(['Continue']);
+    await guild.stop();
+    fx.db.close();
+  });
+
   test('a next step that cannot start ends with one line for players, and the result before it offers Continue', async () => {
     const tab = restingLink();
     const fx = makeFixture(tab.opts);
