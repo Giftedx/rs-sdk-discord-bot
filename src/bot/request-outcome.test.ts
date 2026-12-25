@@ -4,7 +4,7 @@ import type { RunningInstruction } from './guild-context';
 import type { CompactState } from '../events/compact';
 import { diffStates } from '../events/diff';
 import { observeBank, type BankObservations } from './receipt';
-import { addStepProgress, judgeRequest, requestParts, type StepProgress } from './request-outcome';
+import { addStepProgress, judgeRequest, type StepProgress } from './request-outcome';
 
 const checkCompletion = (...args: Parameters<typeof judgeRequest>) => judgeRequest(...args).correction;
 
@@ -344,13 +344,6 @@ describe('checkCompletion proves the short requests that players write', () => {
     const one = addStepProgress(undefined, { deeds: cow, xp: { Attack: 5 } });
     expect(run('kill 6 cows', { deeds: cow }, empty, 0, one)).toBeNull();
     expect(addStepProgress(one, { xp: { Attack: 2 } }).xp).toEqual({ Attack: 7 });
-  });
-
-  test('a request splits at its steps and not inside a name', () => {
-    expect(requestParts('chop oak logs, then bank them; walk to falador and look around')).toEqual(['chop oak logs', 'bank them', 'walk to falador', 'look around']);
-    expect(requestParts('go to the bank and check the time')).toEqual(['go to the bank', 'check the time']);
-    expect(requestParts('go to falador, chop and bank oak logs')).toEqual(['go to falador', 'chop oak logs', 'bank oak logs']);
-    expect(requestParts('kill the black knight and white knight')).toEqual(['kill the black knight and white knight']);
   });
 
   test('the report of the agent comes first, then what the bot could not check', () => {

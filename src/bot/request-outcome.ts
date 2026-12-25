@@ -10,8 +10,8 @@ import { BANKS, formatPlace, regionName } from '../shared/regions';
 import { worldKnowledge } from '../shared/world-knowledge';
 import { addDeeds, TRAIL_MAX, type Deeds } from './deeds';
 import type { RunningInstruction } from './guild-context';
+import { amount, BAG, bankMove, END, FOR_ITEMS, gatherStep, hasLimit, normalize, plainWords, requestSteps, withoutPlace } from './request-words';
 
-const normalize = (s: string) => s.trim().toLowerCase().replaceAll('’', "'").replace(/\s+/g, ' ');
 const plural = (n: number) => n.toLocaleString('en-US');
 
 type Coins = Pick<NonNullable<NonNullable<RunningInstruction['bank']>['coins']>, 'made' | 'most'>;
@@ -169,12 +169,6 @@ const sameNpc = (npc: string, name: string): boolean => sameName(npc, name) ||
 
 /** The name a player uses for a gathered item: "catch 5 shrimps" gives Raw shrimps, "mine 5 iron" gives Iron ore. */
 const GATHER_AFFIX: Record<string, RegExp> = { catch: /^raw /, fish: /^raw /, mine: / ore$/, chop: / logs$/, cut: / logs$/, smelt: / bar$/ };
-// "near Draynor" is not a part of the item name. The count is the evidence for the items, and neverThere() looks at the place.
-// Words after "and", "then" or a comma ask for more than the count, so they stay and the count proves nothing.
-// A limit ("without dying") is no part of it either: the receipt says that nobody checked the limits.
-const PLACE_WORDS = / (?:near|at|in|from|by|around|outside|inside|without|close to|next to|(?:north|south|east|west)(?:-?(?:east|west))? of) (?:(?!\b(?:and|then)\b)[^,;.])+$/;
-const withoutPlace = (item: string): string => item.replace(PLACE_WORDS, '');
-const IN_BANK = / (?:in|into|to|at|inside) (?:(?:the|my|your|our|nearest|closest) )*bank$/;
 /** The gained items that a step means. The raw item wins: a cooked one with the same name is the same catch again. */
 const gathered = (items: Record<string, number>, verb: string, name: string): string[] => {
   const affix = GATHER_AFFIX[verb];
@@ -183,33 +177,11 @@ const gathered = (items: Record<string, number>, verb: string, name: string): st
   return short.length ? short : names.filter(k => sameName(normalize(k), name));
 };
 
-/** The least number of items that counts as "one bag of": 28 slots without the tools. */
-const BAG = 20;
-/** "20 oak logs", "a bag of oak logs", "some oak logs" and "oak logs": the least number, and the name. */
-function amount(raw: string): { min: number; name: string; exact: boolean } {
-  const bag = /^(?:an?|one|1|the|our|your)?\s*(?:full )?(?:bag|bagful|inventory|inv|load)s? (?:full )?of (.+)$/.exec(raw);
-  if (bag) return { min: BAG, name: bag[1]!, exact: true };
-  const n = /^([\d,]+) (?:more )?(.+)$/.exec(raw);
-  if (n) return { min: Number(n[1]!.replaceAll(',', '')), name: n[2]!, exact: true };
-  return { min: 1, name: raw.replace(/^(?:an?|one|some|more|the|my|your|our|a few|any)(?: more)? /, ''), exact: false };
-}
-
 /** What each skill works on. Holding this is no proof of the work: a bag of iron ore is not smelted. */
 const INPUT: Record<string, RegExp> = {
   cook: /^raw /, smelt: / ores?$/, smith: / bars?$/, fletch: /(?:^| )logs?$/, spin: /^(?:flax|wool)$/, craft: /^(?:uncut .+|(?:hard )?leather|clay|soft clay)$/,
   burn: /(?:^| )logs?$/, bury: /(?:^| )bones$/,
 };
-
-const GATHER = /^(gather|collect|catch|fish|chop|cut|mine|get|grab|fetch|take|pick up|pick|find|buy|cook|smelt|smith|make|craft|fletch|spin)(?: for)?(?: us| me)? (.+)$/;
-/** What a gathering step asks for: the verb, the least count and the names of the items. */
-function gatherStep(text: string): { verb: string; min: number; name: string; exact: boolean; items: string[] } | null {
-  const m = GATHER.exec(text);
-  if (!m) return null;
-  const { min, name, exact } = amount(withoutPlace(m[2]!));
-  // "chop trees" and "chop willow trees" ask for logs.
-  const plain = name.replace(/^trees?$/, 'logs').replace(/ trees?$/, '');
-  return { verb: m[1]!, min, name, exact, items: exact ? [plain] : plain.split(/, | and /) };
-}
 
 /** Steps after which "them" still means the same items. */
 const KEEPS_ITEMS = /^(?:walk|go|run|head|travel|return|teleport|leave|exit|enter|climb|open|talk|speak)\b/;
@@ -346,13 +318,6 @@ function questsByName(text: string, f: Facts): Finding | null {
   return no('The quest list of the game shows that ' + (names.length > 1 ? names[open] : 'this quest') + ' is ' + (states[open] === 'new' ? 'not started.' : 'started, but not finished.'));
 }
 
-/** A step that moves items into the bank or out of it: the direction, the count and the words for the items. */
-function bankMove(part: string): { out: boolean; count: number | null; what: string } | null {
-  const m = /^(?:bank|deposit|store|(withdraw))(?: (?!1 (?:full )?(?:bag|inv|load))([\d,]*\d)(?= ))?(?: (.+))?$/.exec(part);
-  if (!m) return null;
-  const what = withoutPlace((' ' + (m[3] ?? 'everything')).replace(IN_BANK, '')).trim().replace(/^(?:more )?(?:all )?(?:of )?(?:(?:the|my|your|our) )?/, '');
-  return { out: !!m[1], count: m[2] ? Number(m[2].replaceAll(',', '')) : null, what };
-}
 const PRONOUN = /^(?:them|those|it|these|loot)$/;
 const EVERYTHING = /^(?:all|everything|it all|items|stuff|inventory|backpack|bag|pack|inv)?$/;
 /** Does another step of the request move the same items the other way? The bank count then shows only the difference. */
@@ -476,7 +441,7 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
     const left = (what: string) => unknown(then.length ? 'The bank got more, but the backpack still held ' + what : 'The bank holds more now, but the backpack still holds ' + what);
     if (vague) {
       // A cooked or smelted item has another name. Then "them" is something that this request gained.
-      const worked = parts.slice(0, i).some(p => GATHER.test(p));
+      const worked = parts.slice(0, i).some(p => gatherStep(p));
       const goods = !pronoun ? moved : moved.filter(([name]) => (own.length ? own.includes(name) : !worked || Object.hasOwn(did.gained, name)));
       const n = goods.reduce((sum, [, count]) => sum + count, 0);
       if (pronoun && moved.length > 0 && n < ownMin) return unknown(n ? 'The bank got ' + n + ' of them.' : 'The bank got nothing that this request brought.');
@@ -599,40 +564,7 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
 
 // ---------- the whole request ----------
 
-const LEAD = /^(?:(?:i (?:just |already )?(?:did|said|told you|asked|meant|want you to|need you to)|(?:ok(?:ay)?|so|now|hey|hi|oi|alright|well|please|pls|plz|just|lets|let's)\b|(?:no|nope|yes|yeah|lol|good|great|thanks|fine)(?=[,.!:])|(?:can|could|would|will) you|you (?:need|have) to|(?:go|come|try) and)[\s,.:!]*)+/;
-const plainWords = (request: string): string => normalize(request).replace(LEAD, '')
-  .replace(/[.!?\s]+$/, '').replace(/,? (?:for (?:me|us)|please|pls|thanks|thank you|now)$/, '').replace(/[,.;]? (?:then |and |and then )?stop(?: there)?$/, '');
-
-const VERBS = 'walk|go|run|head|travel|return|teleport|leave|exit|enter|climb|bank|deposit|store|withdraw|get|grab|fetch|take|pick|find|buy|sell|make|earn|gather|collect|catch|fish|chop|cut|mine|cook|smelt|smith|craft|fletch|spin|bury|burn|light|kill|slay|defeat|beat|fight|attack|train|practice|talk|speak|ask|tell|give|use|open|equip|wear|put|remove|drop|eat|drink|start|begin|finish|complete|do|check|look|show|report|read|list|inspect|prepare|prep|stop|clear|set|try|choose|come|wait|keep|follow|explore|search';
-const NEXT = new RegExp(`\\s*(?:[;.]\\s+(?:and |then )*|,?\\s*\\b(?:and then|then|after that)\\b,?\\s+|,\\s*(?:and )?(?=(?:${VERBS})\\b)|\\s+and\\s+(?=(?:${VERBS})\\b))`);
-// "Chop and bank logs" has two verbs. In "go to the bank and look around" the first word is a place.
-const TWO_VERBS = new RegExp(`(?<=^|[,;.] |\\b(?:and|then) )(${VERBS}) and (?!prep)(${VERBS}) ((?:(?!\\b(?:and|then)\\b)[^,;.])+)`, 'g');
-
-const LIMIT = /\b(?:do not|don't|dont|never|without|avoid|only|except|unless|at most|no more than|max(?:imum)?|exactly|keep|no (?!one\b)\w+)\b/;
-const PRICE = /for (?:up to|at most|no more than) \d+ (?:coins?|gp)/;
-
-/** "chop oak logs, then bank them" gives two parts. "Chop and bank oak logs" also does. */
-export function requestParts(text: string): string[] {
-  const parts = text.replace(TWO_VERBS, '$1 $3 and $2 $3').split(NEXT).map(p => p.trim()).filter(Boolean);
-  // "Bank and prepare, then get a task": the step that needed the preparation proves it.
-  return parts.flatMap((p, i) => {
-    const prep = /^(?:prep|prepare|get ready)\b(?: (?:to|for)(?: us| me)? (.+))?/.exec(p);
-    return !prep ? [p] : prep[1] ? [prep[1]] : i === parts.length - 1 ? [p] : [];
-  });
-}
-
-// "Train fishing for an hour", "in 5 minutes" and "kill goblins until we have the drop": the facts show the work, not when it had to end.
-const END = new RegExp('\\b(?:(?:until|till)\\b.+|by (?:\\d|noon|midnight|tonight|tomorrow).*|(?:for|in|within) (?:(?:about|around|at least|at most|under|less than|the next|another|half) )*' +
-  '(?:\\d+(?:\\.\\d+)? ?|(?:an?|a single|one|two|three|four|five|six|ten|fifteen|twenty|thirty|sixty|a few|several) )(?:more )?' +
-  '(?:s|m|h|sec(?:ond)?s?|min(?:ute)?s?|hours?|hrs?|days?|levels?|lvls?|go|runs?|trips?)\\b.*)');
-const UNTIL_LEVEL = /^(?:go |start )?(?:train|practi[cs]e|work on|level)(?: up| some| on| our| your| the)* ([a-z]+)(?: .+?)? (?:until|till)(?: (?:we|you|it)(?:'re| are| have| reach| hit| get| is)*)?(?: to)? (?:level |lvl )?(\d{1,2})$/;
-const levelGoal = (part: string): string => {
-  const m = UNTIL_LEVEL.exec(part);
-  return m && skillName(m[1]!) ? 'get ' + m[1] + ' to ' + m[2] : part;
-};
-
-// "Go fishing for lobsters" and "kill cows for cowhides" ask for the items too. "For a while" and "for fun" do not.
-const FOR_ITEMS = /^(?:go|start|train|practi[cs]e|work on|do some|kill|slay|fight|attack)\b.*? for (?!(?:(?:an?|the|some|more|our|my|your) )*(?:me|us|(?:[a-z]+ )?(?:while|bit|now|fun|xp|exp|experience|practice|training|task|quest|goal))\b)(.+)$/;
+/** The items after "for" in "go fishing for lobsters" are among the gains. */
 function forItems(part: string, f: Facts): Finding[] {
   const wanted = FOR_ITEMS.exec(part)?.[1];
   const step = wanted && gatherStep('get ' + wanted);
@@ -660,19 +592,8 @@ function neverThere(part: string, { did }: Facts): Finding[] {
   return [unknown('I did not see the account near ' + place.name + '.')];
 }
 
-const BANK_NAME = "(?:(?!(?:near|at|in|by|from|around|to|and)\\b)[a-z']+ ){0,4}bank";
-/** Other words for a step that a rule knows. A gain is no proof that something came out of the bank. */
-const SAME_STEP: [RegExp, string][] = [
-  [new RegExp(`^(?:take|get|grab|fetch)(?: out)? (.+?) (?:from|out of) (${BANK_NAME})$`), 'withdraw $1 from $2'],
-  [new RegExp(`^(?:put|place|stash|dump|drop off) (.+?) (?:in|into) (${BANK_NAME})$`), 'bank $1 in $2'],
-];
-
 function findingsFor(text: string, f: Facts): Finding[] {
-  const parts = requestParts(text).map((p, i, all) => {
-    // "Open it" after a walk to the bank means the bank.
-    if (p === 'open it' && /\bbank$/.test(all[i - 1] ?? '')) return 'open the bank';
-    return levelGoal(SAME_STEP.reduce((s, [words, step]) => s.replace(words, step), p));
-  });
+  const parts = requestSteps(text);
   // One rule must not swallow the steps after its own: only these two know a request with more than one step.
   const whole = parts.length > 1 ? slayerTask(text, f) ?? questsByName(text, f) : null;
   if (whole?.state === 'yes') return [whole];
@@ -720,7 +641,7 @@ export function judgeRequest(
   const bad = proof.find(p => p.state === 'no') ?? proof.find(p => p.state === 'unknown');
   const shown = proof.filter(p => p.text && p.text !== NOT_CHECKED);
   // The findings say what happened, not what the account left alone or how it got there.
-  const limited = answer !== undefined || LIMIT.test(text.replace(PRICE, ''));
+  const limited = answer !== undefined || hasLimit(text);
   if (shown.length && proof.some(p => p.state === 'yes' && !p.text)) shown.push(unknown('The rest is my own report.'));
   if (limited && shown.length) shown.push(unknown(answer ? 'I did not check your answer.' : 'I did not check the limits in your request.'));
   if (result.finishStatus === 'unverified') {
