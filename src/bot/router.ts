@@ -45,7 +45,10 @@ import { ADMIT_TEXT, CANCEL_INST_PREFIX, CONFIRM_INST_PREFIX, createSubmitter, M
 export { ADMIT_TEXT, CANCEL_INST_PREFIX, CONFIRM_INST_PREFIX, createAdmission, DEFAULT_MAX_QUEUED_PER_USER, MAX_INSTRUCTION_CHARS } from './submit';
 
 const SMALL_TIMEOUT_MS = 30_000;
-const BUTTON_COOLDOWN_MS = 5_000;
+/** A member can look at so many cards in this time: each one is a drawing. */
+const CARDS_PER_MEMBER = 4;
+const CARD_WINDOW_MS = 10_000;
+const CARD_LIMIT_TEXT = 'Wait a few seconds, then press again.';
 const ROLE_CACHE_TTL_MS = 30_000;
 const REFUSAL_REPLY_USER_MS = 30_000;
 const REFUSAL_REPLIES_PER_GUILD_MINUTE = 10;
@@ -207,7 +210,7 @@ export function createGuildRouter(ctx: GuildContext) {
   const ambientClassifyLimit = createRateLimit(6, 60_000);
   const ambientClassifySemaphore = createSemaphore(1, 4);
   const sortFailedNoticeLimit = createRateLimit(1, SORT_FAILED_NOTICE_MS);
-  const buttonLimit = createRateLimit(2, BUTTON_COOLDOWN_MS);
+  const buttonLimit = createRateLimit(CARDS_PER_MEMBER, CARD_WINDOW_MS);
   const queueCommandLimit = createRateLimit(10, 60_000);
   const cancelReactLimit = createRateLimit(5, 10_000);
   const promoteReactLimit = createRateLimit(5, 10_000);
@@ -1115,7 +1118,7 @@ export function createGuildRouter(ctx: GuildContext) {
       return;
     }
     if (!buttonLimit(userId ?? 'anon')) {
-      await interaction.reply({ content: 'Wait a few seconds before requesting another card.', flags: MessageFlags.Ephemeral }).catch(() => {});
+      await privately(interaction, CARD_LIMIT_TEXT);
       return;
     }
     const info = infoCard(cardKind);
@@ -1384,7 +1387,7 @@ export function createGuildRouter(ctx: GuildContext) {
   }
 
   async function handleBoardButton(interaction: ButtonInteraction, member: RoleCheckMember, userId: string | undefined): Promise<void> {
-    const why = !allowed(member) ? requestsNeedRole : buttonLimit(userId ?? 'anon') ? null : 'Wait a few seconds before requesting another card.';
+    const why = !allowed(member) ? requestsNeedRole : buttonLimit(userId ?? 'anon') ? null : CARD_LIMIT_TEXT;
     if (why) {
       await privately(interaction, why);
       return;
@@ -1522,7 +1525,10 @@ export function createGuildRouter(ctx: GuildContext) {
 
     if (interaction.customId.startsWith(CONFIRM_INST_PREFIX) || interaction.customId.startsWith(CANCEL_INST_PREFIX)) {
       await handleConfirmButton(interaction, member, userId);
+      return;
     }
+    // A message from another version of the bot. Without an answer, Discord says that the application did not respond.
+    await privately(interaction, 'This button works no more. Press **Status** on the pinned card, or tell me in a message what you want.');
   }
 
   async function handleQueueCommand(

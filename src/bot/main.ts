@@ -4,7 +4,7 @@
 // in the gamelink process (src/gamelink/main.ts) and this process holds no game password.
 // Start: bun src/bot/main.ts (docs/running-the-bot.md).
 import Anthropic from '@anthropic-ai/sdk';
-import { DiscordjsErrorCodes, Events, SlashCommandBuilder, type Client, type ClientUser, type Interaction, type Message } from 'discord.js';
+import { DiscordjsErrorCodes, Events, MessageFlags, SlashCommandBuilder, type Client, type ClientUser, type Interaction, type Message } from 'discord.js';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statfsSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { ACCOUNT_LIMIT_SUMMARY } from '../agent/api-errors';
@@ -922,7 +922,14 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
 
     client.on(Events.InteractionCreate, async (interaction: Interaction) => {
       const g = interaction.channelId ? byChannel.get(interaction.channelId) : undefined;
-      if (!g) return;
+      if (!g) {
+        if (!interaction.isRepliable()) return;
+        // Discord offers the commands in every channel of the server, also in the threads of the bot.
+        const homes = guilds.filter(h => (client.channels.cache.get(h.channelId) as { guild?: { id: string } } | undefined)?.guild?.id === interaction.guildId);
+        const content = homes.length > 0 ? `I play in ${homes.map(h => `<#${h.channelId}>`).join(' and ')}. My commands and buttons work there.` : 'I do not play in this server right now.';
+        await interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
+        return;
+      }
       if (interaction.isButton()) {
         await g.onButton(interaction).catch(err => logFailure(`[${g.name}] button failed`, err));
       } else if (interaction.isModalSubmit?.()) {

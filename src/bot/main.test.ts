@@ -1,7 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
-import { DiscordjsErrorCodes, Events, PermissionsBitField, type Client, type PermissionsString } from 'discord.js';
+import { DiscordjsErrorCodes, Events, MessageFlags, PermissionsBitField, type Client, type PermissionsString } from 'discord.js';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -733,6 +733,21 @@ describe('runBot lifecycle, routing, and resilience', () => {
       commandName: 'status',
     });
     await new Promise(r => setTimeout(r, 10));
+    expect(commandsHandled).toEqual(['status']);
+
+    // Discord offers the commands in every channel of the server. The answer names the channel of the bot.
+    const elsewhere: { content: string; flags?: number }[] = [];
+    for (const guildId of ['g-1', 'g-2']) {
+      ctx.clients[0]!.emit(Events.InteractionCreate, {
+        channelId: '5', guildId, isRepliable: () => true, reply: async (p: typeof elsewhere[number]) => { elsewhere.push(p); },
+      });
+    }
+    ctx.clients[0]!.emit(Events.InteractionCreate, { channelId: '5', guildId: 'g-1', isRepliable: () => false });
+    await new Promise(r => setTimeout(r, 10));
+    expect(elsewhere.map(p => [p.content, p.flags])).toEqual([
+      ['I play in <#123456789012345678>. My commands and buttons work there.', MessageFlags.Ephemeral],
+      ['I do not play in this server right now.', MessageFlags.Ephemeral],
+    ]);
     expect(commandsHandled).toEqual(['status']);
 
     // S3: SSE status event triggers immediate poller tick.

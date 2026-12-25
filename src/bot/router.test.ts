@@ -366,6 +366,28 @@ describe('createGuildRouter', () => {
     db.close();
   });
 
+  test('a member can look at four cards in a row, and then hears to wait', async () => {
+    const { db, router } = makeRouterFixture();
+    const answers: string[] = [];
+    const press = (id: string) => router.onButton({
+      customId: 'skills', member: { roles: [] }, user: { id },
+      deferReply: async () => {}, editReply: async () => { answers.push('card'); },
+      reply: async (p: { content: string; flags?: number }) => { answers.push(`${p.flags === MessageFlags.Ephemeral ? '' : 'PUBLIC '}${p.content}`); },
+    } as unknown as ButtonInteraction);
+    for (let i = 0; i < 5; i++) await press('u1');
+    await press('u2');
+    expect(answers).toEqual(['card', 'card', 'card', 'card', 'Wait a few seconds, then press again.', 'card']);
+    db.close();
+  });
+
+  test.each(['retired', 'answer_form:1', 'toString', 'x'.repeat(100)])('a button that this version does not know gets an answer: %s', async customId => {
+    const { db, router } = makeRouterFixture();
+    const answers: { content: string; flags?: number }[] = [];
+    await router.onButton({ customId, member: { roles: [] }, user: { id: 'u1' }, reply: async (p: typeof answers[number]) => { answers.push(p); } } as unknown as ButtonInteraction);
+    expect(answers).toEqual([expect.objectContaining({ content: expect.stringContaining('This button works no more.'), flags: MessageFlags.Ephemeral })]);
+    db.close();
+  });
+
   test('More… shows the other cards in private, and only the threads to a member without the role', async () => {
     const { ctx, db, router } = makeRouterFixture({ allowedRoleId: '223456789012345678' });
     type Reply = { content: string; flags?: number; components: { components: { data: { label: string } }[] }[] };

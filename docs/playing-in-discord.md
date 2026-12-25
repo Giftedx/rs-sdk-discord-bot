@@ -81,6 +81,7 @@ You can also say `continue`, `go on` or `try again`. That means your last result
 Anyone in the channel can watch the public status card.
 If the guild requires a player role, you need it for requests, questions and votes. A refusal names the role.
 An operator can manage work without that role.
+Discord offers the commands in every channel of the server. Use them in the channel of the bot. Anywhere else, the bot tells you which channel that is.
 
 | Command | Who | What it does |
 | --- | --- | --- |
@@ -137,7 +138,7 @@ The light panel is the conversation of the channel: the player and the request t
 The last line holds the skill that the account trains, the Slayer task, the levels, the quests and up to two active prayers.
 During combat the card can show the opponent's portrait, level and health. The game must identify the NPC and show its health bar.
 
-Players and operators can use these buttons for a private reply.
+Players and operators can use these buttons for a private reply, up to four cards in ten seconds.
 
 - **Status** shows the same picture and details as `/status`.
 - **What next?** opens the notice board with ideas that fit the account, even while it rests.
