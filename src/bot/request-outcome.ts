@@ -773,8 +773,8 @@ function findingsFor(text: string, f: Facts): Finding[] {
     // The time of a timer is what the timer itself knows.
     const unseen = /\b(?:timers?|remind)\b/.test(part) ? undefined : UNSEEN.exec(part)?.[0];
     const rest = unseen === FILLED ? filled(part, i === parts.length - 1, f) : unseen ? [unknown('I could not check "' + unseen + '".')] : forItems(part, f);
-    // "Go to Varrock and bank them" means a bank of Varrock, if it has one.
-    const trip = bankMove(part) && !placesIn(part).length ? TRIP.exec(parts[i - 1] ?? '')?.[1] : undefined;
+    // "Go to Varrock and chop 5 logs" and "and bank them" mean logs and a bank of Varrock, if it has one.
+    const trip = (bankMove(part) || WORK.test(part)) && !placesIn(part).length ? TRIP.exec(parts[i - 1] ?? '')?.[1] : undefined;
     return [found, ...rest, ...(!found.text ? [] : trip ? checkPlaces(part + ' at ' + trip, f, true) : checkPlaces(part, f))];
   }) : [unknown(NOT_CHECKED)];
 }
