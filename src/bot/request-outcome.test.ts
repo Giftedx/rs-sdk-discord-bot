@@ -394,7 +394,7 @@ describe('a request as players type it, and what the bot saw', () => {
     const look = (seen: Look, open: boolean) => {
       now = { ...now, ...seen, xp: { ...now.xp, ...seen.xp } };
       const [x, z] = now.at;
-      const skills = Object.fromEntries(['Attack', 'Strength', 'Cooking', 'Firemaking', 'Fishing', 'Mining', 'Prayer', 'Smithing', 'Woodcutting'].map(name => [name, { level: now.level[name] ?? 1, xp: 1 + (now.xp[name] ?? 0) }]));
+      const skills = Object.fromEntries(['Attack', 'Strength', 'Ranged', 'Cooking', 'Firemaking', 'Fishing', 'Mining', 'Prayer', 'Smithing', 'Woodcutting'].map(name => [name, { level: now.level[name] ?? 1, xp: 1 + (now.xp[name] ?? 0) }]));
       const state = { x, z, plane: 0, bankOpen: open, inventory: now.bag, equipment: now.worn, slots: slots(now.bag).length, skills } as unknown as CompactState;
       // A bank always holds something here: an empty list means that the bot does not know the bank yet.
       observeBank(cur.bank, { bank: { isOpen: open, items: slots({ 'Old boot': 1, ...now.bank }) }, inventory: slots(now.bag) } as never, !last);
@@ -763,6 +763,9 @@ describe('a request as players type it, and what the bot saw', () => {
       // The feathers are still in the backpack. Nobody looked into the bank for them.
       ['get 100 feathers in the bank', 'done', ['+ Feathers +100', '? I did not check "in the bank".'], [{ at: V }, { bag: { Feather: 100 } }]],
       ['get 100 feathers near the bank', 'done', ['+ Feathers +100'], [{ at: V }, { bag: { Feather: 100 } }]],
+      // "Range" is a place to cook and a short name for Ranged.
+      ['cook 5 shrimps on the range', 'done', ['+ Shrimps +5', '? I did not check "on the range".'], [{ bag: { 'Raw shrimps': 5 } }, { bag: { Shrimps: 5 }, xp: { Cooking: 150 } }]],
+      ['get 20 in range', 'done', ['+ Ranged is level 20'], [{}, { level: { Ranged: 20 } }]],
       // The XP and the payment show these places.
       ['chop 5 logs from the trees', 'done', ['+ Logs +5'], [{ bag: axe, at: F }, cut]],
       ['buy a pot from the shop', 'done', ['+ Pot +1'], [{ bag: { Coins: 9 }, at: F }, { bag: { Coins: 8, Pot: 1 } }]],

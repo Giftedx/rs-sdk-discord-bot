@@ -710,9 +710,9 @@ function checkPlaces(part: string, f: Facts): Finding[] {
       return [];
     }
     const asked = phrase.replace(/^(?:near|at|in|on|from|by|around|outside|inside|close to|next to|[a-z-]+ of) (?:(?:the|an?|our|my|your|nearest|closest) )*/, '');
-    // "Without dying" is a limit, "get level 20 in mining" has no place, and "bank everything in the bag" needed an open bank.
+    // "Without dying" is a limit, "get level 20 in range" has no place ("on the range" has one), and "bank everything in the bag" needed an open bank.
     const move = bankMove(part);
-    if (/^without /.test(phrase) || skillName(asked) || IN_BACKPACK.test(asked) || asked === 'bank' && move || WORKPLACE[part.split(' ')[0]!]?.test(asked)) return [];
+    if (/^without /.test(phrase) || /^in [a-z]+$/.test(phrase) && skillName(asked) || IN_BACKPACK.test(asked) || asked === 'bank' && move || WORKPLACE[part.split(' ')[0]!]?.test(asked)) return [];
     // "Get 20 feathers from chickens."
     if ([...Object.keys(felled), ...talked].some(npc => sameNpc(normalize(npc), asked))) return [];
     const words = stems(move ? asked.replace(/\bbank\b/, '') : asked);
