@@ -18,6 +18,9 @@ const OMITTED_TOOL_TEXT = '(older tool result omitted)';
 const KEEP_TOOL_TURNS = 2;
 const MAX_TOTAL_TOOL_CHARS = 60_000;
 const PRUNE_TARGET_TOOL_CHARS = 30_000;
+// After an edit the text grows this much before the next one: about six turns with long jobs. The prompt
+// cache reads the longer history at a tenth of the price or less. An edit writes all of it again.
+const PRUNE_GROWTH_CHARS = 50_000;
 const COMPACT_TOOL_INPUT_CHARS = 500;
 
 const isThinkingBlock = (raw: unknown): boolean => {
@@ -202,10 +205,9 @@ function compactAssistantToolInputs(
 }
 
 /**
- * Hysteresis context pruner: triggers when tool_result + assistant tool_use input text exceeds
- * `triggerChars` (60K) and compacts older turns down to `targetChars` (30K) in one pass so
- * subsequent turns stay prompt-cache-warm. Returns true when it edited history (thinking blocks
- * are then removed too).
+ * Compacts the older turns in one pass when the text of the history passes `triggerChars`. It stops at
+ * `targetChars`, but the first message and the newest `keepTurns` turns stay as they are, so it can leave
+ * more than that. Returns true when it edited history (thinking blocks are then removed too).
  */
 export function pruneOldToolResults(
   messages: MessageParam[],
@@ -271,6 +273,22 @@ export function pruneOldToolResults(
     markEdited(changed);
   }
   return afterEdit(messages, edited);
+}
+
+/**
+ * The text pruner of one run. An edit costs the thinking blocks and the prompt cache of the messages, so the
+ * next one waits until the text grew PRUNE_GROWTH_CHARS above what this one left. With the trigger alone, a run
+ * with a long first message and long jobs would edit its history every two or three turns.
+ */
+export function textPruner(messages: MessageParam[]): () => boolean {
+  let left = 0;
+  return () => {
+    const edited = pruneOldToolResults(messages, KEEP_TOOL_TURNS, PRUNE_TARGET_TOOL_CHARS, Math.max(MAX_TOTAL_TOOL_CHARS, left + PRUNE_GROWTH_CHARS));
+    const { total } = contextChars(messages);
+    // A compaction after a context-limit error can leave less than the last edit here.
+    left = edited ? total : Math.min(left, total);
+    return edited;
+  };
 }
 
 /**

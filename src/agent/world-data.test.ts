@@ -514,6 +514,30 @@ describe('world-data', () => {
       expect(wd.findItemSource('Rune scimitar')).toContain('- Dropped by: Fire giant (lvl 86, 1/128)');
     }, 30_000);
 
+    test('a clue scroll names the NPCs of each difficulty, and only those of the one that was asked for', () => {
+      const wd = sharedWorldData(REAL_CONTENT);
+      const all = wd.findItemSource('clue scroll');
+      expect(all).toMatch(/- Easy clue scroll, dropped by: .*Goblin \(lvl 2, 1\/128\)/);
+      expect(all).toMatch(/- Medium clue scroll, dropped by: \w/);
+      expect(all).toMatch(/- Hard clue scroll, dropped by: \w/);
+      expect(all).not.toContain('Dropped by: no NPC');
+      // The items of a trail share their name. One block is enough for all of them.
+      expect(all.match(/===/g)).toHaveLength(2);
+      const hard = wd.findItemSource('hard clue');
+      expect(hard).toContain('- Hard clue scroll, dropped by: Hellhound (lvl 122, 1/64)');
+      expect(hard).not.toMatch(/Easy|Medium|Casket/);
+      expect(wd.findItemSource('casket')).toContain('- Dropped by: Dagannoth');
+    }, 30_000);
+
+    test('an item answer says near its start that it leaves out the gathering spots', () => {
+      const wd = sharedWorldData(REAL_CONTENT);
+      for (const item of ['coal', 'flax', 'oak logs']) {
+        expect(wd.findItemSource(item).split('\n')[1]).toBe('- Gathering spots (rocks, trees, fishing, picking) are not listed here.');
+      }
+      expect(wd.findItemSource('oak logs')).toContain('- Dropped by: no NPC');
+      expect(wd.findItemSource('unidentified ranarr').match(/Gathering spots/g)).toHaveLength(1);
+    }, 30_000);
+
     test('the shop price uses the sell multiplier of the shop', () => {
       const bread = sharedWorldData(REAL_CONTENT).findItemSource('Bread');
       expect(bread).toContain("Ardougne Baker's Stall. (Baker) \u2014 stock 10, price ~12 gp");

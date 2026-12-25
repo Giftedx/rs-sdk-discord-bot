@@ -53,6 +53,11 @@ describe('prompt', () => {
     expect(sys).toContain('chopTree()');
   });
 
+  test('the example job returns the result itself, so that a failed action counts as a failed job', () => {
+    const sys = systemPrompt('');
+    expect(sys).toContain('const r = await bot.chopTree(tree);\n  return r;');
+  });
+
   test('systemPrompt tells the AI to finish with status more or blocked, and to set a goal for countable targets', () => {
     const sys = systemPrompt('# API', { wake: 'instruction' });
     expect(sys).toContain('status "more"');

@@ -84,7 +84,9 @@ const SHIPPED_BEFORE_RECORD = new Set([
 ]);
 
 // Copies each seed script into the store when the store has no script of that name, and, with a
-// record, updates a stored seed that nobody changed. Returns the names it added or updated.
+// record, updates a stored seed that nobody changed. A seed that was written before and is gone stays
+// gone: the AI archived or deleted it. Only a store without scripts gets them all again. Returns the
+// names it added or updated.
 export function seedStore(store: SeedStore & { readScript?(name: string): string }, seedDir: string, record?: SeedRecord): string[] {
   const have = new Set(store.listScripts().map(s => s.name));
   const changed: string[] = [];
@@ -95,7 +97,10 @@ export function seedStore(store: SeedStore & { readScript?(name: string): string
     changed.push(seed.name);
   };
   for (const seed of readSeeds(seedDir)) {
-    if (!have.has(seed.name)) { write(seed); continue; }
+    if (!have.has(seed.name)) {
+      if (!have.size || record?.get(seed.name) === undefined) write(seed);
+      continue;
+    }
     if (!record || !store.readScript) continue;
     const stored = hashOf(store.readScript(seed.name));
     const last = record.get(seed.name);

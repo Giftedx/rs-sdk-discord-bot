@@ -3,8 +3,9 @@ import type { InstructionResult } from '../agent/loop';
 import type { RunningInstruction } from './guild-context';
 import type { InfoState } from './info-cards';
 import { validateCardData } from '../cards/schema';
+import { starterIdeas, tryExamples } from './help-text';
 import { allIdeas, boardData, ideaByKey, nextIdeas, OPEN_QUESTS, resultRow, type IdeaFacts } from './next-moves';
-import { SKILL_NAMES, xpForLevel } from '../shared/goal';
+import { SKILL_NAMES, xpForLevel, type GoalMetric } from '../shared/goal';
 import { worldKnowledge } from '../shared/world-knowledge';
 import { judgeRequest } from './request-outcome';
 
@@ -49,17 +50,44 @@ describe('nextIdeas', () => {
     expect(ideaByKey(old, '__proto__')).toBeNull();
   });
 
-  test('the game can prove every idea, and nothing proves it without the work', () => {
+  const goal = (metric: GoalMetric, key: string, target: number, current: number) =>
+    facts({ goal: { spec: { metric, key, target, autopilot: null } as never, progress: { met: false, pct: 50, current, target } as never } });
+
+  test('a goal gives a request for what is left, in words that can be counted', () => {
+    const text = (...of: Parameters<typeof goal>) => ideaByKey(goal(...of), 'goal')!.text;
+    expect(text('item_count', 'Raw shark', 500, 340)).toBe('Get 160 more raw sharks');
+    expect(text('item_count', 'Raw shark', 500, 499)).toBe('Get 1 more raw shark');
+    expect(text('coins', 'Coins', 10_000, 8_800)).toBe('Get 1,200 more coins');
+    expect(text('skill_xp', 'Fishing', 100_000, 95_000)).toBe('Get 5,000 more Fishing XP');
+    expect(text('quests', 'Quests', 5, 3)).toBe('Complete 2 more quests');
+    for (const [item, words] of [['Iron ore', 'iron ore'], ['Oak logs', 'oak logs'], ['Raw swordfish', 'raw swordfish'], ['Uncut ruby', 'uncut rubies'], ['Ball of wool', 'balls of wool'], ['Raw potato', 'raw potatoes'], ['Super strength(3)', 'super strength(3)']] as const) {
+      expect(text('item_count', item, 30, 20)).toBe('Get 10 more ' + words);
+      const got = { gainedItems: { [item]: 10 }, bank: {} } as unknown as RunningInstruction;
+      expect([item, judgeRequest('Get 10 more ' + words, got, null, null, { count: () => 0, state: () => null }, { summary: 'Ok.', finishStatus: 'done' } as InstructionResult).correction]).toEqual([item, null]);
+    }
+  });
+
+  test('the game can prove every idea and every example of the guide, and nothing proves it without the work', () => {
     const report = (finishStatus: string) => ({ summary: 'Done.', stopReason: 'finished', finishStatus }) as unknown as InstructionResult;
     const at = (level: number, slots: number) => ({ x: 3092, z: 3243, plane: 0, inventory: slots ? { Logs: slots } : {}, slots, skills: Object.fromEntries(SKILL_NAMES.map(s => [s, { level, xp: xpForLevel(level) }])) }) as never;
-    const loot = Object.fromEntries(['Bones', 'Cowhide', 'Big bones', 'Logs', 'Oak logs', 'Willow logs', 'Shrimps', 'Raw shrimps', 'Raw trout', 'Raw salmon', 'Trout', 'Salmon', 'Raw lobster', 'Lobster', 'Copper ore', 'Tin ore', 'Bronze bar', 'Iron ore', 'Coal', 'Steel bar'].map(n => [n, 28]));
+    const loot = Object.fromEntries(['Bones', 'Cowhide', 'Big bones', 'Logs', 'Oak logs', 'Willow logs', 'Shrimps', 'Raw shrimps', 'Raw trout', 'Raw salmon', 'Trout', 'Salmon', 'Raw lobster', 'Lobster', 'Copper ore', 'Tin ore', 'Bronze bar', 'Iron ore', 'Coal', 'Steel bar', 'Raw shark', 'Coins'].map(n => [n, 1200]));
     const felled = { Chicken: 5, Cow: 20, 'Hill giant': 20 };
-    const worked = { gainedItems: loot, bank: { first: new Map(), last: new Map(Object.entries(loot)) }, slayer: ['done'], deeds: { trail: [], talked: [], hit: {}, felled } } as unknown as RunningInstruction;
+    // The account came by each place that an idea can name.
+    const trail = [{ x: 3212, z: 3424, plane: 0 }, ...worldKnowledge().areas().map(a => ({ x: a.anchor.x, z: a.anchor.z, plane: 0 }))];
+    // The other 200 bones are under the ground.
+    const worked = { gainedItems: loot, bank: { first: new Map(), last: new Map(Object.entries({ ...loot, Bones: 1000 })) }, slayer: ['done'], deeds: { trail, talked: [], hit: {}, felled } } as unknown as RunningInstruction;
     const idle = { gainedItems: {}, bank: {} } as unknown as RunningInstruction;
-    const boards = [old, facts(), facts({ skills: { Attack: [20, 0], Woodcutting: [20, 0], Fishing: [20, 0], Mining: [20, 0] } })];
-    for (const { text } of boards.flatMap(allIdeas)) {
-      const proven = judgeRequest(text, worked, at(1, 26), at(99, 0), { count: () => 9, state: () => 'done' }, report('unverified'));
-      expect([text, proven.correction?.finishStatus, proven.proof.filter(p => p.state !== 'yes')]).toEqual([text, 'done', []]);
+    const boards = [old, facts(), facts({ skills: { Attack: [20, 0], Woodcutting: [20, 0], Fishing: [20, 0], Mining: [20, 0] } }),
+      goal('item_count', 'Raw shark', 1500, 340), goal('coins', 'Coins', 10_000, 8_800), goal('skill_xp', 'Fishing', 100_000, 95_000), goal('quests', 'Quests', 5, 3)];
+    const questions = ['What is in the bank?', 'What are you doing right now?'];
+    const texts = new Set(boards.flatMap(b => [...allIdeas(b).map(i => i.text), ...starterIdeas(b.state), ...tryExamples(b.state)]));
+    for (const q of questions) expect([q, texts.delete(q)]).toEqual([q, true]);
+    for (const text of texts) {
+      // Nobody can see in the game that the account looked around. So the report of the AI stands for that step.
+      const rest = / and look around$/.test(text);
+      const proven = judgeRequest(text, worked, at(1, 26), at(99, 0), { count: () => 9, state: () => 'done' }, report(rest ? 'done' : 'unverified'));
+      expect([text, proven.correction?.finishStatus ?? 'done', proven.proof.filter(p => p.state !== 'yes').map(p => p.text)]).toEqual([text, 'done', rest ? ['The rest is my own report.'] : []]);
+      expect([text, !proven.correction]).toEqual([text, rest]);
       const lazy = judgeRequest(text, idle, at(1, 3), at(1, 3), { count: () => 0, state: () => 'new' }, report('done'));
       expect([text, lazy.correction?.finishStatus]).not.toEqual([text, undefined]);
     }

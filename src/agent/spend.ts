@@ -129,6 +129,10 @@ export function costUsd(model: string, u: UsageLike): number {
   ) / 1_000_000;
 }
 
+/** A rough count of the input tokens of a call that gave no usage back: one for four characters, without the bytes of images. */
+export const roughInputTokens = (params: unknown): number =>
+  Math.round(JSON.stringify(params, (key, value: unknown) => (key === 'data' ? undefined : value)).length / 4);
+
 const monthKey = (d: Date) => `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
 
 export interface SpendTrackerOptions {

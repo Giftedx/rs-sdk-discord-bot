@@ -58,6 +58,19 @@ describe('jobWentWell and jobFailed', () => {
     expect(jobWentWell(makeJob({ output: '{"success":false}\n── Result ──\n{"success":true,"attempt":{"success":false}}' }))).toBe(true);
   });
 
+  test('a helper result with ok: false is a failure, and it does not make a script known good', async () => {
+    const output = '── Result ──\n{"ok":false,"destination":"karamja","message":"Timed out sailing to karamja"}\n\n── State ──\nposition';
+    expect(classifyJob(makeJob({ output }))).toBe('fail');
+    expect(classifyJob(makeJob({ output: output.replace('false', 'true') }))).toBe('ok');
+    const { deps } = makeDeps({ runJob: async () => makeJob({ output }) });
+    deps.store.saveScript('sail', 'Sail to Karamja', "return await helpers.sail(bot, sdk, 'karamja');");
+    const out = await executeToolCall('run_script', { name: 'sail' }, makeCtx(deps));
+    expect(out.jobFailureDetail).not.toBeNull();
+    expect(out.evidence).not.toBe('action');
+    expect(deps.store.listScripts()[0]).toMatchObject({ lastOutcome: 'fail', lastError: 'Timed out sailing to karamja', oks: 0 });
+    expect(deps.store.listScripts()[0]!.knownGoodAt).toBeUndefined();
+  });
+
   test('classifies successes, runtime errors, soft failures, timeouts, watchdog aborts, and safety/user stops', () => {
     expect(jobWentWell(makeJob())).toBe(true);
     expect(jobFailed(makeJob())).toBe(false);
@@ -530,6 +543,24 @@ describe('the item ledger and record_quest tools', () => {
     expect(String((await executeToolCall('record_quest', { name: "Cook's Assistant" }, ctx)).content)).toContain('"The Cooks\' Quest"');
     expect(String((await executeToolCall('record_quest', { name: 'Romeo and Juliet' }, ctx)).content)).toContain('"Romeo & Juliet"');
     await expect(executeToolCall('record_quest', { name: '' }, ctx)).rejects.toThrow('The quest name is empty');
+  });
+
+  test('delete_script keeps a copy: restore_script brings the script back with its versions', async () => {
+    const gone: string[] = [];
+    const { deps } = makeDeps({ onScriptDeleted: name => gone.push(name) });
+    const ctx = makeCtx(deps);
+    deps.store.saveScript('mine-coal', 'Mine coal', 'return 1;');
+    deps.store.saveScript('mine-coal', 'Mine coal', 'return 2;');
+    const del = await executeToolCall('delete_script', { name: 'mine-coal' }, ctx);
+    expect(String(del.content)).toBe('Deleted. restore_script with source "archive" brings it back.');
+    expect(gone).toEqual(['mine-coal']);
+    expect(deps.store.listScripts()).toEqual([]);
+    expect(deps.store.listArchivedScripts()).toMatchObject([{ name: 'mine-coal', reason: 'deleted' }]);
+    await executeToolCall('restore_script', { name: 'mine-coal', source: 'archive' }, ctx);
+    expect(deps.store.readScript('mine-coal')).toContain('return 2;');
+    await executeToolCall('restore_script', { name: 'mine-coal', source: 'version', version: 1 }, ctx);
+    expect(deps.store.readScript('mine-coal')).toContain('return 1;');
+    await expect(executeToolCall('delete_script', { name: 'no-such' }, ctx)).rejects.toThrow('no script named no-such');
   });
 
   test('H4/M2: restore_script(archive) runs checkRev289Names and delete_script/archive_script report change evidence', async () => {

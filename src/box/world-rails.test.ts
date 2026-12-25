@@ -11,6 +11,7 @@ import {
   nearestSites,
   resolveDestination,
   resolvePlace,
+  SAFE_DESTINATIONS,
   safeWalkTo,
   safeWaypoints,
   tollGateBetween,
@@ -228,12 +229,20 @@ describe('safe waypoints on the real map', () => {
   };
   type P = { x: number; z: number };
   const far = (a: P, b: P) => Math.max(Math.abs(a.x - b.x), Math.abs(a.z - b.z));
+  // Many routes share a leg, and a long search takes 20 ms.
+  const legs = new Map<string, P[]>();
+  const leg = (from: P, to: P): P[] => {
+    const key = [from.x, from.z, to.x, to.z].join();
+    const steps = legs.get(key) ?? findLongPath(0, from.x, from.z, to.x, to.z, 500);
+    legs.set(key, steps);
+    return steps;
+  };
   const route = (from: P, to: P): { gaps: number[]; path: P[] } => {
     let here = from;
     const gaps: number[] = [];
     const path: P[] = [from];
     for (const p of safeWaypoints(from, to)) {
-      const steps = findLongPath(0, here.x, here.z, p.x, p.z, 500);
+      const steps = leg(here, p);
       const end = steps.at(-1) ?? here;
       path.push(...steps);
       gaps.push(far(end, p));
@@ -263,8 +272,7 @@ describe('safe waypoints on the real map', () => {
 
   test('no route comes within reach of a Jail guard: 5 tiles of wandering and 5 tiles of sight', () => {
     const guards = [{ x: 3109, z: 3237 }, { x: 3120, z: 3238 }, { x: 3121, z: 3249 }, { x: 3127, z: 3248 }];
-    const all = Object.entries(places);
-    for (const [a, from] of all) for (const [b, to] of all) {
+    for (const all of [Object.entries(places), Object.entries(SAFE_DESTINATIONS)]) for (const [a, from] of all) for (const [b, to] of all) {
       if (a === b) continue;
       // The steps are the corners of the path: fill in the tiles between them.
       const near = route(from, to).path.flatMap((p, i, path) => {
@@ -274,7 +282,7 @@ describe('safe waypoints on the real map', () => {
       }).reduce((min, p) => Math.min(min, ...guards.map(g => far(p, g))), Infinity);
       expect({ route: `${a} -> ${b}`, safe: near > 10 }).toEqual({ route: `${a} -> ${b}`, safe: true });
     }
-  }, 60_000);
+  }, 120_000);
 
   test('an exact tolerance holds for the destination only', async () => {
     const seen: (number | undefined)[] = [];
