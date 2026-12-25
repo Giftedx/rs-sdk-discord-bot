@@ -1049,7 +1049,8 @@ export function createGuildRouter(ctx: GuildContext) {
       // An acknowledgement in ambient conversation is not permission to play.
       if (!direct && !isRequest) return;
       if (approval !== 'accept' || !offer || !matches) {
-        await refuse('Please tell me what you want me to do in the game, including any limits.');
+        await refuse(approval === 'accept' && queue.confirming(uid) ? 'Press **Confirm** under my question to send that request.'
+          : 'Please tell me what you want me to do in the game, including any limits.');
         return;
       }
       asks = { text: offer.action };

@@ -2383,6 +2383,15 @@ describe('nobody talks to a wall', () => {
     t.db.close();
   });
 
+  test('a typed "yes" to a confirmation names the button that sends the request', async () => {
+    const t = talk({ confirmDestructive: true });
+    expect((await t.say('sam', 'drop the logs')).replies[0]!.content).toStartWith('Confirm potentially destructive request');
+    expect((await t.say('mia', 'yes')).replies[0]!.content).toStartWith('Please tell me what you want');
+    expect((await t.say('sam', 'yes')).replies[0]!.content).toBe('Press **Confirm** under my question to send that request.');
+    expect(t.queue()).toEqual([]);
+    t.db.close();
+  });
+
   test('a confirmation that expired says what to do', async () => {
     const t = talk();
     expect((await t.press('sam', `${CONFIRM_INST_PREFIX}7`)).replies[0]!.content).toBe('That confirmation expired. Send the request again.');
