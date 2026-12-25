@@ -744,6 +744,13 @@ describe('a request as players type it, and what the bot saw', () => {
       ['kill 5 goblins near lumbridge', 'unverified', ['+ 5 goblins fell', '? I did not see the account at work near Lumbridge.'], [{ at: F }], { felled: { Goblin: 5 } }],
       ['visit falador', 'done', ['+ At Falador'], [{}, { at: F }]],
       ['visit falador', 'unverified', ['? The account ended at Lumbridge (3222, 3218). That is not the requested place.'], [{ at: F }, { at: L }]],
+      // Another place far away has the same word in its name. A part of the place counts, and "the swamp" can be any swamp.
+      ['go to barbarian village', 'unverified', ['? The account ended at Unknown (2552, 3566). That is not the requested place.'], [{}, { at: [2552, 3566] }]],
+      ["go to the wizards' tower", 'unverified', ['? The account ended at Unknown (2907, 3335). That is not the requested place.'], [{}, { at: [2907, 3335] }]],
+      ["go to the dark wizards' tower", 'done', ["+ At Dark Wizards' Tower"], [{}, { at: [2907, 3335] }]],
+      ['chop 5 logs in barbarian village', 'unverified', ['+ Logs +5', '? I did not see the account at work near Barbarian Village.'], [{ bag: axe }, { ...cut, at: [2552, 3566] }]],
+      ['go to lumbridge', 'done', ['+ At Lumbridge Swamp'], [{}, { at: [3241, 3152] }]],
+      ['go to the swamp', 'done', ['+ At Lumbridge Swamp'], [{}, { at: [3241, 3152] }]],
       // These trees grow west of Varrock, near Draynor Manor. That is a place of its own.
       ['chop 5 logs near draynor', 'unverified', ['+ Logs +5', '? I did not see the account at work near Draynor Village.'], [{ bag: axe }, { ...cut, at: [3167, 3420] }]],
       ['chop 5 logs near draynor manor', 'done', ['+ Logs +5'], [{ bag: axe }, { ...cut, at: [3167, 3420] }]],
