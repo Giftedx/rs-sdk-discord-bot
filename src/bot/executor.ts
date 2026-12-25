@@ -35,7 +35,7 @@ import { drawInspection, equippedHead, inspectionFilename } from './inspection-a
 import { progressText } from './progress-text';
 import { playerName, playerOf } from './story';
 import { nextIdeas, resultRow, STOP_BTN_PREFIX } from './next-moves';
-import { endNextSteps, linkResult, promiseLine, refreshResult, requestOf } from './next-steps';
+import { endNextSteps, promiseLine, refreshResult, requestOf } from './next-steps';
 import { addStepProgress, judgeRequest, xpBetween, type Finding, type StepProgress } from './request-outcome';
 import {
   buildReceipt, endedOf, observeBank, receiptChanges, receiptEvent, RECEIPT_LABELS, RECEIPT_LINES_MAX, RECEIPT_SUMMARY_MAX, receiptLines, tabLine, WAKE_LABELS, wakeLabel, type Ended,
@@ -302,18 +302,36 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     }
   }
 
-  // One after the other, so that two ends never write the same result twice. The message is read at once,
-  // because the next request keeps its own message in the same place.
+  // One after the other, so that two ends never write the same result twice.
   let settling: Promise<void> = Promise.resolve();
-  const settle = (work = keptWorkMessage(ctx)): Promise<void> => {
-    if (work) settling = settling.then(() => settleWorkMessage(ctx, work));
+  const inTurn = (step: () => Promise<void>): Promise<void> => {
+    settling = settling.then(step).catch(err => log(`an older message was not brought up to date: ${errText(err)}`));
     return settling;
   };
+  // The kept message is read at once, because the next request keeps its own message in the same place.
+  const settle = (work = keptWorkMessage(ctx)): Promise<void> => work ? inTurn(() => settleWorkMessage(ctx, work)) : settling;
 
-  /** This message says that the row runs. A result that Discord did not take before gets one more try first. */
+  /** Posts each result that no message shows: Discord took no message of the request, or the third restart ended it. */
+  const showMissing = (): Promise<void> => inTurn(async () => {
+    const ch = ctx.channel;
+    if (!ch) return;
+    // The request that runs now, or ran last, has a message that can still show its result.
+    for (const row of db.unshownResults(guildCfg.name, ctx.current?.row.id ?? keptWorkMessage(ctx)?.row ?? null)) {
+      showed(row, await deliverResult(null, ch, savedResult(ctx, row), log));
+    }
+  });
+
+  /** `message` shows the result of this row now, or no message does. */
+  function showed(row: InstructionRow, message: string | undefined): void {
+    if (message) resultShown(ctx, row.id, message);
+    else log(`the result of instruction ${row.id} is not in the channel`);
+  }
+
+  /** This message says that the row runs. Discord takes messages now, so the results that it did not take get one more try. */
   function keepMessage(row: InstructionRow, message: string | undefined): void {
     if (!message) return;
     void settle();
+    void showMissing();
     keepWorkMessage(ctx, row.id, message);
   }
 
@@ -1026,8 +1044,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         else {
           const by = stopper(cur);
           endRun(row, by ? `Stopped by ${by} before I started.` : 'Stopped before start.', 'stopped');
-          const receipt = await deliverResult(msg, ch, savedResult(ctx, db.getInstruction(row.id)!), log);
-          if (receipt) resultShown(ctx, row.id, receipt);
+          showed(row, await deliverResult(msg, ch, savedResult(ctx, db.getInstruction(row.id)!), log));
         }
         return;
       }
@@ -1303,8 +1320,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       components, files, allowedMentions: { parse: [] as [] },
     };
     await untilStop(run.edits());
-    const receiptId = await deliverResult(msg, ch, done, log);
-    if (receiptId) resultShown(ctx, row.id, receiptId);
+    showed(row, await deliverResult(msg, ch, done, log));
     ctx.emit(receiptEvent(rowDisplayText(row), `${outcome}: ${result.summary}`, clean), true, wake === 'instruction' || wake === 'continue' ? row.user : undefined);
     const endGoal = ctx.goalProgress();
     if (
@@ -1321,16 +1337,9 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
   }
 
   /** The first thing after a start: what the last process left open in the channel gets its end. */
-  async function repair(): Promise<void> {
-    const ch = ctx.channel;
-    if (!ch) return;
-    const work = keptWorkMessage(ctx);
-    for (const row of db.givenUp(guildCfg.name)) {
-      const receipt = await deliverResult(null, ch, savedResult(ctx, row), log);
-      if (receipt) linkResult(ctx, row.id, receipt);
-      else log(`the end of instruction ${row.id} was not posted`);
-    }
-    await settle(work);
+  function repair(): Promise<void> {
+    void showMissing();
+    return settle();
   }
 
   async function stopRunning(): Promise<void> {
@@ -1363,7 +1372,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
   return {
     runNext,
     /** Bounded: a slow Discord must not hold back the start of the bot. */
-    repair: () => bounded(repair().catch(err => log(`old messages not repaired: ${errText(err)}`)), REPAIR_WAIT_MS),
+    repair: () => bounded(repair(), REPAIR_WAIT_MS),
     stopRunning,
     /** The wake context block; exposed for tests of what each wake kind sees. */
     wakeContext,

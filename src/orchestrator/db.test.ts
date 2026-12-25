@@ -209,12 +209,16 @@ describe('orchestrator db', () => {
     giveUp(timer);
     expect(db.requestOutcome(timer)).toBeNull();
 
-    expect(db.givenUp('g1').map(r => r.id)).toEqual([again, step]);
-    expect(db.givenUp('g2')).toEqual([]);
+    // Every result that no message shows is missing. A message that can still change is left alone, unless a restart was the end.
+    const missing = (other: number | null) => db.unshownResults('g1', other).map(r => r.id);
+    expect(missing(null)).toEqual([older, again, root, step]);
+    expect(missing(root)).toEqual([older, again, step]);
+    expect(missing(step)).toEqual([older, again, root, step]);
+    expect(db.unshownResults('g2', null)).toEqual([]);
     db.linkReceipt(again, 'msg-1');
-    expect(db.givenUp('g1').map(r => r.id)).toEqual([step]);
+    expect(missing(root)).toEqual([older, step]);
     t += 86_400_001;
-    expect(db.givenUp('g1')).toEqual([]);
+    expect(missing(null)).toEqual([]);
   });
 
   test('a clean stop requeues the row and does not count as a restart', () => {

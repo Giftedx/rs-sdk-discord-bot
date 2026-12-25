@@ -549,6 +549,52 @@ describe('the message of a request across stops and restarts', () => {
     a.db.close();
   });
 
+  test('a request that Discord took no message of shows its result when the next request starts', async () => {
+    const { discord, ...a } = failingDiscord();
+    const send = a.channel.send.bind(a.channel) as unknown as (p: unknown) => Promise<unknown>;
+    const refused: string[] = [];
+    Object.assign(a.channel, { send: async (p: { content: string }) => {
+      if (!discord.fails) return send(p);
+      refused.push(p.content.split(' ')[0]!);
+      throw new Error('500 Internal Server Error');
+    } });
+    const guild = await a.start();
+    discord.fails = true;
+    const id = ask(a.db, a.guildName);
+    guild.tick();
+    await waitFor(() => refused.length === 2, 'the end of the request');
+    expect(refused).toEqual(['**Working', '**Unsuccessful**']);
+    expect(a.said).toEqual([]);
+
+    discord.fails = false;
+    ask(a.db, a.guildName, 'mine copper');
+    guild.tick();
+    await waitFor(() => a.said.length === 2, 'the result');
+    expect(a.said[0]!.text).toBe('**Working on** (from sam): mine copper');
+    expect(a.said[1]).toEqual({ id: expect.any(String), text: result, buttons: ['Try again'] });
+    expect(a.db.receiptOf(id)).toBe(a.said[1]!.id);
+    expect(working(a.db, a.guildName)).toMatchObject({ message: a.said[0]!.id });
+    await guild.stop();
+    a.db.close();
+  });
+
+  test('a start posts a result that no message shows, once', async () => {
+    const dbPath = join(makeTmp(), 'bot.sqlite');
+    const a = boot(dbPath, 'a');
+    const id = ask(a.db, a.guildName);
+    a.db.startInstruction(id);
+    a.db.finishInstruction(id, 'done', 'My axe broke.', 0);
+    a.db.saveRequestOutcome(id, id, 'unsuccessful');
+    await (await a.start()).stop();
+    expect(a.said).toEqual([{ id: a.db.receiptOf(id)!, text: result, buttons: ['Try again'] }]);
+    a.db.close();
+
+    const b = boot(dbPath, 'b');
+    await (await b.start()).stop();
+    expect(b.said).toEqual([]);
+    b.db.close();
+  });
+
   test('a result that arrives in a new message also ends the first one', async () => {
     const { discord, ...a } = failingDiscord();
     const send = a.channel.send.bind(a.channel) as unknown as (p: unknown) => Promise<{ id: string; edit(p: unknown): Promise<void> }>;

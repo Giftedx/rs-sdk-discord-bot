@@ -765,7 +765,7 @@ export function openDb(path: string, now: () => number = Date.now) {
     },
     /**
      * After a restart no instruction runs. Each running row goes back to waiting, and returns the
-     * count of these. A row that was running at MAX_RESTARTS restarts is stopped. givenUp() lists
+     * count of these. A row that was running at MAX_RESTARTS restarts is stopped. unshownResults() has
      * the player requests among those.
      */
     recoverAfterRestart(): number {
@@ -782,11 +782,15 @@ export function openDb(path: string, now: () => number = Date.now) {
         return db.query('UPDATE instructions SET status = \'waiting\' WHERE status = \'running\'').run().changes;
       })();
     },
-    /** The player requests that recoverAfterRestart() stopped in the last day and that no message shows yet. */
-    givenUp(guild: string): InstructionRow[] {
+    /**
+     * The player requests of the last day that ended with a result that no message shows. The message of the row
+     * `other` can still change to its result, so that row is not here, unless the third restart ended it: that is
+     * news, and it gets a new message.
+     */
+    unshownResults(guild: string, other: number | null): InstructionRow[] {
       return (db.query(`SELECT i.* FROM instructions i JOIN request_results r ON r.instruction_id = i.id
-        WHERE i.guild = ? AND i.status = 'stopped' AND i.restarts >= ? AND i.ended_at >= ? AND r.receipt_id IS NULL ORDER BY i.id`)
-        .all(guild, MAX_RESTARTS, now() - DAY_MS) as Raw[]).map(toInstruction);
+        WHERE i.guild = ? AND i.ended_at >= ? AND r.receipt_id IS NULL AND (i.id IS NOT ? OR i.restarts >= ?) ORDER BY i.id`)
+        .all(guild, now() - DAY_MS, other, MAX_RESTARTS) as Raw[]).map(toInstruction);
     },
 
     // Spend.
