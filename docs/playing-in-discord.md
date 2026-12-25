@@ -38,7 +38,7 @@ A short request turns **Working on** into the result. When the end comes two min
 | Message or receipt | What to do next |
 | --- | --- |
 | **Reply** | Read the answer. Send a request if you want the bot to act. |
-| **Continuing** | Wait. The next step is already in the queue, behind the requests that wait. To end it, reply `stop` to this message. |
+| **Continuing** | Wait. The next step is already in the queue, behind the requests that wait. To end it, choose **Stop** or reply `stop` to this message. |
 | **Needs your input** | Reply to it with your choice, for example `the west gate`. You can also choose **Answer** and type it there. The bot keeps your first request and its limits. |
 | **Unfinished** | Read why the bot stopped. To resume, choose **Continue** or reply `continue`. |
 | **Done** or **Request complete** | Compare the reported result with your request. Check `/goal` separately for a shared goal. |
@@ -71,7 +71,7 @@ If you collect a log and burn it in the same step, the receipt shows no extra lo
 
 Every player who can send requests can use the buttons under a result.
 
-- **Continue**, **Try again** and **Answer** start a new request with the original words and limits. Each result can go further once, within 24 hours. The answer to a question needs no wait between requests.
+- **Continue**, **Try again**, **Do it again** and **Answer** start a new request with the original words and limits. Each result can go further once, within 24 hours. The answer to a question needs no wait between requests.
 - An idea button sends that idea as a request. Only the newest result shows ideas. If the account has moved on, the words change with it: `Get 31 Woodcutting` becomes `Get 32 Woodcutting`. The ideas fit the account: an open quest, a Slayer task or a level that is close.
 - **What next?** opens the [notice board](cards.md#pick-the-next-move) with up to five ideas. You can also ask `what should we do next?`.
 
@@ -114,7 +114,7 @@ In **Status**, operators can choose **Pause** or **Resume**. They can remove tim
 
 | What you do | What ends |
 | --- | --- |
-| Choose **Stop** on **Working on**, or reply `stop` to any message of a request | That request. Other requests go on. |
+| Choose **Stop** on **Working on** or on a **Continuing** result, or reply `stop` to any message of a request | That request. Other requests go on. |
 | Reply `cancel` to any message of a request | The same request. If it has already ended, nothing changes. |
 | Use `/cancel` | Your newest request that waits. Work that runs goes on. |
 | Say `cancel` | The same, while the bot works for somebody else. If your own request runs, or none of yours waits, it means `stop`. |

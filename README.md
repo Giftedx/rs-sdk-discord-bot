@@ -22,7 +22,7 @@ The bot answers with a receipt like this one. **The game shows** lists what the 
 - **Ask or instruct.** `Where is the nearest anvil?` gets an answer from the game's own data. `Try the door once and stop` gets one attempt. [See more examples](docs/playing-in-discord.md#ask-before-you-act).
 - **Pick the next move.** When a request ends, the result has buttons for the next one. **What next?** opens a [notice board](docs/cards.md#pick-the-next-move) with ideas from the state of the account.
 - **Set a longer goal.** Autopilot can repeat a saved script without a model call on each run. `/goal` shows the progress.
-- **Slash commands and buttons.** `/help` gives examples and `/stop` interrupts active work for everyone. The normally pinned status card has buttons for a map, the bag, quests and more. [See all controls](docs/playing-in-discord.md#commands-and-access).
+- **Slash commands and buttons.** `/help` gives examples and `/stop` interrupts active work for everyone. The normally pinned status card has buttons for ideas, the story, the bag, quests and more. [See all controls](docs/playing-in-discord.md#commands-and-access).
 
 ## Try it
 
