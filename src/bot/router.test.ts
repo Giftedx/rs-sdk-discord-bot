@@ -2152,6 +2152,22 @@ describe('stop and cancel', () => {
     t.db.close();
   });
 
+  test('a name without a visible character leaves no hole in a sentence', async () => {
+    const t = talk({ operatorRoleId: '222222222222222222' });
+    const ghost = (text: string) => t.db.enqueueInstruction(t.guild, '\u2060', text, 'instruction', { userId: 'ghost' });
+    ghost('fish trout');
+    t.ctx.runNext();
+    const waits = ghost('chop logs');
+    await t.say('sam', 'walk to Varrock');
+    expect((await t.command('sam', 'queue'))[0]!.content).toContain('chop logs — by a player\n');
+    expect((await t.say('sam', 'cancel')).replies[0]!.content).toContain("walk to Varrock. a player's request goes on.");
+    expect((await t.command('olga', 'cancel', { id: waits }, ['222222222222222222']))[0]!.content).toBe("Okay, I removed a player's request from the queue: chop logs.");
+    expect((await t.command('sam', 'stop'))[0]!.content).toBe("Okay, I am stopping a player's request: fish trout.");
+    t.finish('continuing');
+    expect((await t.command('sam', 'stop'))[0]!.content).toBe('Okay, I ended the next step of a player: fish trout. a player can say continue.');
+    t.db.close();
+  });
+
   test('whoever takes a request or a step out of the queue is not named in its row or in the journal', async () => {
     const { t } = await twoRequests();
     await t.say('mia', 'walk to Varrock');

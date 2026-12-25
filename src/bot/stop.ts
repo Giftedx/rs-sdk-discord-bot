@@ -2,7 +2,7 @@
 // request, or its Stop button, means that request and no other work. Each answer names what ended.
 import type { InstructionRow } from '../orchestrator/db';
 import { bounded } from '../shared/runtime';
-import { capCodePoints, neutralizeLinks } from '../shared/sanitize';
+import { capCodePoints, hasVisible, neutralizeLinks } from '../shared/sanitize';
 import { isCancel, isUnambiguousStop, ownRequestAim } from './addressee';
 import { rowDisplayText } from './executor';
 import type { GuildContext, RunningInstruction } from './guild-context';
@@ -43,9 +43,13 @@ export function requestWords(ctx: Pick<GuildContext, 'cleanUntrusted'>, row: { w
   return neutralizeLinks(capCodePoints(ctx.cleanUntrusted(rowDisplayText(row)).replace(/\s+/g, ' ').trim(), 120)).replace(/[\s.]+$/, '');
 }
 
+/** A name can have no visible character, and that would leave a hole in the sentence. */
+export const visibleName = (name: string): string => hasVisible(name) ? name : 'a player';
+
 export function createStopper(ctx: GuildContext, { endOffers, takeBack, dropConfirm }: NoRowYet) {
   const { db, guildCfg, cleanUntrusted, log } = ctx;
   const words = (row: { wake?: string; text: string }): string => requestWords(ctx, row);
+  const nameOf = (row: { user: string }): string => visibleName(cleanUntrusted(row.user));
   const isRequest = (row: InstructionRow): boolean => row.wake === 'instruction' || row.wake === 'continue';
   const isOwn = (row: { userId: string | null }, who: Who): boolean => row.userId !== null && row.userId === who.id;
   // Players read the name in the result. The row of the step and the journal keep none.
@@ -62,7 +66,7 @@ export function createStopper(ctx: GuildContext, { endOffers, takeBack, dropConf
   function lostText(lost: readonly LostStep[], who: Who, also = ''): string {
     // The sender knows what they stopped, so the others go first.
     const named = [...lost].sort((a, b) => Number(isOwn(a, who)) - Number(isOwn(b, who)))
-      .map(l => ({ own: isOwn(l, who), name: cleanUntrusted(l.user), text: words(l) }));
+      .map(l => ({ own: isOwn(l, who), name: nameOf(l), text: words(l) }));
     const [first] = named;
     if (named.length === 1) {
       return `I ${also}ended the next step of ${first!.own ? 'your request' : first!.name}: ${first!.text}. ${first!.own ? 'You' : first!.name} can say continue.`;
@@ -76,7 +80,7 @@ export function createStopper(ctx: GuildContext, { endOffers, takeBack, dropConf
     // Of two members who stop it at once, the result names the first.
     if (!cur.abort.signal.aborted) cur.stoppedBy = who.name;
     cur.abort.abort('user');
-    return isRequest(cur.row) && !isOwn(cur.row, who) ? `${cleanUntrusted(cur.row.user)}'s request: ${words(cur.row)}` : 'what I was doing';
+    return isRequest(cur.row) && !isOwn(cur.row, who) ? `${nameOf(cur.row)}'s request: ${words(cur.row)}` : 'what I was doing';
   }
 
   /** Takes a row out of the queue. Returns the answer, or null when it does not wait or is not theirs to take. */
@@ -94,7 +98,7 @@ export function createStopper(ctx: GuildContext, { endOffers, takeBack, dropConf
     log(`instruction ${row.id} cancelled by ${own ? 'its player' : 'an operator'}`);
     void ctx.card?.update();
     if (lost.length) return `Okay, ${lostText(lost, who)}`;
-    const what = row.wake === 'timer' ? 'a timer' : own ? 'your request' : `${cleanUntrusted(row.user)}'s request`;
+    const what = row.wake === 'timer' ? 'a timer' : own ? 'your request' : `${nameOf(row)}'s request`;
     return `Okay, I removed ${what} from the queue: ${words(row)}.`;
   }
 
@@ -130,7 +134,7 @@ export function createStopper(ctx: GuildContext, { endOffers, takeBack, dropConf
     if (!removed || !cur?.agent || cur.abort.signal.aborted) return removed;
     const other = isOwn(cur.row, who) ? 'Your other request'
       : cur.row.wake === 'autopilot' ? 'The autopilot'
-      : isRequest(cur.row) ? `${cleanUntrusted(cur.row.user)}'s request` : 'My other work';
+      : isRequest(cur.row) ? `${nameOf(cur.row)}'s request` : 'My other work';
     return `${removed} ${other} goes on. Say stop to end it.`;
   }
 
