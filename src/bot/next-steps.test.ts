@@ -119,6 +119,16 @@ describe('refreshResult', () => {
     expect(buttons(f, fish)).toEqual([]);
   });
 
+  test('a step that left the queue on its own takes its promise along', async () => {
+    const f = fixture();
+    const fish = f.promise('Alice', 'fish 100 trout');
+    f.db.cancelWaiting(f.db.nextWaiting('g1')!.id);
+    await refreshResult(f.ctx, fish);
+    expect(f.shown.get(`msg-${fish}`)).toEqual({
+      content: '**Stopped** (from Alice): fish 100 trout\n-# The next step was cancelled.\n🏆 +3 levels', components: [`${CONTINUE_BTN_PREFIX}${fish}`],
+    });
+  });
+
   /** A request that ended, with its result in the channel. */
   const ended = (f: ReturnType<typeof fixture>, outcome: string, summary = 'Ended.') => {
     const id = f.db.enqueueInstruction('g1', 'Alice', 'open the gate', 'instruction', { userId: 'u-Alice' });

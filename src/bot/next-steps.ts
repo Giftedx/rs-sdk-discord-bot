@@ -44,10 +44,11 @@ function promisedStep({ db, guildCfg }: Db, row: InstructionRow): ContinuationCh
   return steps.map(r => parseContinuation(r.text)).find(step => step?.rootId === request) ?? null;
 }
 
-/** The line about the next step as it fits now, for a result with the outcome "continuing". */
+/** The line about the next step as it fits now, for a result that promised one. */
 export function promiseNow(ctx: Db, row: InstructionRow): string {
   const step = promisedStep(ctx, row);
-  return step ? promiseLine(step) : '-# More to do: this request goes on below.';
+  if (step) return promiseLine(step);
+  return ctx.db.requestOutcome(row.id) === 'stopped' ? '-# The next step was cancelled.' : '-# More to do: this request goes on below.';
 }
 
 /** The button for the request of a result as it fits now: a next step, a newer request, a stop or the time can have changed it. */
@@ -65,7 +66,9 @@ export async function refreshResult(ctx: Ctx, id: number | null | undefined): Pr
     const row = id ? db.getInstruction(id) : null;
     const receipt = row && db.receiptOf(row.id);
     if (!row || !receipt) return;
-    if (db.requestOutcome(row.id) === 'continuing') await changePromise(ctx, row.id, promiseNow(ctx, row), buttonNow(ctx, row));
+    const outcome = db.requestOutcome(row.id);
+    // A cancelled step makes its request "stopped", and the text can still promise the step.
+    if (outcome === 'continuing' || outcome === 'stopped') await changePromise(ctx, row.id, promiseNow(ctx, row), buttonNow(ctx, row), RECEIPT_LABELS[outcome]);
     else await ctx.channel?.messages?.edit(receipt, { components: buttonNow(ctx, row) });
   } catch (err) {
     ctx.log(`the result of instruction ${id} was not changed: ${errText(err)}`);
