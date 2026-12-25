@@ -8,7 +8,7 @@ import { skillName } from '../shared/goal';
 import type { QuestState } from '../shared/quest-log';
 import { BANKS, formatPlace, regionName } from '../shared/regions';
 import { worldKnowledge } from '../shared/world-knowledge';
-import { addDeeds, type Deeds } from './deeds';
+import { addDeeds, TRAIL_MAX, type Deeds } from './deeds';
 import type { RunningInstruction } from './guild-context';
 
 const normalize = (s: string) => s.trim().toLowerCase().replaceAll('’', "'").replace(/\s+/g, ' ');
@@ -29,8 +29,10 @@ export interface StepProgress {
   deeds?: Deeds;
   /** The Slayer tasks that the steps got and finished, in order. */
   slayer?: RunningInstruction['slayer'];
-  /** A restart lost the counts of an earlier step, or the first look at the bank came during the work. A low count then proves nothing. */
+  /** A restart lost the counts and the places of an earlier step. A low count then proves nothing. */
   partial?: boolean;
+  /** The first look at the bank came during the work. A low bank count then proves nothing. */
+  bankLate?: boolean;
 }
 
 /** Adds the gains and the bank change of the step that just ended to those of the earlier steps. */
@@ -53,7 +55,8 @@ export function addStepProgress(earlier: StepProgress | undefined, cur: Pick<Run
   return {
     gained, banked, xp, deeds: addDeeds(earlier?.deeds, cur.deeds), deposits: [...earlier?.deposits ?? [], ...cur.bank?.deposits ?? []],
     ...(old && now ? { coins: { made: old.made + now.made, most: Math.max(old.most, old.made + now.most) } } : {}),
-    ...(slayer.length ? { slayer } : {}), ...(earlier?.partial || cur.bank?.before === false ? { partial: true } : {}),
+    ...(slayer.length ? { slayer } : {}), ...(earlier?.partial ? { partial: true } : {}),
+    ...(earlier?.bankLate || cur.bank?.before === false ? { bankLate: true } : {}),
   };
 }
 
@@ -107,7 +110,7 @@ interface Facts {
   before: CompactState | null;
   after: CompactState | null;
   quests: QuestFacts;
-  did: Required<Omit<StepProgress, 'partial' | 'coins'>> & Pick<StepProgress, 'partial' | 'coins'>;
+  did: Required<Omit<StepProgress, 'partial' | 'bankLate' | 'coins'>> & Pick<StepProgress, 'partial' | 'bankLate' | 'coins'>;
   /** The coins now, in the backpack and in the bank that the bot saw. */
   coinsNow: number;
   bankSeen: boolean;
@@ -166,9 +169,10 @@ const sameNpc = (npc: string, name: string): boolean => sameName(npc, name) ||
 
 /** The name a player uses for a gathered item: "catch 5 shrimps" gives Raw shrimps, "mine 5 iron" gives Iron ore. */
 const GATHER_AFFIX: Record<string, RegExp> = { catch: /^raw /, fish: /^raw /, mine: / ore$/, chop: / logs$/, cut: / logs$/, smelt: / bar$/ };
-// "near Draynor" is not a part of the item name. The count is the evidence. The place stays the agent's report.
+// "near Draynor" is not a part of the item name. The count is the evidence for the items, and neverThere() looks at the place.
 // Words after "and", "then" or a comma ask for more than the count, so they stay and the count proves nothing.
-const PLACE_WORDS = / (?:near|at|in|from|by|around|outside|inside|close to|next to|(?:north|south|east|west)(?:-?(?:east|west))? of) (?:(?!\b(?:and|then)\b)[^,;.])+$/;
+// A limit ("without dying") is no part of it either: the receipt says that nobody checked the limits.
+const PLACE_WORDS = / (?:near|at|in|from|by|around|outside|inside|without|close to|next to|(?:north|south|east|west)(?:-?(?:east|west))? of) (?:(?!\b(?:and|then)\b)[^,;.])+$/;
 const withoutPlace = (item: string): string => item.replace(PLACE_WORDS, '');
 const IN_BANK = / (?:in|into|to|at|inside) (?:(?:the|my|your|our|nearest|closest) )*bank$/;
 /** The gained items that a step means. The raw item wins: a cooked one with the same name is the same catch again. */
@@ -191,7 +195,10 @@ function amount(raw: string): { min: number; name: string; exact: boolean } {
 }
 
 /** What each skill works on. Holding this is no proof of the work: a bag of iron ore is not smelted. */
-const INPUT: Record<string, RegExp> = { cook: /^raw /, smelt: / ores?$/, smith: / bars?$/, fletch: /(?:^| )logs?$/, spin: /^(?:flax|wool)$/, craft: /^(?:uncut .+|(?:hard )?leather|clay|soft clay)$/ };
+const INPUT: Record<string, RegExp> = {
+  cook: /^raw /, smelt: / ores?$/, smith: / bars?$/, fletch: /(?:^| )logs?$/, spin: /^(?:flax|wool)$/, craft: /^(?:uncut .+|(?:hard )?leather|clay|soft clay)$/,
+  burn: /(?:^| )logs?$/, bury: /(?:^| )bones$/,
+};
 
 const GATHER = /^(gather|collect|catch|fish|chop|cut|mine|get|grab|fetch|take|pick up|pick|find|buy|cook|smelt|smith|make|craft|fletch|spin)(?: for)?(?: us| me)? (.+)$/;
 /** What a gathering step asks for: the verb, the least count and the names of the items. */
@@ -210,6 +217,18 @@ const KEEPS_ITEMS = /^(?:walk|go|run|head|travel|return|teleport|leave|exit|ente
 function brought(parts: string[], i: number, did: Facts['did']): { names: string[]; min: number } {
   const step = gatherStep(parts.slice(0, i).findLast(p => !KEEPS_ITEMS.test(p)) ?? '');
   return { names: step ? step.items.flatMap(item => gathered(did.gained, step.verb, item)) : [], min: step?.min ?? 1 };
+}
+
+/** "Cook them", "bury the bones": verbs that use one item for each action, so none of them stays when the step is done. */
+const USE_ALL = /^(cook|burn|bury|fletch|spin) (?:(?:all|both) (?:of )?)?(?:them|it|those|these|(?:the|your|our|my|all) (.+))$/;
+/** What such a step left in the backpack. */
+function unused(parts: string[], i: number, { before, after, did }: Facts): string[] {
+  const [, verb, what] = USE_ALL.exec(withoutPlace(parts[i]!)) ?? [];
+  if (!verb || !after) return [];
+  const seen = Object.keys({ ...before?.inventory, ...did.gained, ...after.inventory });
+  // "The lobsters" leaves the raw sharks out of it. "The food" names no item, so it is all of them.
+  const meant = what ? seen.filter(name => itemsLike([[name, 1]], what).length > 0) : brought(parts, i, did).names;
+  return Object.entries(after.inventory).filter(([name]) => INPUT[verb]!.test(normalize(name)) && (!meant.length || meant.includes(name))).map(([name, n]) => plural(n) + ' ' + name);
 }
 
 // ---------- places ----------
@@ -327,7 +346,7 @@ function questsByName(text: string, f: Facts): Finding | null {
 function bankMove(part: string): { out: boolean; count: number | null; what: string } | null {
   const m = /^(?:bank|deposit|store|(withdraw))(?: (?!1 (?:full )?(?:bag|inv|load))([\d,]*\d)(?= ))?(?: (.+))?$/.exec(part);
   if (!m) return null;
-  const what = withoutPlace((m[3] ?? 'everything').replace(IN_BANK, '')).replace(/^(?:more )?(?:all )?(?:of )?(?:(?:the|my|your|our) )?/, '');
+  const what = withoutPlace((' ' + (m[3] ?? 'everything')).replace(IN_BANK, '')).trim().replace(/^(?:more )?(?:all )?(?:of )?(?:(?:the|my|your|our) )?/, '');
   return { out: !!m[1], count: m[2] ? Number(m[2].replaceAll(',', '')) : null, what };
 }
 const PRONOUN = /^(?:them|those|it|these|loot)$/;
@@ -401,21 +420,27 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
   if (/^open (?:up )?(?:(?:the|our|your|my|nearest|closest) )*bank$/.test(text)) return f.bankSeen ? yes('The bank was open') : unknown('I did not see the bank open.');
 
   const move = bankMove(text);
-  if (move?.count != null) {
-    const { out: withdraw, what: asked } = move;
+  // "Withdraw some lobsters" has no number, and one is enough. For "withdraw all lobsters" it is not.
+  const some = move?.out && move.count === null && !/\b(?:all|everything|rest)\b/.test(text) ? amount(move.what) : null;
+  const count = move?.count ?? some?.min;
+  if (move && count !== undefined) {
+    const { out: withdraw } = move;
+    const asked = some?.name ?? move.what;
     if (!f.bankSeenTwice && !Object.keys(did.banked).length) return unknown('I need bank counts from before and after the transfer.');
     const moved = Object.entries(did.banked).map(([name, n]): [string, number] => [name, withdraw ? -n : n]).filter(([, n]) => n > 0);
     const pronoun = PRONOUN.test(asked);
     const own = pronoun ? brought(parts, i, did).names : [];
     const names = own.length ? own : !pronoun ? itemsLike(moved, asked) : moved.length === 1 ? [moved[0]![0]] : [];
     const sum = (items: Counts) => total(items, item => names.some(name => normalize(name) === item));
-    const { n: delta, need: target } = share(moved, f.taken.banked, item => names.some(name => normalize(name) === item), move.count);
+    const { n: delta, need: target } = share(moved, f.taken.banked, item => names.some(name => normalize(name) === item), count);
+    // "Withdraw some food" names no item.
+    if (some && !names.length) return null;
     if (delta < target) {
       if (movedBack(parts, move)) return unknown('Your request moves ' + asked + ' both ways, so the bank count does not show this step.');
       const why = 'The observed bank ' + (withdraw ? 'decrease' : 'increase') + ' was ' + delta + ' of ' + target + ' requested.';
       // Other items moved, and none has this name: the player can have another word for them.
       const held = [f.did.gained, before?.inventory, after?.inventory].some(items => itemsLike(Object.entries(items ?? {}), asked).length > 0);
-      return did.partial || pronoun || (!names.length && moved.length > 0 && !held) ? unknown(why) : no(why);
+      return some || did.partial || did.bankLate || pronoun || (!names.length && moved.length > 0 && !held) ? unknown(why) : no(why);
     }
     const item = names.length === 1 && quantity([[names[0]!, 1]], asked) === 0 ? names[0]! : pronoun ? names[0]! : asked;
     // Items leave the bank only to the backpack, and the next step can use them.
@@ -489,7 +514,7 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
 
   const kill = /^(kill|slay|defeat|beat|fight|attack) (.+?)$/.exec(text);
   if (kill) {
-    const { min, name } = amount(withoutPlace(kill[2]!).replace(/ for (?!.*\d).+$/, ''));
+    const { min, name } = amount(withoutPlace(kill[2]!).replace(/ for .+$/, ''));
     const { n: fell, need } = share(Object.entries(did.deeds.felled), f.taken.felled, npc => sameNpc(npc, name), min);
     // "Kill 5 rats" shows "Giant rat: 5 fell", the name of the game.
     if (fell >= need && !quantity(Object.entries(did.deeds.felled), name)) {
@@ -509,6 +534,10 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
     return unknown(did.coins && did.coins.made < 0 ? 'The coins went from ' + plural(f.coinsNow - did.coins.made) + ' to ' + plural(f.coinsNow) + '.' : 'I saw no new coins.');
   };
   if (/^(?:make|earn|get)(?: us| me)? (?:some |more |a bit of )?(?:money|gp|gold|cash|coins)(?: in a safe way| safely)?$/.test(text)) return income(1);
+
+  // The next steps can gather more, so only the last step shows what it left.
+  const rest = last ? unused(parts, i, f) : [];
+  if (rest.length) return unknown('The backpack still holds ' + rest.join(' and ') + '.');
 
   const gather = gatherStep(text);
   if (gather) {
@@ -575,17 +604,58 @@ export function requestParts(text: string): string[] {
   });
 }
 
-// "Train fishing for an hour" and "kill goblins until we have the drop": the facts show the work, not when it had to end.
-const END = /\b(?:(?:until|till)\b.+|for (?:(?:about|around|at least|the next|another|half) )*(?:\d+|an?|one|two|three|four|five|six|ten|fifteen|twenty|thirty|sixty|a few|several) (?:more )?(?:sec(?:ond)?s?|min(?:ute)?s?|hours?|hrs?|days?|levels?|lvls?)\b.*)/;
+// "Train fishing for an hour", "in 5 minutes" and "kill goblins until we have the drop": the facts show the work, not when it had to end.
+const END = new RegExp('\\b(?:(?:until|till)\\b.+|by (?:\\d|noon|midnight|tonight|tomorrow).*|(?:for|in|within) (?:(?:about|around|at least|at most|under|less than|the next|another|half) )*' +
+  '(?:\\d+(?:\\.\\d+)? ?|(?:an?|a single|one|two|three|four|five|six|ten|fifteen|twenty|thirty|sixty|a few|several) )(?:more )?' +
+  '(?:s|m|h|sec(?:ond)?s?|min(?:ute)?s?|hours?|hrs?|days?|levels?|lvls?|go|runs?|trips?)\\b.*)');
 const UNTIL_LEVEL = /^(?:go |start )?(?:train|practi[cs]e|work on|level)(?: up| some| on| our| your| the)* ([a-z]+)(?: .+?)? (?:until|till)(?: (?:we|you|it)(?:'re| are| have| reach| hit| get| is)*)?(?: to)? (?:level |lvl )?(\d{1,2})$/;
 const levelGoal = (part: string): string => {
   const m = UNTIL_LEVEL.exec(part);
   return m && skillName(m[1]!) ? 'get ' + m[1] + ' to ' + m[2] : part;
 };
 
+// "Go fishing for lobsters" and "kill cows for cowhides" ask for the items too. "For a while" and "for fun" do not.
+const FOR_ITEMS = /^(?:go|start|train|practi[cs]e|work on|do some|kill|slay|fight|attack)\b.*? for (?!(?:(?:an?|the|some|more|our|my|your) )*(?:me|us|(?:[a-z]+ )?(?:while|bit|now|fun|xp|exp|experience|practice|training|task|quest|goal))\b)(.+)$/;
+function forItems(part: string, f: Facts): Finding[] {
+  const wanted = FOR_ITEMS.exec(part)?.[1];
+  const step = wanted && gatherStep('get ' + wanted);
+  if (!step) return [];
+  const got = Object.entries(f.did.gained).filter(entry => step.items.some(item => itemsLike([entry], item).length));
+  const enough = step.items.every(item => itemsLike(got, item).length) && got.reduce((n, [, count]) => n + count, 0) >= step.min;
+  return [enough ? yes(got.map(([name, n]) => name + ' +' + plural(n)).join(', ')) : unknown('I could not check "for ' + wanted + '".')];
+}
+
+/** The most tiles outside a named place that still count as near it: the size of one map square. */
+const NEAR_PLACE_TILES = 64;
+const AT_PLACE = /^.* (?:near|at|in|by|around|outside|inside|close to|next to) (.+)$/;
+/** "Chop 5 logs in Varrock", and the account was never near it. Only a place that the map has by this very name can tell. */
+function neverThere(part: string, { did }: Facts): Finding[] {
+  const words = stems(AT_PLACE.exec(part)?.[1] ?? '');
+  const { trail } = did.deeds;
+  // A full trail has lost its first places.
+  if (!words.length || did.partial || !trail.length || trail.length >= TRAIL_MAX) return [];
+  const areas = worldKnowledge().areas().filter(a => { const have = stems(a.name); return words.every(w => have.includes(w)); });
+  const place = areas.find(a => stems(a.name).length === words.length);
+  // A dungeon lies below the place with its name.
+  const up = (z: number) => (z >= 6400 ? z - 6400 : z);
+  const within = (n: number, low: number, high: number) => n >= low - NEAR_PLACE_TILES && n <= high + NEAR_PLACE_TILES;
+  if (!place || trail.some(s => areas.some(a => a.rects.some(([x1, z1, x2, z2]) => within(s.x, x1, x2) && within(up(s.z), up(z1), up(z2)))))) return [];
+  return [unknown('I did not see the account near ' + place.name + '.')];
+}
+
+const BANK_NAME = "(?:(?!(?:near|at|in|by|from|around|to|and)\\b)[a-z']+ ){0,4}bank";
+/** Other words for a step that a rule knows. A gain is no proof that something came out of the bank. */
+const SAME_STEP: [RegExp, string][] = [
+  [new RegExp(`^(?:take|get|grab|fetch)(?: out)? (.+?) (?:from|out of) (${BANK_NAME})$`), 'withdraw $1 from $2'],
+  [new RegExp(`^(?:put|place|stash|dump|drop off) (.+?) (?:in|into) (${BANK_NAME})$`), 'bank $1 in $2'],
+];
+
 function findingsFor(text: string, f: Facts): Finding[] {
-  // "Open it" after a walk to the bank means the bank.
-  const parts = requestParts(text).map((p, i, all) => (p === 'open it' && /\bbank$/.test(all[i - 1] ?? '') ? 'open the bank' : levelGoal(p)));
+  const parts = requestParts(text).map((p, i, all) => {
+    // "Open it" after a walk to the bank means the bank.
+    if (p === 'open it' && /\bbank$/.test(all[i - 1] ?? '')) return 'open the bank';
+    return levelGoal(SAME_STEP.reduce((s, [words, step]) => s.replace(words, step), p));
+  });
   // One rule must not swallow the steps after its own: only these two know a request with more than one step.
   const whole = parts.length > 1 ? slayerTask(text, f) ?? questsByName(text, f) : null;
   if (whole?.state === 'yes') return [whole];
@@ -595,8 +665,10 @@ function findingsFor(text: string, f: Facts): Finding[] {
   // "Ok, please" has no part that the game can show.
   return parts.length ? parts.flatMap((part, i) => {
     const found = judgePart(parts, i, f) ?? fallback(part);
-    const end = found.state === 'yes' && END.exec(part);
-    return end ? [found, unknown('I could not check "' + end[0] + '".')] : [found];
+    if (found.state !== 'yes') return [found];
+    // The time of a timer is what the timer itself knows.
+    const end = /\b(?:timers?|remind)\b/.test(part) ? undefined : END.exec(part)?.[0];
+    return [found, ...(end ? [unknown('I could not check "' + end + '".')] : forItems(part, f)), ...(found.text ? neverThere(part, f) : [])];
   }) : [unknown(NOT_CHECKED)];
 }
 

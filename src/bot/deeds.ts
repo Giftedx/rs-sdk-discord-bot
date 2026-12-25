@@ -16,7 +16,8 @@ export interface Deeds {
 }
 
 const TRAIL_GAP = 4;
-const TRAIL_MAX = 600;
+/** The trail keeps the last places. A longer one loses its start. */
+export const TRAIL_MAX = 600;
 const NAMES_MAX = 100;
 /** An NPC that disappears farther away can be out of view and still alive. */
 const VIEW_TILES = 10;

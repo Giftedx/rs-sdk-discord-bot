@@ -257,7 +257,8 @@ describe('checkCompletion proves the short requests that players write', () => {
     expect(run('train fishing until we hit 20', xp, here)).toBeNull();
     expect(run('train fishing at Draynor', xp, here)).toBeNull();
     expect(run('cook the lobsters', xp, here)).toBeNull();
-    expect(run('kill cows for cowhides', xp, here)).toBeNull();
+    expect(run('kill cows for cowhides', { ...xp, gainedItems: { Cowhide: 1 } }, here)).toBeNull();
+    expect(run('kill cows for cowhides', xp, here)?.summary).toContain('I could not check "for cowhides"');
   });
 
   test('raw material does not prove the work on it, and our own coins are no income', () => {
@@ -322,6 +323,11 @@ describe('checkCompletion proves the short requests that players write', () => {
     expect(run('open the bank', { bank: { opened: true } as never }, empty)).toBeNull();
     expect(run('walk to the nearest bank and open it', { bank: { opened: true } as never }, at(3185, 3440))).toBeNull();
     expect(run('walk to the nearest bank and open it', {}, at(3185, 3440))?.finishStatus).toBe('unverified');
+  });
+
+  test('a timer keeps its time, and the AI reports it', () => {
+    const ask = (request: string) => judgeRequest(request, { gainedItems: {}, bank: {} } as unknown as RunningInstruction, null, empty, noQuests, { ...done, changedBy: 'set_timer' });
+    for (const request of ['remind me in 10 minutes to check the furnace', 'set a timer for 2 hours']) expect([request, ask(request)]).toEqual([request, { correction: null, proof: [] }]);
   });
 
   test('nothing looks proven when only the AI reported it', () => {
@@ -424,8 +430,77 @@ describe('a request as players type it, and what the bot saw', () => {
       // A cooked item has another name, so the bot asks only that this request brought it.
       ['catch 5 shrimps, cook them, then bank them', 'done', ['+ Shrimps +5', '+ Cooking +150 xp', '+ Bank: Shrimps +5'], [{ bag: axe }, { bag: { ...axe, 'Raw shrimps': 5 } }, { bag: { ...axe, Shrimps: 5 }, xp: { Cooking: 150 } }, { bag: axe, bank: { Shrimps: 5 } }]],
       ['catch 5 shrimps, cook them, then bank them', 'unverified', ['+ Shrimps +5', '+ Cooking +150 xp', '? The bank got nothing that this request brought.'], [{ bag: axe }, { bag: { ...axe, 'Raw shrimps': 5 } }, { bag: { ...axe, Shrimps: 5 }, xp: { Cooking: 150 } }, { bag: { Shrimps: 5 }, bank: axe }]],
-      // The backpack was empty in the bank once, but that was before the work.
+      // The backpack was empty at the bank once, but that was before the work.
       ['bank everything, chop 10 oak logs, bank everything, then chop 10 more oak logs', 'unverified', ['+ Bank: Shrimps +3', '+ Oak logs +20', '? I did not see the oak logs go into the bank.', '+ Oak logs +20'], [{ bag: { Shrimps: 3 } }, { bag: {}, bank: { Shrimps: 3 } }, { bag: { 'Oak logs': 20 } }]],
+    ]);
+  });
+
+  test('"from the bank" needs the bank, and "put it in the bank" is a deposit', () => {
+    const stock = { bank: { Lobster: 50, Coins: 900 } };
+    const got = { bag: { Lobster: 10 }, bank: { Lobster: 40, Coins: 900 }, at: V };
+    check([
+      ['take 10 lobsters from the bank', 'done', ['+ Bank: lobsters \u221210'], [stock, got]],
+      ['grab some lobsters from the varrock west bank', 'done', ['+ Bank: lobsters \u221210'], [stock, got]],
+      ['withdraw some food', 'unverified', [], [stock, got]],
+      // The lobsters lay on a table. The bank still has all of its own.
+      ['get 10 lobsters out of the bank', 'unsuccessful', ['x The observed bank decrease was 0 of 10 requested.'], [stock, { ...stock, at: V }, { bag: { Lobster: 10 } }]],
+      ['take 10 lobsters from the bank', 'unverified', ['? I need bank counts from before and after the transfer.'], [{}, { bag: { Lobster: 10 } }]],
+      ['withdraw all my coins', 'unverified', [], [stock, { bag: { Coins: 100 }, bank: { Lobster: 50, Coins: 800 } }]],
+      ['put my logs in the bank', 'done', ['+ Bank: logs +3'], [{ bag: { ...axe, Logs: 3 } }, { bag: axe, bank: { Logs: 3 } }]],
+      ['put my logs in the bank', 'unverified', ['? The bank holds more now, but the backpack still holds 1 of them.'], [{ bag: { ...axe, Logs: 3 } }, { bag: { ...axe, Logs: 1 }, bank: { Logs: 2 } }]],
+      ['bank at varrock', 'done', ['+ Bank: Shrimps +3'], [{ bag: { Shrimps: 3 } }, { bag: {}, bank: { Shrimps: 3 }, at: V }]],
+      // The bed of trees is near a bank. That is no withdrawal.
+      ['get 5 logs from the trees near the bank', 'done', ['+ Logs +5'], [{ bag: axe }, { bag: { ...axe, Logs: 5 } }]],
+    ]);
+  });
+
+  test('the items after "for" are a part of the request, and "for a while" is none', () => {
+    check([
+      ['go fishing for lobsters', 'done', ['+ Fishing +360 xp', '+ Raw lobster +4'], [{}, { bag: { 'Raw lobster': 4 }, xp: { Fishing: 360 } }]],
+      ['go fishing for lobsters', 'unverified', ['+ Fishing +40 xp', '? I could not check "for lobsters".'], [{}, { bag: { 'Raw shrimps': 4 }, xp: { Fishing: 40 } }]],
+      ['train mining for 20 coal', 'unverified', ['+ Mining +50 xp', '? I could not check "for 20 coal".'], [{ bag: pick }, { bag: { ...pick, Coal: 1 }, xp: { Mining: 50 } }]],
+      ['kill cows for their hides', 'unverified', ['+ 2 cows fell', '? I could not check "for their hides".'], [{}], { felled: { Cow: 2 } }],
+      ['go fishing for a bit', 'done', ['+ Fishing +40 xp'], [{}, { xp: { Fishing: 40 } }]],
+      ['kill some goblins for fun', 'done', ['+ 2 goblins fell'], [{}], { felled: { Goblin: 2 } }],
+      ['kill 2 goblins for combat xp', 'done', ['+ 2 goblins fell'], [{}], { felled: { Goblin: 2 } }],
+      ['go mining for copper and tin', 'done', ['+ Mining +50 xp', '+ Copper ore +9, Tin ore +4'], [{ bag: pick }, { bag: { ...pick, 'Copper ore': 9, 'Tin ore': 4 }, xp: { Mining: 50 } }]],
+      ['go mining for copper and tin', 'unverified', ['+ Mining +50 xp', '? I could not check "for copper and tin".'], [{ bag: pick }, { bag: { ...pick, 'Copper ore': 9 }, xp: { Mining: 50 } }]],
+    ]);
+  });
+
+  test('"cook them" and "bury the bones" leave none in the backpack', () => {
+    const caught = { bag: { 'Raw shrimps': 5 } };
+    check([
+      ['catch 5 shrimps and cook them', 'done', ['+ Shrimps +5', '+ Cooking +90 xp'], [{}, caught, { bag: { Shrimps: 3, 'Burnt shrimp': 2 }, xp: { Cooking: 90 } }]],
+      ['catch 5 shrimps and cook them', 'unverified', ['+ Shrimps +5', '? The backpack still holds 4 Raw shrimps.'], [{}, caught, { bag: { 'Raw shrimps': 4, Shrimps: 1 }, xp: { Cooking: 30 } }]],
+      ['cook the lobsters', 'unverified', ['? The backpack still holds 7 Raw lobster.'], [{ bag: { 'Raw lobster': 10 } }, { bag: { 'Raw lobster': 7, Lobster: 3 }, xp: { Cooking: 360 } }]],
+      // The account cannot cook the shark yet, and nobody asked for it.
+      ['cook the lobsters', 'done', ['+ Lobsters +3'], [{ bag: { 'Raw lobster': 3, 'Raw shark': 1 } }, { bag: { Lobster: 3, 'Raw shark': 1 }, xp: { Cooking: 360 } }]],
+      ['cook all the food', 'unverified', ['? The backpack still holds 1 Raw shark.'], [{ bag: { 'Raw lobster': 3, 'Raw shark': 1 } }, { bag: { Lobster: 3, 'Raw shark': 1 }, xp: { Cooking: 360 } }]],
+      ['bury the bones', 'done', ['+ Prayer +22 xp'], [{ bag: { Bones: 5 } }, { bag: {}, xp: { Prayer: 22 } }]],
+      ['bury the bones', 'unverified', ['? The backpack still holds 4 Bones.'], [{ bag: { Bones: 5 } }, { bag: { Bones: 4 }, xp: { Prayer: 4 } }]],
+      ['burn all the logs', 'unverified', ['? The backpack still holds 4 Logs.'], [{ bag: { Logs: 5 } }, { bag: { Logs: 4 }, xp: { Firemaking: 40 } }]],
+      // The shrimps at the end are the next catch.
+      ['cook the shrimps, then catch 5 more shrimps', 'done', ['+ Shrimps +5', '+ Shrimps +5'], [caught, { bag: { Shrimps: 5 }, xp: { Cooking: 150 } }, { bag: { Shrimps: 5, 'Raw shrimps': 5 } }]],
+    ]);
+  });
+
+  test('a place on the map and a time are a part of the request too', () => {
+    const cut = { bag: { ...axe, Logs: 5 } };
+    const [L, F]: [number, number][] = [[3222, 3218], [2965, 3380]];
+    check([
+      ['chop 5 logs in varrock', 'done', ['+ Logs +5'], [{ bag: axe }, { ...cut, at: V }, { at: L }]],
+      ['chop 5 logs in varrock', 'unverified', ['+ Logs +5', '? I did not see the account near Varrock.'], [{ bag: axe }, cut]],
+      ['kill 5 goblins near lumbridge', 'unverified', ['+ 5 goblins fell', '? I did not see the account near Lumbridge.'], [{ at: F }], { felled: { Goblin: 5 } }],
+      // Near means near, a dungeon lies below its place, and a name that the map does not have can be anywhere.
+      ['kill 5 cows near lumbridge', 'done', ['+ 5 cows fell'], [{ at: [3258, 3290] }], { felled: { Cow: 5 } }],
+      ['kill 5 hill giants at edgeville', 'done', ['+ 5 hill giants fell'], [{ at: [3115, 9840] }], { felled: { 'Hill Giant': 5 } }],
+      ['kill 5 chickens at the old farm', 'done', ['+ 5 chickens fell'], [{ at: F }], { felled: { Chicken: 5 } }],
+      ['chop 5 logs in 5 minutes', 'unverified', ['+ Logs +5', '? I could not check "in 5 minutes".'], [{ bag: axe }, cut]],
+      ['chop 5 logs in one trip', 'unverified', ['+ Logs +5', '? I could not check "in one trip".'], [{ bag: axe }, cut]],
+      ['train fishing for 2h', 'unverified', ['+ Fishing +40 xp', '? I could not check "for 2h".'], [{}, { xp: { Fishing: 40 } }]],
+      ['chop 5 logs by tonight', 'unverified', ['+ Logs +5', '? I could not check "by tonight".'], [{ bag: axe }, cut]],
+      ['kill 5 goblins without dying', 'done', ['+ 5 goblins fell', '? I did not check the limits in your request.'], [{}], { felled: { Goblin: 5 } }],
     ]);
   });
 });

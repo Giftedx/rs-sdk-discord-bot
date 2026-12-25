@@ -72,7 +72,9 @@ describe('nextIdeas', () => {
     const at = (level: number, slots: number) => ({ x: 3092, z: 3243, plane: 0, inventory: slots ? { Logs: slots } : {}, slots, skills: Object.fromEntries(SKILL_NAMES.map(s => [s, { level, xp: xpForLevel(level) }])) }) as never;
     const loot = Object.fromEntries(['Bones', 'Cowhide', 'Big bones', 'Logs', 'Oak logs', 'Willow logs', 'Shrimps', 'Raw shrimps', 'Raw trout', 'Raw salmon', 'Trout', 'Salmon', 'Raw lobster', 'Lobster', 'Copper ore', 'Tin ore', 'Bronze bar', 'Iron ore', 'Coal', 'Steel bar', 'Raw shark', 'Coins'].map(n => [n, 1200]));
     const felled = { Chicken: 5, Cow: 20, 'Hill giant': 20 };
-    const worked = { gainedItems: loot, bank: { first: new Map(), last: new Map(Object.entries(loot)) }, slayer: ['done'], deeds: { trail: [{ x: 3212, z: 3424, plane: 0 }], talked: [], hit: {}, felled } } as unknown as RunningInstruction;
+    // The account came by each place that an idea can name.
+    const trail = [{ x: 3212, z: 3424, plane: 0 }, ...worldKnowledge().areas().map(a => ({ x: a.anchor.x, z: a.anchor.z, plane: 0 }))];
+    const worked = { gainedItems: loot, bank: { first: new Map(), last: new Map(Object.entries(loot)) }, slayer: ['done'], deeds: { trail, talked: [], hit: {}, felled } } as unknown as RunningInstruction;
     const idle = { gainedItems: {}, bank: {} } as unknown as RunningInstruction;
     const boards = [old, facts(), facts({ skills: { Attack: [20, 0], Woodcutting: [20, 0], Fishing: [20, 0], Mining: [20, 0] } }),
       goal('item_count', 'Raw shark', 1500, 340), goal('coins', 'Coins', 10_000, 8_800), goal('skill_xp', 'Fishing', 100_000, 95_000), goal('quests', 'Quests', 5, 3)];
