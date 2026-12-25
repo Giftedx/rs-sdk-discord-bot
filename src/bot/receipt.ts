@@ -85,7 +85,7 @@ export function friendlyTabNote(status: string, reason?: string | null): string 
   if (status === 'login_refused') {
     return reason ? `Game login refused — an operator needs to check the account.` : 'Game login refused — check account settings.';
   }
-  return 'Reconnecting to the game...';
+  return status === 'starting' ? 'Logging in to the game...' : 'Reconnecting to the game...';
 }
 
 export function cardView(v: ViewInput): CardView {

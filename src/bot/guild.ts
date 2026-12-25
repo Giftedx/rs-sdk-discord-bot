@@ -39,7 +39,7 @@ import type { BotConfig } from './config';
 import { createDeedsWatcher } from './deeds';
 import { createGuildExecutor, rowDisplayText } from './executor';
 import type { GuildContext } from './guild-context';
-import { createIdleLogout, isResting, LOGIN_NOTE } from './idle-logout';
+import { createIdleLogout, isResting } from './idle-logout';
 import { npcOpponent, type BankSeen } from './info-cards';
 import { createGuildPoller } from './poller';
 import { BOARD_BTN_ID } from './next-moves';
@@ -469,7 +469,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
       const what = capCodePoints(clean(row.text).replace(/\s+/g, ' ').trim(), 250);
       sendNote(cleanUntrusted(`**Not started** (${wakeLabel(row.wake, row.user)}): ${what}\n${text}`));
     },
-    onLogin: () => sendNote(LOGIN_NOTE),
+    onWait: sendNote,
     onChange: () => { void ctx.card?.update(); },
   });
 

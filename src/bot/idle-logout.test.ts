@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { LOGGED_OUT_REASON } from '../gamelink/link';
 import type { InstructionRow } from '../orchestrator/db';
-import { createIdleLogout, isResting, LOGIN_WAIT_MS, LOGOUT_RETRY_MS } from './idle-logout';
+import { createIdleLogout, isResting, LOGIN_WAIT_MS, LOGOUT_RETRY_MS, OUT_NOTE, OUT_WAIT_MS, REFUSED_TEXT, RESTING_NOTE, STARTING_NOTE } from './idle-logout';
 
 const MIN = 60_000;
 
@@ -12,7 +12,7 @@ function row(id: number, wake: InstructionRow['wake'] = 'instruction'): Instruct
   } as InstructionRow;
 }
 
-function fixture(opts: { idleMs?: number; logoutOk?: boolean; lastGameWakeEnd?: number } = {}) {
+function fixture(opts: { idleMs?: number; logoutOk?: boolean; loginOk?: boolean; lastGameWakeEnd?: number } = {}) {
   let clock = 1_000_000;
   let status = 'in_game';
   let reason: string | null = null;
@@ -23,7 +23,7 @@ function fixture(opts: { idleMs?: number; logoutOk?: boolean; lastGameWakeEnd?: 
   const calls: string[] = [];
   const logs: string[] = [];
   const ended: { id: number; text: string }[] = [];
-  const loginNotes: number[] = [];
+  const notes: string[] = [];
   const idle = createIdleLogout({
     idleMs: opts.idleMs ?? 60 * MIN,
     lastGameWakeEnd: opts.lastGameWakeEnd ?? null,
@@ -40,6 +40,7 @@ function fixture(opts: { idleMs?: number; logoutOk?: boolean; lastGameWakeEnd?: 
       },
       login: async () => {
         calls.push('login');
+        if (opts.loginOk === false) return false;
         status = 'starting';
         reason = null;
         return true;
@@ -50,10 +51,10 @@ function fixture(opts: { idleMs?: number; logoutOk?: boolean; lastGameWakeEnd?: 
     log: l => logs.push(l),
     now: () => clock,
     endRow: (r, text) => ended.push({ id: r.id, text }),
-    onLogin: r => loginNotes.push(r.id),
+    onWait: note => notes.push(note),
   });
   return {
-    idle, calls, logs, ended, loginNotes,
+    idle, calls, logs, ended, notes,
     advance: (ms: number) => { clock += ms; },
     setStatus: (s: string, r: string | null = null) => { status = s; reason = r; },
     setBusy: (b: boolean) => { busy = b; },
@@ -181,12 +182,70 @@ describe('idle logout', () => {
 });
 
 describe('login before work', () => {
-  test('a tab in the game, or one out of the game for another reason, holds nothing', () => {
+  test('a tab in the game holds nothing', () => {
     const fx = fixture();
     expect(fx.idle.hold(row(1))).toBe(false);
-    fx.setStatus('out_of_game', 'Connecting to server...');
-    expect(fx.idle.hold(row(1))).toBe(false);
-    expect(fx.calls).toEqual([]);
+    expect([fx.calls, fx.notes, fx.ended]).toEqual([[], [], []]);
+  });
+
+  test('work waits for a tab that logs in, reloads or lost the game, with one note for a player request', () => {
+    for (const [status, reason, note] of [
+      ['starting', null, STARTING_NOTE], ['reloading', null, OUT_NOTE], ['out_of_game', 'Connecting to server...', OUT_NOTE],
+    ] as const) {
+      const fx = fixture();
+      fx.setStatus(status, reason);
+      // A timer waits too, but nobody has to read about it.
+      expect(fx.idle.hold(row(1, 'timer'))).toBe(true);
+      expect(fx.notes).toEqual([]);
+      expect(fx.idle.hold(row(2))).toBe(true);
+      expect(fx.idle.hold(row(2))).toBe(true);
+      expect(fx.notes).toEqual([note]);
+      // The supervisor of gamelink brings the tab back by itself.
+      expect(fx.calls).toEqual([]);
+      // The daily notes review has no game tools, so it runs at once.
+      expect(fx.idle.hold(row(3, 'review'))).toBe(false);
+      fx.setStatus('in_game');
+      expect(fx.idle.hold(row(2))).toBe(false);
+      expect(fx.ended).toEqual([]);
+    }
+  });
+
+  test('after OUT_WAIT_MS out of the game the work ends with a message, and later requests end at once', () => {
+    const fx = fixture();
+    fx.setStatus('out_of_game', 'Connection lost.');
+    fx.idle.tick();
+    fx.advance(OUT_WAIT_MS - 1);
+    expect(fx.idle.hold(row(1))).toBe(true);
+    expect(fx.ended).toEqual([]);
+    fx.advance(1);
+    expect(fx.idle.hold(row(1))).toBe(true);
+    expect(fx.ended).toEqual([{ id: 1, text: 'I have been out of the game for 15 minutes, so this did not start. Ask again when the status card says Ready.' }]);
+    fx.advance(25 * MIN);
+    fx.idle.tick();
+    expect(fx.idle.hold(row(2))).toBe(true);
+    expect(fx.ended[1]!.text).toStartWith('I have been out of the game for 40 minutes');
+    // Back in the game, the count starts again.
+    fx.setStatus('in_game');
+    fx.idle.tick();
+    fx.setStatus('reloading');
+    expect(fx.idle.hold(row(3))).toBe(true);
+    expect(fx.ended).toHaveLength(2);
+    expect(fx.notes).toEqual([OUT_NOTE, OUT_NOTE]);
+  });
+
+  test('the rest itself does not count as time out of the game', async () => {
+    const fx = fixture();
+    // The tab is out of the game for a moment before gamelink gives the reason.
+    fx.setStatus('out_of_game');
+    fx.idle.tick();
+    fx.setStatus('out_of_game', LOGGED_OUT_REASON);
+    fx.idle.tick();
+    fx.advance(8 * 60 * MIN);
+    fx.idle.tick();
+    expect(fx.idle.hold(row(1))).toBe(true);
+    await settle();
+    expect(fx.ended).toEqual([]);
+    expect(fx.calls).toEqual(['login']);
   });
 
   test('a resting tab logs in for the next work, which waits until the tab is in the game', async () => {
@@ -199,7 +258,7 @@ describe('login before work', () => {
     expect(fx.idle.hold(row(2))).toBe(true);
     await settle();
     expect(fx.calls).toEqual(['login']);
-    expect(fx.loginNotes).toEqual([2]);
+    expect(fx.notes).toEqual([RESTING_NOTE]);
     expect(fx.logs).toEqual(['logging the game tab in for instruction 2 (instruction wake)']);
     fx.advance(20_000);
     fx.setStatus('reloading');
@@ -223,7 +282,7 @@ describe('login before work', () => {
       await settle();
       expect(fx.calls).toEqual(['login']);
       // Only a player request gets a note in the channel.
-      expect(fx.loginNotes).toEqual([]);
+      expect(fx.notes).toEqual([]);
     }
   });
 
@@ -243,24 +302,34 @@ describe('login before work', () => {
     expect(fx.calls).toEqual(['logout', 'login']);
   });
 
-  test('without the game after LOGIN_WAIT_MS the work ends with a clear message, and the next work is not held', async () => {
-    const fx = fixture();
+  test('a login that gamelink did not take is asked again after LOGIN_WAIT_MS, until OUT_WAIT_MS', async () => {
+    const fx = fixture({ loginOk: false });
     fx.setStatus('out_of_game', LOGGED_OUT_REASON);
+    fx.setAhead(true);
     expect(fx.idle.hold(row(1))).toBe(true);
     await settle();
+    expect(fx.logs.at(-1)).toBe('gamelink did not take the login request');
     fx.advance(LOGIN_WAIT_MS - 1);
     expect(fx.idle.hold(row(1))).toBe(true);
-    expect(fx.ended).toEqual([]);
-    fx.advance(1);
-    expect(fx.idle.hold(row(1))).toBe(true);
-    expect(fx.ended).toEqual([{ id: 1, text: 'The game did not log in within 90 s, so this did not start. Try again in a few minutes.' }]);
-    expect(fx.logs.at(-1)).toBe('the game tab did not log in within 90 s; instruction 1 did not start');
-    // The supervisor of gamelink goes on with the login; the next work runs as before the idle logout.
-    expect(fx.idle.hold(row(2))).toBe(false);
     expect(fx.calls).toEqual(['login']);
+    fx.advance(1);
+    fx.idle.tick();
+    expect(fx.idle.hold(row(1))).toBe(true);
+    expect(fx.calls).toEqual(['login', 'login']);
+    expect(fx.notes).toEqual([RESTING_NOTE]);
+    fx.advance(OUT_WAIT_MS - LOGIN_WAIT_MS);
+    fx.idle.tick();
+    expect(fx.idle.hold(row(1))).toBe(true);
+    expect(fx.ended.map(e => e.id)).toEqual([1]);
+    // With the queue empty the account rests on, and the next request starts a new login.
+    fx.setAhead(false);
+    fx.idle.tick();
+    expect(fx.idle.hold(row(2))).toBe(true);
+    expect(fx.ended).toHaveLength(1);
+    expect(fx.calls).toEqual(['login', 'login', 'login']);
   });
 
-  test('a login whose request was cancelled meanwhile ends in tick, so a later idle logout still happens', async () => {
+  test('a login whose request was cancelled meanwhile counts as work, so the idle logout comes a full interval later', async () => {
     const fx = fixture();
     fx.setStatus('out_of_game', LOGGED_OUT_REASON);
     expect(fx.idle.hold(row(1))).toBe(true);
@@ -270,34 +339,25 @@ describe('login before work', () => {
     fx.advance(30_000);
     fx.idle.tick();
     expect(fx.logs.at(-1)).toBe('the game tab is in the game again after 30 s');
-    fx.advance(60 * MIN);
+    fx.advance(60 * MIN - 1);
+    fx.idle.tick();
+    await settle();
+    expect(fx.calls).toEqual(['login']);
+    fx.advance(1);
     fx.idle.tick();
     await settle();
     expect(fx.calls).toEqual(['login', 'logout']);
-
-    // The same when the tab does not come into the game: the wait ends after LOGIN_WAIT_MS.
-    const stuck = fixture();
-    stuck.setStatus('out_of_game', LOGGED_OUT_REASON);
-    expect(stuck.idle.hold(row(1))).toBe(true);
-    await settle();
-    stuck.advance(LOGIN_WAIT_MS);
-    stuck.idle.tick();
-    expect(stuck.logs.at(-1)).toBe('the game tab did not log in within 90 s');
-    stuck.setStatus('in_game');
-    stuck.advance(60 * MIN);
-    stuck.idle.tick();
-    await settle();
-    expect(stuck.calls).toEqual(['login', 'logout']);
   });
 
-  test('a refused login ends the wait at once, so the existing alert and tab line apply', async () => {
+  test('a refused login ends the work at once: only an operator can help', async () => {
     const fx = fixture();
     fx.setStatus('out_of_game', LOGGED_OUT_REASON);
     expect(fx.idle.hold(row(1))).toBe(true);
     await settle();
     fx.setStatus('login_refused', 'Invalid username or password.');
-    expect(fx.idle.hold(row(1))).toBe(false);
-    expect(fx.ended).toEqual([]);
+    expect(fx.idle.hold(row(1))).toBe(true);
+    expect(fx.ended).toEqual([{ id: 1, text: REFUSED_TEXT }]);
+    expect(fx.logs.at(-1)).toBe('instruction 1 did not start: the game tab is login_refused');
   });
 
   test('a failed login request is logged, and the work still waits for its time limit', async () => {

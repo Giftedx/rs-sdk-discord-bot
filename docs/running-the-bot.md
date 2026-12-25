@@ -133,7 +133,7 @@ BOX_USER=rsbox
 | `/help` is missing | Check the channel, `applications.commands` scope and `DISCORD_REGISTER_SLASH_COMMANDS`. Check the log for `slash command registration failed`. |
 | The bot answers mentions only | Check `DISCORD_READ_ALL` and **Message Content Intent**. If Discord refuses that intent at login, the bot retries without it. Mention the bot user directly. |
 | The status card stays unpinned | Check **Pin Messages**, **Read Message History** and space for a pin. After 50 newer messages, a restart can create a new card if the old one has no pin. |
-| `The game did not log in within 90 s` | Check the game host, gateway and bot page. For `login_refused`, fix the account issue first. After a password change, [restart gamelink](deploy-server.md#split-mode) to reload its file. |
+| `I have been out of the game for 15 minutes`, or `The game refuses my login` | Check the game host, gateway and bot page. For a refused login, fix the account issue first. After a password change, [restart gamelink](deploy-server.md#split-mode) to reload its file. |
 | One guild stops receiving requests | Check its text channel and access. After a permanent channel error, [restore the detached guild](#multi-guild-configuration-guilds_file) and restart the bot. |
 
 ## Playing in Discord

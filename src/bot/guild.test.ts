@@ -17,7 +17,7 @@ import { loadBotConfig } from './config';
 import { jobSignal, wakeContextText } from './executor';
 import { itemLedgerSource, startGuild, type Shared } from './guild';
 import type { RunningInstruction } from './guild-context';
-import { isResting } from './idle-logout';
+import { isResting, OUT_WAIT_MS, RESTING_NOTE, STARTING_NOTE } from './idle-logout';
 import { BOARD_BTN_ID, STOP_BTN_PREFIX } from './next-moves';
 import { RESTING_CARD_NOTE } from './receipt';
 import {
@@ -1468,7 +1468,7 @@ describe('Wave 2 bot behaviors in guild', () => {
     expect(gallerySent.map(g => g.content).join('\n')).not.toContain(rotated);
 
     const advLogOutputs = [...logSent, ...logEdits].map(l => l.content).join('\n');
-    expect(advLogOutputs).toContain('💬 I answered a request for alice (reply: Finished with <secret>): test <secret>');
+    expect(advLogOutputs).toContain('💬 I answered "test <secret>" for alice. Finished with <secret>');
     expect(advLogOutputs).toContain("💀 Oh dear, I'm dead! Looks like Npc <secret> got me.");
     expect(advLogOutputs).not.toContain(rotated);
 
@@ -5034,7 +5034,7 @@ describe('idle logout and the login before work', () => {
     expect(tab.calls).toEqual(['login']);
     expect(fx.db.getInstruction(id)!.status).toBe('waiting');
     expect(fx.channelSent.some(m => m.content.startsWith('**Working on**'))).toBe(false);
-    await waitFor(() => fx.channelSent.some(m => m.content.includes('Logging in now')), 'the login note');
+    await waitFor(() => fx.channelSent.some(m => m.content === RESTING_NOTE), 'the login note');
     expect(fx.logs.some(l => l.includes('logging the game tab in for instruction'))).toBe(true);
 
     tab.setInGame();
@@ -5046,7 +5046,25 @@ describe('idle logout and the login before work', () => {
     fx.db.close();
   });
 
-  test('a request ends with a clear message when the game does not log in within 90 s', async () => {
+  test('a request at the start waits for the first login, with no model call before it', async () => {
+    let status: 'starting' | 'in_game' = 'starting';
+    const fx = makeFixture({ tabStatus: () => status, tabReason: () => null, stateSnapshot: { state: SAMPLE_STATE, at: Date.now() } });
+    const guild = await startGuild(fx.sh, fx.gCfg);
+    await guild.attach(fx.discord, () => {});
+    const id = fx.db.enqueueInstruction(fx.gCfg.name, 'alice', 'chop some trees');
+    guild.tick();
+    guild.tick();
+    await waitFor(() => fx.channelSent.some(m => m.content === STARTING_NOTE), 'the note');
+    expect(fx.channelSent.filter(m => m.content === STARTING_NOTE)).toHaveLength(1);
+    expect(fx.db.getInstruction(id)!.status).toBe('waiting');
+    status = 'in_game';
+    guild.tick();
+    await waitFor(() => fx.db.getInstruction(id)!.status === 'done', 'the instruction to finish');
+    await guild.stop();
+    fx.db.close();
+  });
+
+  test('a request ends with a clear message after 15 minutes without the game', async () => {
     const tab = restingLink();
     const fx = makeFixture(tab.opts);
     const guild = await startGuild(fx.sh, fx.gCfg);
@@ -5055,16 +5073,16 @@ describe('idle logout and the login before work', () => {
     try {
       guild.tick();
       await waitFor(() => tab.calls.length > 0, 'the login request');
-      setSystemTime(new Date(Date.now() + 91_000));
+      setSystemTime(new Date(Date.now() + OUT_WAIT_MS + 1_000));
       guild.tick();
       await waitFor(() => fx.db.getInstruction(id)!.status === 'stopped', 'the instruction to end');
     } finally {
       setSystemTime();
     }
-    expect(fx.db.getInstruction(id)!.summary).toBe('The game did not log in within 90 s, so this did not start. Try again in a few minutes.');
-    await waitFor(() => fx.channelSent.some(m => m.content.includes('did not log in within 90 s')), 'the channel message');
-    const msg = fx.channelSent.find(m => m.content.includes('did not log in within 90 s'))!.content;
-    expect(msg).toContain('**Not started** (from alice): chop some trees');
+    const text = 'I have been out of the game for 15 minutes, so this did not start. Ask again when the status card says Ready.';
+    expect(fx.db.getInstruction(id)!.summary).toBe(text);
+    await waitFor(() => fx.channelSent.some(m => m.content.includes(text)), 'the channel message');
+    expect(fx.channelSent.find(m => m.content.includes(text))!.content).toContain('**Not started** (from alice): chop some trees');
     await guild.stop();
     fx.db.close();
   });

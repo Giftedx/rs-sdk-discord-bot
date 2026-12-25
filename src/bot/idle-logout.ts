@@ -1,16 +1,25 @@
-// Idle logout of one guild: after IDLE_LOGOUT_MIN with no work, the bot asks gamelink to log the
-// game tab out (POST /guilds/:name/logout). Gamelink then keeps the tab out, with no relogin, and
-// reports it as out_of_game with the reason LOGGED_OUT_REASON ("resting"). Before the next work that
-// needs the game, the bot asks for a login (POST /guilds/:name/login) and holds that work in the
-// queue until the tab is in the game, for at most LOGIN_WAIT_MS.
+// The account of one guild comes and goes: it rests when nobody plays, and work waits until it is back.
+// After IDLE_LOGOUT_MIN with no work, the bot asks gamelink to log the game tab out
+// (POST /guilds/:name/logout). Gamelink then keeps the tab out, with no relogin, and reports it as
+// out_of_game with the reason LOGGED_OUT_REASON ("resting"). Work for a resting account asks for a
+// login (POST /guilds/:name/login).
+// Work that needs the game starts only while the tab is in the game. During a login, a reload or an
+// outage of the game server it keeps its place in the queue, because a job without the game fails and
+// still costs model turns. After OUT_WAIT_MS out of the game, or when the game refuses the login, it
+// ends with a message.
 import { LOGGED_OUT_REASON, type GuildLink } from '../gamelink/link';
 import type { InstructionRow } from '../orchestrator/db';
 import { errText } from '../shared/runtime';
 
-/** The longest wait for the game after a login request: the relogin delay (20 to 30 s) and the login itself. */
+/** The time that one login request gets: the relogin delay (20 to 30 s) and the login itself. Then the bot asks again. */
 export const LOGIN_WAIT_MS = 90_000;
-/** The channel note when a player request logs a resting account in. */
-export const LOGIN_NOTE = 'The account is resting (logged out while idle). Logging in now; your request starts in about a minute.';
+/** Work waits this long for an account that is out of the game. The supervisor of gamelink tries a login at least every 9 minutes. */
+export const OUT_WAIT_MS = 15 * 60_000;
+/** The channel notes when a player request waits for the game. */
+export const RESTING_NOTE = 'I was resting, so I log in now. Your request starts in about a minute.';
+export const STARTING_NOTE = 'I am logging in to the game. Your request starts in about a minute.';
+export const OUT_NOTE = 'I lost the connection to the game. Your request starts when I am back.';
+export const REFUSED_TEXT = 'The game refuses my login, so this did not start. An operator has to check the account.';
 /** The wait before a new try when an idle logout did not finish (for example in combat). */
 export const LOGOUT_RETRY_MS = 5 * 60_000;
 
@@ -27,14 +36,14 @@ export interface IdleLogoutDeps {
   link: Pick<GuildLink, 'tabStatus' | 'tabReason' | 'logout' | 'login'>;
   /** True while work runs: an instruction or a job, or an autopilot is on. Each tick: keep it free of database queries. */
   working(): boolean;
-  /** True when work waits: a row in the queue, or a timer due within idleMs. Only when a logout is due. */
+  /** True when work waits: a row in the queue, or a timer due within idleMs. Only when a logout is due or a login did not start. */
   workAhead(now: number): boolean;
   log(line: string): void;
   now(): number;
   /** Ends a held row that cannot start, with a message for the channel. */
   endRow(row: InstructionRow, text: string): void;
-  /** A login started for this row. */
-  onLogin?(row: InstructionRow): void;
+  /** A player request waits for the game: the note for the channel. Once for each time out of the game. */
+  onWait?(note: string): void;
   /** The tab logged out, or a login started or ended. */
   onChange?(): void;
 }
@@ -42,7 +51,7 @@ export interface IdleLogoutDeps {
 export interface IdleLogout {
   /** Once per poller tick: logs the tab out after idleMs with no work. */
   tick(now?: number): void;
-  /** True when this row must wait in the queue for the game. Asks for a login when the tab rests. */
+  /** True when this row does not start now: it waits for the game, or it ended with a message. Asks a resting tab for a login. */
   hold(row: InstructionRow): boolean;
   /** True while the tab rests after an idle logout. */
   resting(): boolean;
@@ -53,34 +62,33 @@ export function createIdleLogout(d: IdleLogoutDeps): IdleLogout {
   let lastBusyAt = d.lastGameWakeEnd != null && Number.isSafeInteger(d.lastGameWakeEnd)
     && d.lastGameWakeEnd > 0 && d.lastGameWakeEnd <= started ? d.lastGameWakeEnd : started;
   let loggingOut: Promise<void> | null = null;
-  let loginSince: number | null = null;
+  // Since when the tab is out of the game. A rest does not count, but a login for waiting work does.
+  let outSince: number | null = null;
+  let loginAskedAt: number | null = null;
+  let noted = false;
 
   const resting = () => isResting(d.link.tabStatus(), d.link.tabReason());
 
-  /** Ends a login wait when the tab is in the game or the game refused the login. True when no wait is left. */
-  function loginEnded(now: number, status: string): boolean {
-    if (loginSince === null) return true;
+  function look(now: number): string {
+    const status = d.link.tabStatus();
     if (status === 'in_game') {
-      d.log(`the game tab is in the game again after ${Math.round((now - loginSince) / 1000)} s`);
-      loginSince = null;
-      lastBusyAt = now;
-      return true;
-    }
-    // The tab line and the login alert tell the rest.
-    if (status === 'login_refused') {
-      loginSince = null;
-      return true;
-    }
-    return false;
+      if (loginAskedAt !== null) {
+        d.log(`the game tab is in the game again after ${Math.round((now - outSince!) / 1000)} s`);
+        lastBusyAt = now;
+      }
+      outSince = loginAskedAt = null;
+      noted = false;
+    } else if (!resting()) outSince ??= now;
+    else if (loginAskedAt === null) outSince = null;
+    return status;
   }
 
   function tick(now = d.now()): void {
-    if (!loginEnded(now, d.link.tabStatus())) {
-      // A held row ends its own wait in hold(). With no work left (the request was cancelled), end it here.
-      if (now - loginSince! < LOGIN_WAIT_MS || d.workAhead(now)) return;
-      d.log(`the game tab did not log in within ${Math.round(LOGIN_WAIT_MS / 1000)} s`);
-      loginSince = null;
-      lastBusyAt = now;
+    look(now);
+    // Gamelink did not take the login, and the request left the queue meanwhile: the account rests on.
+    if (loginAskedAt !== null && resting() && !d.workAhead(now)) {
+      outSince = loginAskedAt = null;
+      noted = false;
     }
     if (d.idleMs <= 0 || loggingOut) return;
     if (d.working()) {
@@ -117,25 +125,32 @@ export function createIdleLogout(d: IdleLogoutDeps): IdleLogout {
     if (row.wake === 'review') return false;
     if (loggingOut) return true;
     const now = d.now();
-    const status = d.link.tabStatus();
-    if (loginSince !== null) {
-      if (loginEnded(now, status)) return false;
-      if (now - loginSince < LOGIN_WAIT_MS) return true;
-      loginSince = null;
-      d.log(`the game tab did not log in within ${Math.round(LOGIN_WAIT_MS / 1000)} s; instruction ${row.id} did not start`);
-      d.endRow(row, `The game did not log in within ${Math.round(LOGIN_WAIT_MS / 1000)} s, so this did not start. Try again in a few minutes.`);
+    const status = look(now);
+    if (status === 'in_game') return false;
+    const end = (text: string) => {
+      d.log(`instruction ${row.id} did not start: the game tab is ${status}`);
+      d.endRow(row, text);
       d.onChange?.();
       return true;
+    };
+    if (status === 'login_refused') return end(REFUSED_TEXT);
+    outSince ??= now;
+    if (now - outSince >= OUT_WAIT_MS) {
+      return end(`I have been out of the game for ${Math.round((now - outSince) / 60_000)} minutes, so this did not start. Ask again when the status card says Ready.`);
     }
-    if (!isResting(status, d.link.tabReason())) return false;
-    loginSince = now;
-    d.log(`logging the game tab in for instruction ${row.id} (${row.wake} wake)`);
-    void d.link.login().then(
-      ok => { if (!ok) d.log('gamelink did not take the login request'); },
-      err => d.log(`login request failed: ${errText(err)}`),
-    );
-    if (row.wake === 'instruction') d.onLogin?.(row);
-    d.onChange?.();
+    if (!noted && row.wake === 'instruction') {
+      noted = true;
+      d.onWait?.(resting() ? RESTING_NOTE : status === 'starting' ? STARTING_NOTE : OUT_NOTE);
+    }
+    if (resting() && (loginAskedAt === null || now - loginAskedAt >= LOGIN_WAIT_MS)) {
+      loginAskedAt = now;
+      d.log(`logging the game tab in for instruction ${row.id} (${row.wake} wake)`);
+      void d.link.login().then(
+        ok => { if (!ok) d.log('gamelink did not take the login request'); },
+        err => d.log(`login request failed: ${errText(err)}`),
+      );
+      d.onChange?.();
+    }
     return true;
   }
 

@@ -122,7 +122,7 @@ describe('receiptChanges', () => {
     expect(wakeLabel('continue', 'sam')).toBe('continuing for sam');
     expect(wakeLabel('continue')).toBe('Continuing');
     expect(friendlyTabNote('in_game')).toBeUndefined();
-    expect(friendlyTabNote('starting')).toBe('Reconnecting to the game...');
+    expect(friendlyTabNote('starting')).toBe('Logging in to the game...');
     expect(friendlyTabNote('out_of_game')).toBe('Reconnecting to the game...');
     expect(friendlyTabNote('login_refused', 'bad pass')).toBe('Game login refused — an operator needs to check the account.');
     // After an idle logout the account rests: no error, and the next request logs it in.
