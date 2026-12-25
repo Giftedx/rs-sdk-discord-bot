@@ -5820,6 +5820,7 @@ describe('idle logout and the login before work', () => {
     const t0 = Date.now();
     fx.db.recordSpend({ guild: fx.gCfg.name, instructionId: null, model: 'm', inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, usd: 2, time: t0 });
     fx.db.enqueueInstruction(fx.gCfg.name, 'alice', 'chop some trees');
+    fx.db.addTimer(fx.gCfg.name, t0 + 90_000, 'Look at the furnace');
     try {
       guild.tick();
       setSystemTime(new Date(t0 + 61_000));

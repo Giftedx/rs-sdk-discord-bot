@@ -465,7 +465,8 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     lastGameWakeEnd: cfg.idleLogoutMs > 0 ? db.lastGameWakeEnd(g.name) : null,
     link,
     working: () => ctx.current !== null || runner.isRunning() || ctx.goalSpec?.autopilot != null,
-    workAhead: now => db.countWaiting(g.name) > 0 || db.listTimers(g.name).some(t => t.due <= now + cfg.idleLogoutMs),
+    // At the monthly cap a timer starts nothing.
+    workAhead: now => db.countWaiting(g.name) > 0 || (!budget.overCap() && db.listTimers(g.name).some(t => t.due <= now + cfg.idleLogoutMs)),
     log,
     now: () => Date.now(),
     endRow: (row, text) => {
