@@ -1,7 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
-import { DefaultRestOptions, DefaultWebSocketManagerOptions, DiscordjsErrorCodes, Events, type Client } from 'discord.js';
+import { DefaultRestOptions, DefaultWebSocketManagerOptions, DiscordjsErrorCodes, Events, PermissionsBitField, type Client } from 'discord.js';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1430,7 +1430,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
           fetch: async (id: string) => {
             if (id !== '999999999999999999') return null;
             fetchAttempt++;
-            if (fetchAttempt === 1) throw new Error('transient Discord 503');
+            if (fetchAttempt <= 2) throw new Error('transient Discord 503');
             return { send: async (p: { content: string }) => { alertMessages.push(p.content); } };
           },
         };
@@ -1440,10 +1440,11 @@ describe('runBot lifecycle, routing, and resilience', () => {
     });
 
     const handle = await runBot(ctx.deps);
-    // Poll 1: fetchAttempt === 1 fails -> alertChannelCache must NOT latch null; browser disconnect logged.
+    // The start check is attempt 1. Poll 1: attempt 2 fails too -> a failed fetch must NOT be kept; browser disconnect logged.
+    expect(fetchAttempt).toBe(1);
     handle.tick();
     await new Promise(r => setTimeout(r, 20));
-    expect(fetchAttempt).toBe(1);
+    expect(fetchAttempt).toBe(2);
     expect(alertMessages).toHaveLength(0);
     expect(getHealth?.('main')).toContain('browser down');
 
@@ -1457,7 +1458,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
     };
     handle.tick();
     await new Promise(r => setTimeout(r, 20));
-    expect(fetchAttempt).toBe(2);
+    expect(fetchAttempt).toBe(3);
     expect(alertMessages.some(m => m.includes('Gamelink auth failures increased (0 -> 2)'))).toBe(true);
     expect(alertMessages.some(m => m.includes('Proxy auth failures increased (0 -> 3)'))).toBe(true);
     expect(getHealth?.('main')).toContain('authFailures 2');
@@ -1471,7 +1472,7 @@ describe('runBot lifecycle, routing, and resilience', () => {
     };
     handle.tick();
     await new Promise(r => setTimeout(r, 20));
-    expect(fetchAttempt).toBe(2); // cached non-null channel reused without re-fetching
+    expect(fetchAttempt).toBe(3); // cached non-null channel reused without re-fetching
     expect(alertMessages.some(m => m.includes('Browser disconnected'))).toBe(true);
 
     await handle.shutdown(0);
@@ -2417,6 +2418,67 @@ describe('runBot lifecycle, routing, and resilience', () => {
   });
 });
 
+describe('an alert channel that the bot cannot use', () => {
+  const refusal = (code: number, message: string) => Object.assign(new Error(message), { code });
+  const mute = new PermissionsBitField(PermissionsBitField.All).remove('Administrator', 'SendMessages');
+
+  /** A bot with a refused game login, an alert of the guild, and a full disk, an alert for the operator only. */
+  async function start(fetchAlertChannel: () => Promise<unknown>) {
+    let now = 10_000_000;
+    const guildPosts: string[] = [];
+    const guild = await makeDeps().deps.startGuild!({} as never, {} as never);
+    const ctx = withAlerts({
+      now: () => now,
+      statfs: () => ({ bavail: 0, bsize: 4_096 }),
+      startGuild: async () => ({ ...guild, tabStatus: () => 'login_refused', tabReason: () => 'wrong password' }),
+      loginFn: async c => {
+        const guildChannel = { send: async (p: { content: string }) => { guildPosts.push(p.content); } };
+        Object.assign(c, { channels: { cache: new Map([[guild.channelId, guildChannel]]), fetch: fetchAlertChannel } });
+        c.emit(Events.ClientReady, c);
+      },
+    });
+    const handle = await runBot(ctx.deps);
+    const tickAfter = async (seconds: number) => { now += seconds * 1000; handle.tick(); await Bun.sleep(1); };
+    const startLines = ctx.logs.filter(l => l.includes('ALERT_CHANNEL_ID'));
+    return { ctx, handle, guildPosts, tickAfter, startLines };
+  }
+
+  test.each([
+    ['an ID that Discord does not know', async () => { throw refusal(10003, 'Unknown Channel'); }, 'Unknown Channel'],
+    ['no access', async () => { throw refusal(50001, 'Missing Access'); }, 'Missing Access'],
+    ['no Send Messages', async () => ({ permissionsFor: () => mute, send: async () => { throw refusal(50013, 'Missing Permissions'); } }), 'no Send Messages'],
+  ])('%s: the start log names the setting, and only the alerts of a guild go to its channel', async (_what, fetchAlertChannel, reason) => {
+    const t = await start(fetchAlertChannel);
+    expect(t.startLines).toEqual([
+      expect.stringContaining(`ALERT the bot cannot post in the channel of ALERT_CHANNEL_ID (${reason}). Check the ID, and give the bot View Channels and Send Messages there.`),
+    ]);
+    await t.tickAfter(60);
+    expect(t.ctx.logs.some(l => l.includes('ALERT The disk is nearly full'))).toBe(true);
+    expect(t.guildPosts).toEqual(['⚠️ [main] Game login refused: wrong password']);
+    await t.handle.shutdown(0);
+  });
+
+  test('in a Discord outage no alert goes to the players, and the alert channel gets them all when it is back', async () => {
+    const alerts: string[] = [];
+    let outage = false;
+    const t = await start(async () => ({
+      permissionsFor: () => new PermissionsBitField(PermissionsBitField.All),
+      send: async (p: { content: string }) => {
+        if (outage) throw Object.assign(new Error('Service Unavailable'), { status: 503 });
+        alerts.push(p.content);
+      },
+    }));
+    expect(t.startLines).toEqual([]);
+    outage = true;
+    await t.tickAfter(60);
+    outage = false;
+    await t.tickAfter(60);
+    expect(alerts).toEqual(['⚠️ [main] Game login refused: wrong password', expect.stringContaining('The disk is nearly full')]);
+    expect(t.guildPosts).toEqual([]);
+    await t.handle.shutdown(0);
+  });
+});
+
 describe('disk alert', () => {
   test('less than 300 MB free sends one alert with the free space and the directory, and room again re-arms it', async () => {
     let now = 10_000_000;
@@ -2575,13 +2637,14 @@ describe('alerts for a key or a model that the API refuses', () => {
     let now = 10_000_000;
     const { ctx, handle } = await start({ now: () => now, createAnthropic: undefined });
     expect(ctx.notifications).toEqual(['READY=1']);
-    const channels = (ctx.clients[0] as unknown as { channels: { fetch: (id: string) => Promise<unknown> } }).channels;
-    const { fetch } = channels;
-    channels.fetch = async () => { throw new Error('outage'); };
+    const { channels } = ctx.clients[0] as unknown as { channels: { fetch: (id: string) => Promise<{ send: unknown }> } };
+    const channel = await channels.fetch('999999999999999999');
+    const { send } = channel;
+    channel.send = async () => { throw new Error('outage'); };
     const tickAfter = async (seconds: number) => { now += seconds * 1000; handle.tick(); await Bun.sleep(1); };
     await tickAfter(5);
     expect(ctx.alerts).toEqual([]);
-    channels.fetch = fetch;
+    channel.send = send;
     await tickAfter(60);
     await tickAfter(3_600);
     expect(ctx.alerts).toEqual(['⚠️ The bot has no key for the Anthropic API. Set ANTHROPIC_API_KEY and restart the bot.']);

@@ -21,7 +21,7 @@ const CHANNEL_PERMISSIONS: readonly ChannelPermission[] = [
   { name: 'Send Messages in Threads', flag: 'SendMessagesInThreads', without: 'no posts in the adventure log and the gallery' },
 ];
 
-interface ChannelWithPermissions {
+export interface ChannelWithPermissions {
   permissionsFor?(user: ClientUser): { has(flag: PermissionsString): boolean } | null;
 }
 

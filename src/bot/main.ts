@@ -4,7 +4,7 @@
 // in the gamelink process (src/gamelink/main.ts) and this process holds no game password.
 // Start: bun src/bot/main.ts (docs/running-the-bot.md).
 import Anthropic from '@anthropic-ai/sdk';
-import { Client, DiscordjsErrorCodes, Events, SlashCommandBuilder, type Interaction, type Message } from 'discord.js';
+import { Client, DiscordjsErrorCodes, Events, SlashCommandBuilder, type ClientUser, type Interaction, type Message } from 'discord.js';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statfsSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { ACCOUNT_LIMIT_SUMMARY } from '../agent/api-errors';
@@ -13,6 +13,7 @@ import { prepareJobCgroup, type JobCgroup } from '../box/cgroup';
 import { createLockoutCoordinator, type LockoutCoordinator } from '../box/job-runner';
 import { reactionInput } from '../discord/adapters';
 import { GameArt } from '../discord/game-art';
+import { missingPermissions, type ChannelWithPermissions } from '../discord/permissions';
 import { isThumbsUp } from '../discord/queue-votes';
 import { connectGameLink, GameLinkError, gamelinkWaitReason } from '../gamelink/client';
 import { openLocalGameLink, readTokenFile, type GameLink, type GuildLink } from '../gamelink/link';
@@ -583,8 +584,8 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
   const healthCounters = new Map<string, { value: number; time: number }>();
   const prevPssBySocket = new Map<string, number>();
   const healthSamples = new Map<string, { loggedAt: number; peakMs: number }>();
-  let alertChannelCache: { send(opts: { content: string; allowedMentions: { parse: [] } }): Promise<unknown> } | undefined;
-  let alertChannelFetch: Promise<typeof alertChannelCache> | null = null;
+  type NoticeChannel = ChannelWithPermissions & { send(opts: { content: string; allowedMentions: { parse: [] } }): Promise<unknown> };
+  const noticeChannels = new Map<string, Promise<NoticeChannel>>();
   let lastHealthPollAt = 0;
   let healthPollInFlight = false;
   const healthIgnoredGuilds = new Set<string>();
@@ -598,28 +599,29 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
     alertInFlight.delete(key);
     alertFailedAt.delete(key);
   };
-  const postNotice = async (attempt: AlertAttempt, key: string, content: string, targetId: string, at: number): Promise<boolean> => {
+  // A failed fetch is not kept, so the next alert tries again.
+  const noticeChannel = (id: string): Promise<NoticeChannel> => {
+    const known = noticeChannels.get(id);
+    if (known) return known;
+    const found = (async () => {
+      const ch = (discord.channels?.cache?.get(id) ?? await discord.channels?.fetch?.(id)) as unknown as Partial<NoticeChannel> | null | undefined;
+      if (typeof ch?.send !== 'function') throw new Error('no channel for messages has this ID');
+      return ch as NoticeChannel;
+    })();
+    noticeChannels.set(id, found);
+    found.catch(() => noticeChannels.delete(id));
+    return found;
+  };
+  const postNotice = async (attempt: AlertAttempt, key: string, content: string, targetId: string, at: number, guildChannelId?: string): Promise<boolean> => {
+    const send = async (id: string) => { await (await noticeChannel(id)).send({ content, allowedMentions: { parse: [] } }); };
     try {
-      let ch: { send?(opts: { content: string; allowedMentions: { parse: [] } }): Promise<unknown> } | null | undefined;
-      if (cfg.alertChannelId) {
-        if (!alertChannelCache) {
-          alertChannelFetch ??= Promise.resolve(discord.channels?.fetch?.(cfg.alertChannelId))
-            .catch(() => null)
-            .then(fetched => {
-              const typed = (fetched ?? undefined) as typeof alertChannelCache | undefined;
-              if (typed) alertChannelCache = typed;
-              return typed;
-            })
-            .finally(() => { alertChannelFetch = null; });
-          ch = await alertChannelFetch;
-        } else {
-          ch = alertChannelCache;
-        }
-      } else {
-        ch = (discord.channels?.cache?.get(targetId) ?? await discord.channels?.fetch?.(targetId).catch(() => null)) as unknown as typeof ch;
-      }
-      if (!ch || typeof ch.send !== 'function') throw new Error('no alert channel');
-      await ch.send({ content, allowedMentions: { parse: [] } });
+      await send(targetId).catch(async err => {
+        // Only when Discord refuses the channel for good, and only for an alert that goes to the guild
+        // channel without ALERT_CHANNEL_ID too: an outage must not show players the operator's alerts.
+        if (!guildChannelId || guildChannelId === targetId || !isPermanentDiscordError(err)) throw err;
+        log(`alert ${key} goes to the guild channel, because ALERT_CHANNEL_ID cannot be used: ${errText(err)}`);
+        await send(guildChannelId);
+      });
       if (alertInFlight.get(key) === attempt) {
         alertSentAt.set(key, at);
         alertFailedAt.delete(key);
@@ -656,8 +658,18 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
     }
     const attempt = {} as AlertAttempt;
     alertInFlight.set(key, attempt);
-    attempt.result = postNotice(attempt, key, `${noticePrefix}${safe}`, targetId, now);
+    attempt.result = postNotice(attempt, key, `${noticePrefix}${safe}`, targetId, now, guildChannelId);
     return attempt.result;
+  };
+  // Without this line at the start, nobody would know that the alerts get lost.
+  const checkAlertChannel = async (id: string, bot: ClientUser): Promise<void> => {
+    let problem = '';
+    try {
+      problem = missingPermissions(await noticeChannel(id), bot).filter(p => p.without === null).map(p => `no ${p.name}`).join(', ');
+    } catch (err) {
+      problem = errText(err);
+    }
+    if (problem) log(`ALERT the bot cannot post in the channel of ALERT_CHANNEL_ID (${problem}). Check the ID, and give the bot View Channels and Send Messages there.`);
   };
 
   // Problems of the setup that the start finds. The tick posts them, and tries again until the
@@ -882,6 +894,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
     client.once(Events.ClientReady, c => {
       sessionEstablished = true;
       log(`Discord ready as ${c.user.tag}${readAll ? ', reading every message of the channel' : ', answering mentions only'}`);
+      if (cfg.alertChannelId) void checkAlertChannel(cfg.alertChannelId, c.user);
       const detaching: Promise<void>[] = [];
       // D-07: an attach failure exits so that systemd restarts the bot, except a permanent one in a
       // bot that still serves other guilds: that guild is stopped and detached, and the others stay.

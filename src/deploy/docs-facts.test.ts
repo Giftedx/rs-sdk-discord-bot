@@ -792,6 +792,7 @@ describe('the troubleshooting table of running-the-bot.md', () => {
     ['src/bot/main.ts', 'start refused: cannot open the database '],
     ['src/bot/main.ts', 'Discord login failed ('],
     ['src/bot/guild.ts', 'the bot lacks permissions in the channel'],
+    ['src/bot/main.ts', 'the bot cannot post in the channel of ALERT_CHANNEL_ID'],
     ['src/bot/main.ts', 'The Anthropic API refuses the key'],
     ['src/bot/main.ts', 'The bot has no key for the Anthropic API'],
     ['src/bot/main.ts', 'The Anthropic API does not know the model'],
