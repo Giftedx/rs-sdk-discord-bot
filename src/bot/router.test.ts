@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, setSystemTime, test } from 'bun:test';
 import type Anthropic from '@anthropic-ai/sdk';
 import {
   ActionRowBuilder, ButtonBuilder, ButtonStyle, ComponentType, MessageFlags, PermissionFlagsBits,
@@ -27,7 +27,7 @@ import { sanitizeDiscordText } from '../shared/sanitize';
 import { linkLeaks } from '../testing/link-leaks';
 import { EMBED_LIMITS, embedLength, type HelpEmbed } from './help-text';
 import {
-  ADMIT_TEXT, BANK_BTN_ID, CHECK_BANK_BTN_ID, CHECK_BANK_INSTRUCTION, CONFIRM_INST_PREFIX, createGuildRouter, DEFAULT_MAX_QUEUED_PER_USER, HELP_BTN_ID, PAUSE_BTN_ID, RESUME_BTN_ID, SORT_FAILED_NOTICE,
+  ADMIT_TEXT, BANK_BTN_ID, CHECK_BANK_BTN_ID, CHECK_BANK_INSTRUCTION, CONFIRM_INST_PREFIX, createGuildRouter, DEFAULT_MAX_QUEUED_PER_USER, HELP_BTN_ID, OFFER_BTN_ID, PAUSE_BTN_ID, RESUME_BTN_ID, SORT_FAILED_NOTICE,
 } from './router';
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -1807,6 +1807,89 @@ describe('offers', () => {
     const sam = await t.say('sam', 'any idea how we get in?', { kind: 'question' });
     await t.say('sam', 'yes', { to: sam.replies[0]!.id });
     expect(t.queue()).toEqual(['Alice: chop logs', 'Bob: try the gate', 'Sam: mine copper']);
+    // The question about a way in was answered, with no "Shall I" that nobody can take.
+    expect(sam.replies[0]!.components).toEqual([]);
+    t.db.close();
+  });
+
+  /** Bob asks and gets an offer with a button. */
+  const offered = async (opts: Parameters<typeof talk>[0] = {}, question = 'any idea how we get in?') => {
+    const t = talk(opts);
+    t.script.answers = offer;
+    const [reply] = (await t.say('bob', question, { kind: 'question' })).replies;
+    return { t, on: reply!.id, reply: reply! };
+  };
+
+  test('"Yes, do it" takes the offer as a typed yes does, once', async () => {
+    const { t, on, reply } = await offered({ paused: true });
+    expect(reply.components).toMatchObject([{ custom_id: OFFER_BTN_ID, label: 'Yes, do it' }]);
+    const { replies, updates } = await t.press('bob', OFFER_BTN_ID, { on });
+    // The button goes away, and the channel hears of the request.
+    expect([replies, updates.map(u => u.components)]).toEqual([[], [[]]]);
+    expect(t.channelSent.at(-1)!.content).toContain('by Bob: try the gate');
+    expect(t.queue()).toEqual(['Bob: try the gate']);
+    t.db.cancelWaiting(t.db.listQueue(t.guild)[0]!.id);
+    expect((await t.press('bob', OFFER_BTN_ID, { on })).replies[0]!.content).toBe('That offer has ended. You can still ask for it. Send me: “try the gate”.');
+    await t.say('bob', 'yes', { to: on });
+    expect(t.queue()).toEqual([]);
+    t.db.close();
+  });
+
+  test('an answer without an offer has no button', async () => {
+    const t = talk();
+    expect((await t.say('bob', 'how is it going?', { kind: 'question' })).replies[0]!.components).toEqual([]);
+    t.db.close();
+  });
+
+  test('another player learns whose offer it is and how to ask, and the offer stays open', async () => {
+    const { t, on } = await offered();
+    expect((await t.press('sam', OFFER_BTN_ID, { on })).replies[0]!.content).toBe('Only Bob can take that offer. You can still ask for it. Send me: “try the gate”.');
+    expect(t.queue()).toEqual([]);
+    await t.press('bob', OFFER_BTN_ID, { on });
+    expect(t.queue()).toEqual(['Bob: try the gate']);
+    t.db.close();
+  });
+
+  test('an offer ends after two minutes, with a stop, and with a restart of the bot', async () => {
+    const ended = async (t: ReturnType<typeof talk>, on: string) => {
+      const { replies, updates } = await t.press('bob', OFFER_BTN_ID, { on });
+      expect([replies[0]?.content, updates, t.queue()]).toEqual(['That offer has ended. You can still ask for it. Send me: “try the gate”.', [], []]);
+      t.db.close();
+    };
+    const late = await offered();
+    try {
+      setSystemTime(new Date(Date.now() + 119_000));
+      expect((await late.t.press('sam', OFFER_BTN_ID, { on: late.on })).replies[0]!.content).toStartWith('Only Bob');
+      setSystemTime(new Date(Date.now() + 2_000));
+      await ended(late.t, late.on);
+    } finally {
+      setSystemTime();
+    }
+    const stopped = await offered();
+    await stopped.t.say('mia', 'stop');
+    await ended(stopped.t, stopped.on);
+    const before = await offered();
+    const after = talk();
+    after.shown.set(before.on, before.reply);
+    before.t.db.close();
+    await ended(after, before.on);
+  });
+
+  test('a refused press keeps the offer open', async () => {
+    const { t, on } = await offered();
+    t.ctx.budget.overCap = () => true;
+    expect((await t.press('bob', OFFER_BTN_ID, { on })).replies[0]!.content).toContain('monthly spend cap');
+    t.ctx.budget.overCap = () => false;
+    await t.press('bob', OFFER_BTN_ID, { on });
+    expect(t.queue()).toEqual(['Bob: try the gate']);
+    t.db.close();
+  });
+
+  test('an offer under an old picture can be accepted', async () => {
+    const { t, reply } = await offered({ oldFrameAt: 1_700_000_000_000 }, 'where are you?');
+    expect(reply.content).toBe('My last picture is from <t:1700000000:R>.\nI have an idea.\nShall I try the gate?');
+    await t.say('bob', 'yes', { to: reply.id });
+    expect(t.queue()).toEqual(['Bob: try the gate']);
     t.db.close();
   });
 });

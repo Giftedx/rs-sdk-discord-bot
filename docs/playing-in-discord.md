@@ -28,7 +28,7 @@ If your guild needs the bot, ask the person who runs it to [review the hosting r
 
 You can also ask about the game. Try `where is the nearest anvil?`, `how far is Falador?`, `how strong is a black knight?` or `what level do I need for willow logs?`.
 
-If the bot offers to try the door, use Discord’s **Reply** on that answer. Say `yes` within two minutes.
+The answer can end with an offer, such as “Shall I try the door?”. Choose **Yes, do it** under it, or say `yes`, within two minutes.
 Only the player who asked can accept the latest offer, once. To specify a limit, send the full instruction instead.
 
 ## Read the result

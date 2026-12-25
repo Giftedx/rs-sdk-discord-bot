@@ -100,7 +100,7 @@ const buildBotGuide = (readAll: boolean): string =>
     [
       'How this Discord bot works:',
       '- Players can invent a strategy, specify limits and choose when to stop. The AI can write and reuse TypeScript scripts to carry out game instructions. The examples in /help are starting points.',
-      '- A question alone starts no gameplay. Only the player who asked can accept the latest specific offer by replying yes to it within two minutes.',
+      '- A question alone starts no gameplay. Only the player who asked can accept the latest specific offer, within two minutes: with the button Yes, do it under the answer, or by replying yes.',
       `- Channel mode: ${readAll ? 'reads every message in this channel (no @mention needed), or use /queue.' : 'answers @mentions, replies to the bot, or /queue.'}`,
       '- Slash commands: /help (beginner guide), /status (private stat sheet & queue controls), /queue (view queue or add a request), /cancel (cancel your waiting request, or latest if id omitted), /stop (stop current action), /story (our latest feats and the players whose requests made them; /story forget_me:true takes your name out), /pause (operators only).',
       '- Status Card buttons: Status, Our Story (feats and players), Skills, Inventory, Equipment, Bank, Quests (open quests with the next step, and finished quests), Market (GE) (Grand Exchange marketplace), Nearby (area map when available, monsters, players and loot), Adventure Log (event feed thread), Gallery (milestone & death screenshots), Prayer (points, active prayers and unlock levels), How to Play.',
@@ -125,7 +125,7 @@ export function questionParts(q: QuestionInput): { system: string; user: string 
     ...(personality ? ['', 'Your personality (stay in character while keeping facts exact):', personality] : []),
     '',
     'Answer the question below in at most three short, friendly sentences, from the facts here. Do not invent facts or claim that answering starts a game action.',
-    'Return only JSON {"answer":"your answer","action":null}. Only when useful, set action to one specific in-game action like "try the nearby door". I append "Shall I …?" myself. Use plain words under 140 characters, no formatting, alternatives or other questions. Keep any limits the player gave. They can reply yes to request that exact action.',
+    'Return only JSON {"answer":"your answer","action":null}. Only when useful, set action to one specific in-game action like "try the nearby door". I append "Shall I …?" myself. Use plain words under 140 characters, no formatting, alternatives or other questions. Keep any limits the player gave. They can press a button or reply yes to request that exact action.',
     'If they ask for something on the limits list in <bot_guide> (such as trading with or following a player), say kindly that you cannot do it, give the reason in a few words, and offer something close that you can do.',
     'If the person is rude, swears or insults you, stay calm and friendly. Never insult them back and never repeat their words. Accept the complaint in a few light words, then offer a fix: say that they can type "stop", or tell you what they wanted instead.',
     'Explain things simply, for somebody who never played the game, and never talk down to them.',

@@ -73,6 +73,9 @@ export const NEARBY_BTN_ID = 'nearby';
 export const DIALOGUE_BTN_ID = 'dialogue';
 export const PRAYER_BTN_ID = 'prayer';
 export const HELP_BTN_ID = 'how_to_play';
+/** Under "Shall I ...?". The offer itself is in memory, so the ID names none. */
+export const OFFER_BTN_ID = 'offer_yes';
+const OFFER_MS = 120_000;
 /** The button under "I haven't opened the bank yet": it queues CHECK_BANK_INSTRUCTION like a typed request. */
 export const CHECK_BANK_BTN_ID = 'check_bank';
 export const CHECK_BANK_INSTRUCTION = 'walk to the nearest bank and open it';
@@ -138,6 +141,10 @@ const UNSEEN_CARD_MSG: Partial<Record<InfoKind, string>> = {
 const boardRow = (): ActionRowBuilder<ButtonBuilder>[] => [new ActionRowBuilder<ButtonBuilder>().addComponents(
   new ButtonBuilder().setCustomId(BOARD_BTN_ID).setLabel('What next?').setStyle(ButtonStyle.Primary),
 )];
+
+const offerRow = (): ActionRowBuilder<ButtonBuilder> => new ActionRowBuilder<ButtonBuilder>().addComponents(
+  new ButtonBuilder().setCustomId(OFFER_BTN_ID).setLabel('Yes, do it').setStyle(ButtonStyle.Primary),
+);
 
 const FULL_WALK_MSG = 'Please send the complete walk in order with each tile and the no-running limit.';
 const TOO_LONG_FOR_ANSWER_MSG = 'The request is too long for an answer. Send a new, shorter request with your choice in it.';
@@ -210,7 +217,8 @@ export function createGuildRouter(ctx: GuildContext) {
   const cancelReactLimit = createRateLimit(5, 10_000);
   const promoteReactLimit = createRateLimit(5, 10_000);
   const dedicatedChannel = guildCfg.dedicatedChannel ?? cfg.dedicatedChannel ?? false;
-  const offers = new Map<string, { messageId: string; content: string; action: string; expiresAt: number }>();
+  /** The open "Shall I ...?" of each player who asked something. `name` is the player. */
+  const offers = new Map<string, { messageId: string; content: string; action: string; name: string; expiresAt: number }>();
   // The messages in work. They have no row yet, so an edit or a delete of one is kept here until it has one.
   // `noOffer`: the answer that is being written may not end in an offer any more.
   const inWork = new Map<string, { userId: string; deleted?: boolean; text?: string; noOffer?: boolean }>();
@@ -1000,16 +1008,21 @@ export function createGuildRouter(ctx: GuildContext) {
     const inHand = inWork.get(message.id);
     // `untrusted` marks a small-model answer: its links are neutralised, not just its secrets and names.
     const reply = async (content: string, files: AttachmentBuilder[] = [], untrusted = false, components: ActionRowBuilder<ButtonBuilder>[] = [], proposed?: string | null) => {
+      const shown = untrusted ? cleanUntrusted(content) : clean(content);
+      // The player accepts the words that they see. A stop in the meantime ended the offer.
+      const isOffer = (text: string | undefined) => !!proposed && !inHand?.noOffer && offeredAction(text ?? '') === proposed;
+      const rows = isOffer(shown) ? [...components, offerRow()] : components;
       const sent = await message.reply({
-        content: untrusted ? cleanUntrusted(content) : clean(content),
+        content: shown,
         files,
-        ...(components.length > 0 ? { components } : {}),
+        ...(rows.length > 0 ? { components: rows } : {}),
         allowedMentions: { parse: [], repliedUser: false },
       }).catch(() => {});
-      if (untrusted && proposed && sent?.content && !inHand?.noOffer && offeredAction(sent.content) === proposed) {
+      if (sent && proposed && isOffer(sent.content)) {
         for (const [id, o] of offers) if (o.expiresAt <= Date.now()) offers.delete(id);
         if (offers.size >= 100) offers.delete(offers.keys().next().value!);
-        offers.set(message.author.id, { messageId: sent.id, content: sent.content, action: proposed, expiresAt: Date.now() + 120_000 });
+        const { name } = whoIs(member, message.author);
+        offers.set(message.author.id, { messageId: sent.id, content: sent.content, action: proposed, name, expiresAt: Date.now() + OFFER_MS });
       }
     };
     // Past its bound, a refusal or limit reply stays silent.
@@ -1222,7 +1235,8 @@ export function createGuildRouter(ctx: GuildContext) {
       // With no view of now, the last picture still helps when its age is clear.
       const old = png ? null : link.latestFrame();
       if (old) {
-        await reply(`${answer.text}\nMy last picture is from <t:${Math.floor(old.at / 1000)}:R>.`, [pictureFile(old.png, 'frame.png', 'An older game view of the account.')], true, [], answer.action);
+        // First the picture: an offer stands at the end of the message, else nobody can accept it.
+        await reply(`My last picture is from <t:${Math.floor(old.at / 1000)}:R>.\n${answer.text}`, [pictureFile(old.png, 'frame.png', 'An older game view of the account.')], true, [], answer.action);
         return;
       }
       await reply(answer.text, png ? [pictureFile(png, 'frame.png', `The game view of the account. ${frameFacts}`)] : [], true, [], answer.action);
@@ -1370,7 +1384,7 @@ export function createGuildRouter(ctx: GuildContext) {
    * comes after the role and rate checks, because each press reads the game again. A refusal gives `typed`
    * back: the form is gone, and with it the words of the player.
    */
-  async function queueFromPress(interaction: Press, member: RoleCheckMember, userId: string | undefined, request: () => Further & { note?: string } | { refuse: string }, typed = ''): Promise<void> {
+  async function queueFromPress(interaction: Press, member: RoleCheckMember, userId: string | undefined, request: () => Further & { note?: string; once?: true } | { refuse: string }, typed = ''): Promise<void> {
     const giveBack = typed && `\nYour answer was: ${cleanUntrusted(typed)}`;
     const ephemeral = (content: string) => interaction.reply({ content: content + giveBack, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
     if (!allowed(member)) {
@@ -1387,15 +1401,15 @@ export function createGuildRouter(ctx: GuildContext) {
       await ephemeral(wanted.refuse);
       return;
     }
-    const { note, ...asks } = wanted;
+    const { note, once, ...asks } = wanted;
     const already = db.listQueue(guildCfg.name).find(r => r.text === asks.text);
     if (already) {
       await ephemeral(`Already on it: request #${already.id} asks for the same.`);
       return;
     }
     const author = (member as { displayName?: string } | null)?.displayName ?? interaction.user?.username ?? 'user';
-    // A resumed result needs its button no more.
-    const spent = asks.resumeId && (interaction.isButton() || interaction.isFromMessage()) ? interaction : null;
+    // A resumed result or an accepted offer needs its button no more.
+    const spent = (asks.resumeId || once) && (interaction.isButton() || interaction.isFromMessage()) ? interaction : null;
     await answerSubmitted(interaction, uid, author, submit({ userId: uid, author, ...asks }), { note, giveBack, ...(spent ? { spent: () => spent.update({ components: [] }) } : {}) });
   }
 
@@ -1427,6 +1441,16 @@ export function createGuildRouter(ctx: GuildContext) {
       opts.spent ? opts.spent().catch(() => {})
         : ephemeral(cleanUntrusted(`${started ? 'I start now' : `Queued (#${id})`}: ${preview}${opts.note ? `\n${opts.note}` : ''}`)),
     ]);
+  }
+
+  /** "Yes, do it" takes the offer above it, as a typed "yes" does: for the player who asked, once, in time. */
+  function offerFromPress(interaction: ButtonInteraction, userId: string | undefined): { text: string; once: true } | { refuse: string } {
+    const message = interaction.message;
+    const [asker, offer] = [...offers].find(([, o]) => o.messageId === message?.id && o.expiresAt > Date.now()) ?? [];
+    if (offer && asker === userId) return { text: offer.action, once: true };
+    // The buttons outlive the memory of the bot, so the words come from the message.
+    const action = cleanUntrusted(offeredAction(message?.content ?? '') ?? '');
+    return { refuse: `${offer ? `Only ${offer.name} can take that offer.` : 'That offer has ended.'} ${action ? `You can still ask for it. Send me: “${action}”.` : 'Tell me in a message what to do.'}` };
   }
 
   type Further = Pick<PlayerRequest, 'text' | 'resumeId' | 'answer'>;
@@ -1555,6 +1579,11 @@ export function createGuildRouter(ctx: GuildContext) {
 
     if (interaction.customId === BOARD_BTN_ID) {
       await handleBoardButton(interaction, member, userId);
+      return;
+    }
+
+    if (interaction.customId === OFFER_BTN_ID) {
+      await queueFromPress(interaction, member, userId, () => offerFromPress(interaction, userId));
       return;
     }
 
