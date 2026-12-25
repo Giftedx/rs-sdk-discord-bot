@@ -2026,6 +2026,57 @@ test('Dependabot updates bun.lock, keeps puppeteer pinned, and a weekly read-onl
   for (const s of steps) if (s.uses) expect(s.uses).toMatch(/@[0-9a-f]{40}$/);
 });
 
+test('Dependabot proposes a new version of a package or an action only 7 days after its release', () => {
+  const { updates } = Bun.YAML.parse(repoFile('.github/dependabot.yml')) as { updates: Array<{ 'package-ecosystem': string; cooldown?: unknown }> };
+  expect(updates.map(u => [u['package-ecosystem'], u.cooldown])).toEqual([['github-actions', { 'default-days': 7 }], ['bun', { 'default-days': 7 }]]);
+});
+
+// The merge job reads GitHub through gh and jq. gh is a stand-in that answers from files.
+test.skipIf(!bash || !Bun.which('jq'))('merge-dependabot.yml merges a minor or patch update, and leaves a change of the major version for a person', () => {
+  const workflow = Bun.YAML.parse(repoFile('.github/workflows/merge-dependabot.yml')) as Workflow;
+  const step = workflow.jobs!.merge!.steps![0]!.run!;
+  withDir(p => {
+    mkdirSync(p('bin'));
+    stub(p, 'gh', [
+      'expr=.; method=GET; url=""; shift',
+      'while [ $# -gt 0 ]; do case "$1" in',
+      '  --jq) expr="$2"; shift 2 ;; --method) method="$2"; shift 2 ;; -f) shift 2 ;; --paginate) shift ;; *) url="$1"; shift ;;',
+      'esac; done',
+      'case "$method $url" in',
+      `  "PUT repos/owner/repo/pulls/46/merge") echo merged >>"$GH_DIR/log"; echo '{"merged":true}'; exit 0 ;;`,
+      '  "GET repos/owner/repo/pulls/46") file=pr ;;',
+      '  "GET repos/owner/repo/commits/headsha") file=commit ;;',
+      '  "GET repos/owner/repo/actions/runs/7/jobs?per_page=100") file=jobs ;;',
+      '  *) echo "unexpected: $method $url" >&2; exit 1 ;;',
+      'esac',
+      'jq -r "$expr" "$GH_DIR/$file.json"',
+    ].join('\n'));
+    const json = (name: string, value: unknown) => writeFileSync(p(`${name}.json`), JSON.stringify(value));
+    json('event', { workflow_run: { id: 7, path: '.github/workflows/ci.yml', head_sha: 'headsha', pull_requests: [{ number: 46, base: { sha: 'basesha' } }] } });
+    json('pr', {
+      user: { login: 'dependabot[bot]', type: 'Bot' }, state: 'open', draft: false, mergeable: true, mergeable_state: 'clean',
+      base: { ref: 'main', sha: 'basesha' }, head: { ref: 'dependabot/bun/a-1.23.0', sha: 'headsha', repo: { full_name: 'owner/repo' } },
+    });
+    json('jobs', { jobs: ['check', 'windows', 'browser-tests'].map(name => ({ name, conclusion: 'success' })) });
+    /** Runs the step on a commit of Dependabot with these packages, and tells whether it merged. */
+    const merge = (...types: (string | null)[]) => {
+      const list = types.map((t, i) => `- dependency-name: package-${i}\n  dependency-version: 2.0.0\n  dependency-type: direct:production${t ? `\n  update-type: ${t}` : ''}`);
+      json('commit', { commit: { message: `Bump package-0 from 1.0.0 to 2.0.0\n\nBumps package-0.\n\n---\nupdated-dependencies:\n${list.join('\n')}\n...\n\nSigned-off-by: dependabot[bot] <support@github.com>` } });
+      rmSync(p('log'), { force: true });
+      const r = run(['-c', step], { PATH: stubPath(p), GH_DIR: p('.'), GITHUB_EVENT_PATH: p('event.json'), GITHUB_REPOSITORY: 'owner/repo' });
+      return { code: r.code, merged: existsSync(p('log')), waits: r.out.includes('A person reviews and merges it.') };
+    };
+    const [major, minor, patch] = ['major', 'minor', 'patch'].map(t => `version-update:semver-${t}`) as [string, string, string];
+    expect(merge(minor)).toEqual({ code: 0, merged: true, waits: false });
+    expect(merge(patch, minor)).toEqual({ code: 0, merged: true, waits: false });
+    // A waiting pull request is no failed run.
+    expect(merge(major)).toEqual({ code: 0, merged: false, waits: true });
+    expect(merge(patch, major)).toEqual({ code: 0, merged: false, waits: true });
+    expect(merge(null)).toEqual({ code: 0, merged: false, waits: true });
+    expect(merge()).toEqual({ code: 0, merged: false, waits: true });
+  });
+}, 30_000);
+
 test('the backup header says, as the script does, that bot.sqlite needs sqlite3 or bun and only other databases fall back to a plain copy', () => {
   const text = repoFile('scripts/server-backup.sh');
   const header = text.slice(0, text.indexOf('# Environment overrides:')).replace(/\n# */g, ' ');
