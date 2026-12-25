@@ -70,12 +70,12 @@ export const NEARBY_BTN_ID = 'nearby';
 export const DIALOGUE_BTN_ID = 'dialogue';
 export const PRAYER_BTN_ID = 'prayer';
 export const HELP_BTN_ID = 'how_to_play';
-/** Under "Shall I ...?". The offer itself is in memory, so the ID names none. */
-export const OFFER_BTN_ID = 'offer_yes';
-const OFFER_MS = 120_000;
 /** The button under "I haven't opened the bank yet": it queues CHECK_BANK_INSTRUCTION like a typed request. */
 export const CHECK_BANK_BTN_ID = 'check_bank';
 export const CHECK_BANK_INSTRUCTION = 'walk to the nearest bank and open it';
+/** Under "Shall I ...?". The offer itself is in memory, so the ID names none. */
+export const OFFER_BTN_ID = 'offer_yes';
+const OFFER_MS = 120_000;
 /** At most this many welcome replies per guild and minute, so a raid of new members cannot flood the channel. */
 const WELCOMES_PER_GUILD_MINUTE = 5;
 const welcomeKey = (userId: string): string => `welcomed:${userId}`;
@@ -128,9 +128,9 @@ const PROMOTE_EMOJI = '\u{1f916}';
 const UNSEEN_CARD_MSG: Partial<Record<InfoKind, string>> = {
   dialogue: 'No recent dialogue yet. This card shows the last six spoken pages from conversations with NPCs.',
   prayer: 'I need current prayer data to show this card.',
-  bank: "I haven't opened the bank yet, so I don't know what's inside. Press **Go check the bank** and I'll walk to the nearest one and open it!",
-  ge: "I haven't opened the Grand Exchange yet — tell me to check the GE and I'll walk over and take a look!",
-  shop: "I haven't opened a shop yet — tell me to visit a shop and I'll check its stock!",
+  bank: "I haven't opened the bank yet, so I don't know what's inside. Press **Go check the bank**, and I'll walk to the nearest one and open it.",
+  ge: "I haven't opened the Grand Exchange yet. Tell me to check the GE, and I'll walk over and take a look.",
+  shop: "I haven't opened a shop yet. Tell me to visit one, and I'll check its stock.",
   trade: "I haven't had a trade screen open recently.",
 };
 
@@ -1122,7 +1122,7 @@ export function createGuildRouter(ctx: GuildContext) {
     const info = infoCard(cardKind);
     if (!info) {
       await interaction.reply({
-        content: UNSEEN_CARD_MSG[cardKind] ?? restingCardNote(link.tabStatus(), link.tabReason()) ?? "I'm still connecting to the game — try again in a moment!",
+        content: UNSEEN_CARD_MSG[cardKind] ?? restingCardNote(link.tabStatus(), link.tabReason()) ?? "I'm still connecting to the game. Try again in a moment.",
         ...(cardKind === 'bank' ? { components: [checkBankRow()] } : {}),
         flags: MessageFlags.Ephemeral,
       }).catch(() => {});
