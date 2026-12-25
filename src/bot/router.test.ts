@@ -2074,16 +2074,18 @@ describe('stop and cancel', () => {
     other.t.db.close();
   });
 
-  test('a reply "cancel" to a request that has ended stops nothing, and "stop" is then a normal stop', async () => {
+  test('a reply "stop" or "cancel" to a request that has ended stops nothing, and says how to end the work that runs', async () => {
     const t = talk();
     const robin = await t.say('robin', 'fish trout');
     const { receipt } = t.finish('done');
     await t.say('sam', 'chop logs');
-    for (const to of [robin.id, receipt]) {
-      expect((await t.say('robin', 'cancel', { to })).replies[0]!.content).toBe('That request already ended.');
+    for (const word of ['stop', 'cancel']) {
+      for (const to of [robin.id, receipt]) {
+        expect((await t.say('robin', word, { to })).replies[0]!.content).toBe('That request already ended. To end the work that runs now, press **Stop** on my work message or use /stop.');
+      }
     }
     expect(t.ctx.current!.abort.signal.aborted).toBe(false);
-    expect((await t.say('robin', 'stop', { to: receipt })).replies[0]!.content).toBe("Okay, I am stopping Sam's request: chop logs.");
+    expect((await t.say('robin', 'stop')).replies[0]!.content).toBe("Okay, I am stopping Sam's request: chop logs.");
     expect(t.ctx.current!.abort.signal.aborted).toBe(true);
     t.db.close();
   });
@@ -2102,6 +2104,7 @@ describe('stop and cancel', () => {
     t.db.close();
   });
 
+    expect((await t.say('robin', 'stop', { to: receipt })).replies[0]!.content).toBe('That request already ended.');
   test('"cancel" leaves an autopilot run alone while an own request waits, and stops the own work first', async () => {
     const t = talk();
     t.db.enqueueInstruction(t.guild, 'autopilot', 'Autopilot run', 'autopilot');
@@ -2112,6 +2115,17 @@ describe('stop and cancel', () => {
     await t.say('robin', 'fish trout');
     t.db.enqueueInstruction(t.guild, 'Robin', 'chop logs', 'instruction', { userId: 'robin' });
     await t.say('robin', 'cancel');
+  test('a reply "stop" to an older run of the autopilot is a plain stop', async () => {
+    const t = talk();
+    const run = t.db.enqueueInstruction(t.guild, 'autopilot', 'Autopilot run', 'autopilot');
+    t.ctx.runNext();
+    const { receipt } = t.finish('done');
+    expect(t.db.rowByMessage(t.guild, receipt)!.id).toBe(run);
+    await t.say('sam', 'chop logs');
+    expect((await t.say('robin', 'stop', { to: receipt })).replies[0]!.content).toBe("Okay, I am stopping Sam's request: chop logs.");
+    t.db.close();
+  });
+
     expect(t.ctx.current!.abort.signal.aborted).toBe(true);
     expect(t.queue()).toEqual(['Robin: fish trout', 'Robin: chop logs']);
     t.db.close();
