@@ -36,7 +36,8 @@ export function createStopper(ctx: GuildContext, endOffers: () => void) {
   const words = (row: { wake?: string; text: string }): string => requestWords(ctx, row);
   const isRequest = (row: InstructionRow): boolean => row.wake === 'instruction' || row.wake === 'continue';
   const isOwn = (row: { userId: string | null }, who: Who): boolean => row.userId !== null && row.userId === who.id;
-  const by = (who: Who) => ({ summary: `Stopped by ${who.name}.`, why: `Stopped by ${who.name}.` });
+  // Players read the name in the result. The row of the step and the journal keep none.
+  const by = (who: Who) => ({ summary: 'Stopped by a player.', why: `Stopped by ${who.name}.` });
 
   /** The work that runs now, when it is row `id` or a later step of the same request. */
   function running(id: number): RunningInstruction | null {
@@ -78,7 +79,7 @@ export function createStopper(ctx: GuildContext, endOffers: () => void) {
     const lost = request === null ? [] : endNextSteps(ctx, { ...by(who), request });
     if (!lost.length && !db.cancelWaiting(row.id)) return null;
     ctx.instructionHistory?.delete(row.id);
-    log(`instruction ${row.id} cancelled by ${who.name}`);
+    log(`instruction ${row.id} cancelled by ${own ? 'its player' : 'an operator'}`);
     void ctx.card?.update();
     if (lost.length) return `Okay, ${lostText(lost, who)}`;
     const what = row.wake === 'timer' ? 'a timer' : own ? 'your request' : `${cleanUntrusted(row.user)}'s request`;

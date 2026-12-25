@@ -100,6 +100,7 @@ function makeRouterFixture(opts: {
   const db = openDb(':memory:');
   const channelSent: { id: string; content: string }[] = [];
   const drawnCards: string[] = [];
+  const logs: string[] = [];
   let frameCalls = 0;
   let state: BotWorldState | null = opts.state !== undefined ? opts.state : makeWorldState([
     { name: 'Hitpoints', level: 10, baseLevel: 10, experience: 1154 },
@@ -175,7 +176,7 @@ function makeRouterFixture(opts: {
     instructionHistory: new Map(),
     clean: (t: string) => t,
     cleanUntrusted: (t: string) => sanitizeDiscordText(t, [], [], 'my character', undefined, true, true),
-    log: () => {},
+    log: (line: string) => { logs.push(line); },
     freshState: () => state,
     restingState: () => state,
     gameState: () => '# World State\nGateway: ws://127.0.0.1:8080\nCoins 500',
@@ -204,6 +205,7 @@ function makeRouterFixture(opts: {
     router,
     channelSent,
     drawnCards,
+    logs,
     getFrameCalls: () => frameCalls,
     setState: (s: BotWorldState | null) => { state = s; },
   };
@@ -2012,6 +2014,18 @@ describe('stop and cancel', () => {
     expect((await t.command('sam', 'stop'))[0]!.content)
       .toBe('Okay, I ended the next steps of Alice (fish 1 trout), Bob (fish 2 trout) and 3 more. Each player can say continue.');
     expect(t.queue()).toEqual([]);
+    t.db.close();
+  });
+
+  test('whoever takes a request or a step out of the queue is not named in its row or in the journal', async () => {
+    const { t } = await twoRequests();
+    await t.say('mia', 'walk to Varrock');
+    await t.command('mia', 'cancel');
+    await t.command('mia', 'stop');
+    const ended = t.db.raw.query("SELECT summary FROM instructions WHERE status = 'stopped' ORDER BY id").values().flat();
+    expect(ended).toEqual(['Stopped by a player.', 'Removed from the queue.']);
+    const journal = t.logs.filter(l => l.startsWith('instruction ') || l.startsWith('Stopped '));
+    expect(journal).toEqual(['instruction 4 cancelled by its player', 'Stopped by a player. Waiting next step of request 1 cancelled']);
     t.db.close();
   });
 
