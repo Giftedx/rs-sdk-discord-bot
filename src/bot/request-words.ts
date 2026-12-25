@@ -28,7 +28,7 @@ const LEAD = new RegExp(`^(?:(?:${ASK}|(?:no|nope|yes|yeah|lol|good|great|nice|c
 const TAIL = /(?:,? (?:for (?:me|us)|please|pls|plz|thanks|thank you|thx|ty|cheers|in advance|lol|haha|xd|bot|bro|dude|mate|buddy|my friend|rn|(?:right )?now|real quick|quickly|fast|asap|today|first|ok(?:ay)?|btw|by the way|by any chance|in total|tho(?:ugh)?|if possible|(?:if|when|as (?:fast|soon) as) (?:you|u|we) can|as (?:fast|soon) as possible))+$/;
 /** Each way to end a sentence, and to write "and" or "then", also "but remember to". "(Near Draynor)" stands in the sentence like the other words. */
 const sentences = (s: string): string => normalize(s.replace(/\s*\n\s*/g, '. ')).replace(/ [-–—>]+ |[.!?:…]+ +/g, '. ')
-  .replace(/ ?& ?| (?:\+|nd?|plus|as well as|along with) | an (?=[^aeiouh])|,? but (?=(?:also|remember|(?:do not|don't|dont) forget)\b)/g, ' and ').replace(/(^| )\(([a-z][^()]{2,})\)/g, '$1$2');
+  .replace(/ ?& ?| (?:\+|nd?|plus|as well as|along with) | an (?=[^aeiouh])(?!npc|xp)|,? but (?=(?:also|remember|(?:do not|don't|dont) forget)\b)/g, ' and ').replace(/(^| )\(([a-z][^()]{2,})\)/g, '$1$2');
 export const plainWords = (request: string): string => digits(sentences(request).replace(/\blvl(s?)\b/g, 'level$1').replace(/\bur\b/g, 'your').replace(/ '?em\b/g, ' them')).replace(LEAD, '')
   // Smileys and the last full stop. "Prayer potion(4)" keeps its end.
   .replace(/(?:[:;=]-?[()dp3]|<3|[^\p{L}\p{N})'])+$/u, '').replace(TAIL, '').replace(/[,.;]? (?:then |and |and then )?stop(?: there)?$/, '');
