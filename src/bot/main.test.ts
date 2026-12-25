@@ -1,7 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
-import { DefaultRestOptions, DefaultWebSocketManagerOptions, DiscordjsErrorCodes, Events, PermissionsBitField, type Client } from 'discord.js';
+import { DiscordjsErrorCodes, Events, PermissionsBitField, type Client } from 'discord.js';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -10,6 +10,7 @@ import { gamelinkWaitReason } from '../gamelink/client';
 import { LOGGED_OUT_REASON, type GamelinkHealthSnapshot, type LocalGameLink, type LocalGuildLink } from '../gamelink/link';
 import { openDb } from '../orchestrator/db';
 import { acquireLock, defaultLockDeps } from '../shared/pid-lock';
+import { createDiscordClient } from './client-options';
 import type { Guild } from './guild';
 import {
   createChannelHistoryBuffer, mentionsBot, readableMentions, runBot, stripMentions, takeRevisionFlag, type BotMainDeps,
@@ -387,12 +388,81 @@ describe('runBot lifecycle, routing, and resilience', () => {
       'Discord login failed (HTTP 503 Service Unavailable); try 6 in 60 s',
       'Discord login failed (HTTP 503 Service Unavailable); try 7 in 60 s',
     ]);
-    // Each try moves the start limit of systemd on by more than the longest try and the wait after it.
-    expect(sent).toEqual([...Array(7).fill(sent[0]), 'READY=1']);
-    const ws = DefaultWebSocketManagerOptions;
-    const longestTry = DefaultRestOptions.timeout * (DefaultRestOptions.retries + 1) + ws.handshakeTimeout! + ws.helloTimeout! + ws.readyTimeout!;
-    expect(Number(/^EXTEND_TIMEOUT_USEC=(\d+)$/.exec(sent[0]!)![1]) / 1000).toBeGreaterThan(longestTry + Math.max(...waits));
+    // Each try moves the start limit of systemd on by 5 minutes: a try takes at most 90 s and the wait after it 60 s.
+    expect(sent).toEqual([...Array(7).fill('EXTEND_TIMEOUT_USEC=300000000'), 'READY=1']);
     await h.shutdown(0);
+  });
+
+  test('C11: a silent or closed gateway is waited out too, and the client of a failed try never comes back', async () => {
+    // The parts of Discord that a login needs. The first REST answer comes late, then the gateway has two faults.
+    const late = Promise.withResolvers<void>();
+    const faults = ['http 503', 'close'];
+    let answers = 0;
+    let connections = 0;
+    let sessions = 0;
+    const gateway = Bun.serve<{ fault?: string }>({
+      port: 0,
+      fetch(req, server) {
+        const fault = faults[connections++];
+        if (fault === 'http 503') return new Response('', { status: 503 });
+        return server.upgrade(req, { data: { fault } }) ? undefined : new Response('', { status: 400 });
+      },
+      websocket: {
+        open(ws) {
+          if (ws.data.fault) ws.close(1001);
+          else ws.send(JSON.stringify({ op: 10, d: { heartbeat_interval: 45_000 } }));
+        },
+        message(ws, text) {
+          if (JSON.parse(String(text)).op !== 2) return;
+          sessions++;
+          const d = { v: 10, user: { id: '1', username: 'bot', discriminator: '0' }, guilds: [], session_id: 's', resume_gateway_url: '', application: { id: '1', flags: 0 } };
+          ws.send(JSON.stringify({ op: 0, t: 'READY', s: 1, d }));
+        },
+      },
+    });
+    const rest = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        if (!req.url.endsWith('/gateway/bot')) return new Response('{}', { status: 404 });
+        if (answers++ === 0) await late.promise;
+        return Response.json({ url: `ws://127.0.0.1:${gateway.port}`, shards: 1, session_start_limit: { total: 9, remaining: 9, reset_after: 0, max_concurrency: 1 } });
+      },
+    });
+    const ctx = makeDeps({
+      loginSleep: async () => {},
+      loginTryMs: 1_000,
+      createClient: content => {
+        const client = createDiscordClient(content);
+        client.rest.options.api = `http://127.0.0.1:${rest.port}/api`;
+        return client;
+      },
+    });
+    const h = await runBot(ctx.deps);
+    late.resolve();
+    // discord.js waits 500 ms between two connections of a shard.
+    await Bun.sleep(700);
+    expect(ctx.logs.flatMap(l => /Discord (?!ready|game art).*/.exec(l) ?? [])).toEqual([
+      'Discord login failed (no answer in time); try 2 in 5 s',
+      `Discord login failed (WebSocket connection to 'ws://127.0.0.1:${gateway.port}/?v=10&encoding=json' failed: Expected 101 status code: 503); try 3 in 10 s`,
+      'Discord login failed (no connection to the gateway); try 4 in 20 s',
+    ]);
+    expect(ctx.notifications).toEqual(['READY=1']);
+    expect(ctx.exits).toEqual([]);
+    expect({ connections, sessions }).toEqual({ connections: 3, sessions: 1 });
+    await h.shutdown(0);
+    await Promise.all([gateway.stop(true), rest.stop(true)]);
+  });
+
+  test('C11: a stop while Discord does not answer the login ends the start at once, with the normal cleanup', async () => {
+    const ctx = makeDeps({ loginFn: () => new Promise(() => {}) });
+    const botPromise = runBot(ctx.deps);
+    while (ctx.clients[0]!.listenerCount(Events.ClientReady) === 0) await Bun.sleep(1);
+    ctx.signals().onTerm();
+    await botPromise;
+    expect(ctx.exits).toEqual([0]);
+    expect(ctx.isStopped()).toBe(true);
+    expect(ctx.clients).toHaveLength(1);
+    expect(ctx.logs.some(l => l.includes('login failed') || l.includes('start failed'))).toBe(false);
   });
 
   test('C11: a stop during a Discord outage ends the wait at once, without another try', async () => {

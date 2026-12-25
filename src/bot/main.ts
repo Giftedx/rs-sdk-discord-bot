@@ -4,7 +4,7 @@
 // in the gamelink process (src/gamelink/main.ts) and this process holds no game password.
 // Start: bun src/bot/main.ts (docs/running-the-bot.md).
 import Anthropic from '@anthropic-ai/sdk';
-import { Client, DiscordjsErrorCodes, Events, SlashCommandBuilder, type ClientUser, type Interaction, type Message } from 'discord.js';
+import { DiscordjsErrorCodes, Events, SlashCommandBuilder, type Client, type ClientUser, type Interaction, type Message } from 'discord.js';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statfsSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { ACCOUNT_LIMIT_SUMMARY } from '../agent/api-errors';
@@ -28,7 +28,7 @@ import type { GuildConfig } from '../shared/game-config';
 import { DISCORD_MAX, escapeRe, sanitizeDiscordText } from '../shared/sanitize';
 import { sdNotify, startWatchdog, type WatchdogHandle } from '../shared/sd-notify';
 import { shouldFastSkipAmbient, type ChannelLine } from './addressee';
-import { discordClientOptions } from './client-options';
+import { createDiscordClient } from './client-options';
 import { startDiscordArt } from './discord-art';
 import { boxLockKey, loadBotConfig, unknownSettings, type BotConfig } from './config';
 import { watchModelCalls } from './model-watch';
@@ -59,9 +59,10 @@ const EVENT_KEEP_MS = 14 * 24 * 3_600_000;
 const SHUTDOWN_CAP_MS = 28_000;
 const LOGIN_DELAY_MS = 5_000;
 const LOGIN_DELAY_MAX_MS = 60_000;
-// Longer than one login try plus the delay after it. discord.js gives up on a try after at most
-// 165 s: 4 REST requests of 15 s, then 30 s, 60 s and 15 s for the steps of the gateway.
-const LOGIN_EXTEND_MS = 300_000;
+// Longer than the 4 REST requests of 15 s that discord.js makes before it reports no answer.
+const LOGIN_TRY_MS = 90_000;
+// Twice as long as one login try with the delay after it.
+const LOGIN_EXTEND_MS = 2 * (LOGIN_TRY_MS + LOGIN_DELAY_MAX_MS);
 const HISTORY_LINES = 8;
 const HISTORY_SEED_RETRY_MS = 30_000;
 
@@ -237,16 +238,17 @@ export interface BotMainDeps {
   gamelinkRetry?: { deadlineMs?: number; delayMs?: number };
   /** The wait between two tries of the Discord login. */
   loginSleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  loginTryMs?: number;
   revisionFs?: { read(p: string): string; remove(p: string): void };
   statfs?: (path: string) => { bavail: number; bsize: number };
   now?: () => number;
 }
 
-const TRANSIENT_NET_RE = /EAI_AGAIN|ENOTFOUND|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|UND_ERR_CONNECT_TIMEOUT|socket hang up|fetch failed/i;
+const TRANSIENT_NET_RE = /EAI_AGAIN|ENOTFOUND|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|UND_ERR_CONNECT_TIMEOUT|socket hang up|fetch failed|WebSocket connection to|no connection to the gateway/i;
 
 const isTimeoutError = (err: unknown) => ['AbortError', 'TimeoutError'].includes((err as Error | null)?.name ?? '');
 
-/** True for a DNS or socket error, no answer in time, or an HTTP 5xx: it can go away by itself (not a bad token or a refused intent). */
+/** True for a DNS or socket error, no answer in time, an HTTP 5xx or no connection to the gateway: it can go away by itself (not a bad token or a refused intent). */
 export function isTransientNetworkError(err: unknown): boolean {
   const { code, status } = (err ?? {}) as { code?: unknown; status?: unknown };
   return (typeof status === 'number' && status >= 500) || isTimeoutError(err)
@@ -257,6 +259,20 @@ function loginFailure(err: unknown): string {
   const status = (err as { status?: unknown } | null)?.status;
   if (typeof status === 'number') return `HTTP ${status} ${errText(err)}`;
   return isTimeoutError(err) ? 'no answer in time' : errText(err);
+}
+
+/**
+ * One login try that ends. When the gateway drops the connection or stays silent, discord.js itself
+ * connects again for ever and reports nothing.
+ */
+function loginOnce(client: Client, token: string, limitMs: number, stop: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const end = AbortSignal.any([stop, AbortSignal.timeout(limitMs)]);
+    end.addEventListener('abort', () => reject(end.reason), { once: true });
+    client.once(Events.ShardError, reject);
+    client.once(Events.ShardReconnecting, () => reject(new Error('no connection to the gateway')));
+    client.login(token).then(() => resolve(), reject);
+  });
 }
 
 /** A start problem that only the operator can solve: one log line with the next step, and exit code 2. */
@@ -493,7 +509,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
   let watchdog: WatchdogHandle | null = null;
   let unregister = () => {};
 
-  const makeClient = deps.createClient ?? ((content: boolean) => new Client(discordClientOptions(content)));
+  const makeClient = deps.createClient ?? createDiscordClient;
   let discord = makeClient(cfg.readAll);
   const art = new GameArt();
   let tickArt: ReturnType<typeof startDiscordArt> | undefined;
@@ -961,10 +977,13 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       log(`Discord shard ${id} disconnected for good (code ${event.code}): exit so that systemd restarts the bot`);
       void shutdown(1);
     });
-    client.on(Events.ShardError, (err, id) => log(`Discord shard ${id} error: ${errText(err)}`));
+    client.on(Events.ShardError, (err, id) => {
+      if (sessionEstablished) log(`Discord shard ${id} error: ${errText(err)}`);
+    });
     const reconnecting = new Map<number, number>();
     client.on(Events.ShardReady, id => { reconnecting.delete(id); });
     client.on(Events.ShardReconnecting, id => {
+      if (!sessionEstablished) return;
       if (!reconnecting.has(id)) reconnecting.set(id, nowFn());
       log(`Discord shard ${id} reconnecting`);
     });
@@ -1146,56 +1165,45 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       }
       if (lifecycle.isShuttingDown() || lifecycle.startupSignal.aborted) return;
 
-      let markSessionEstablished = attachHandlers(discord);
-      // A failed login can leave the client half-open, so each retry uses a new client.
-      let clientFresh = true;
-      const loginOnce = async () => {
-        if (!clientFresh) {
-          await discord.destroy().catch(() => {});
-          if (lifecycle.isShuttingDown()) throw new Error('aborted');
-          discord = makeClient(readAll);
-          markSessionEstablished = attachHandlers(discord);
-        }
-        clientFresh = false;
+      // A failed login can leave the client half-open, so each try after the first uses a new client.
+      let clientUsed = false;
+      const tryLogin = async () => {
+        if (clientUsed) discord = makeClient(readAll);
+        clientUsed = true;
+        const client = discord;
+        const markSessionEstablished = attachHandlers(client);
         // TimeoutStartSec=180 would end the wait for Discord, so each try asks systemd for more time.
         notifySystemd(`EXTEND_TIMEOUT_USEC=${LOGIN_EXTEND_MS * 1000}`);
         try {
-          await discord.login(cfg.discordToken);
+          await loginOnce(client, cfg.discordToken, deps.loginTryMs ?? LOGIN_TRY_MS, lifecycle.startupSignal);
         } catch (err) {
+          void client.destroy().catch(() => {});
           if ((err as { code?: unknown } | null)?.code !== DiscordjsErrorCodes.TokenInvalid) throw err;
           throw new StartRefused('Discord does not accept DISCORD_TOKEN. In the developer portal, make a new token (Bot > Reset Token), put it in the environment file of the bot and start the bot again.');
         }
+        markSessionEstablished();
       };
       // An outage at start (29 Nov 2026: EAI_AGAIN for 2 min) must not stop the bot: 3 fast exits
       // use up StartLimitBurst and systemd then stops restarting it. So it tries until Discord is back.
       const loginDelay = (n: number) => Math.min(LOGIN_DELAY_MS * 2 ** (n - 1), LOGIN_DELAY_MAX_MS);
-      const login = () => retryUntil(loginOnce, {
+      const login = () => retryUntil(tryLogin, {
         deadlineMs: Infinity,
         delayMs: loginDelay,
         sleep: deps.loginSleep,
         signal: lifecycle.startupSignal,
-        shouldRetry: err => !lifecycle.isShuttingDown() && isTransientNetworkError(err),
+        shouldRetry: isTransientNetworkError,
         onRetry: (err, n) => log(`Discord login failed (${loginFailure(err)}); try ${n + 1} in ${loginDelay(n) / 1000} s`),
       });
       try {
         await login();
       } catch (err) {
         if (lifecycle.isShuttingDown()) return;
-        if (readAll && /disallowed intents/i.test(errText(err))) {
-          log('Discord refused the Message Content intent. Turn it on in the developer portal (Bot > Message Content Intent) so that I read every message. Until then I answer mentions only.');
-          readAll = false;
-          cfg.readAll = false;
-          await discord.destroy().catch(() => {});
-          if (lifecycle.isShuttingDown()) return;
-          discord = makeClient(false);
-          markSessionEstablished = attachHandlers(discord);
-          clientFresh = true;
-          await login();
-        } else {
-          throw err;
-        }
+        if (!readAll || !/disallowed intents/i.test(errText(err))) throw err;
+        log('Discord refused the Message Content intent. Turn it on in the developer portal (Bot > Message Content Intent) so that I read every message. Until then I answer mentions only.');
+        readAll = false;
+        cfg.readAll = false;
+        await login();
       }
-      markSessionEstablished();
 
       if (lifecycle.isShuttingDown() || lifecycle.startupSignal.aborted) return;
       await new Promise<void>((resolve, reject) => {
