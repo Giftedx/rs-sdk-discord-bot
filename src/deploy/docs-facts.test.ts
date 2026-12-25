@@ -788,6 +788,8 @@ describe('the troubleshooting table of running-the-bot.md', () => {
     ['scripts/server-restore-test.sh', 'the newest backup is '],
     ['scripts/backup-pull.ps1', 'the newest backup is '],
     ['scripts/server-deploy-check.sh', 'the timer is not active'],
+    ['src/bot/main.ts', 'Discord does not accept DISCORD_TOKEN'],
+    ['src/bot/main.ts', 'start refused: cannot open the database '],
     ['src/bot/main.ts', 'Discord login failed ('],
   ];
 

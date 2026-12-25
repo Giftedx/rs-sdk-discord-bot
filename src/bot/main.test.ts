@@ -1,7 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
-import { DefaultRestOptions, DefaultWebSocketManagerOptions, Events, type Client } from 'discord.js';
+import { DefaultRestOptions, DefaultWebSocketManagerOptions, DiscordjsErrorCodes, Events, type Client } from 'discord.js';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -389,19 +389,23 @@ describe('runBot lifecycle, routing, and resilience', () => {
     expect(ctx.exits).toEqual([0]);
   });
 
-  test('C11: a login error that is not a network error (bad token) stops the bot without a retry', async () => {
+  test('C11: a refused token stops the bot without a retry, with exit code 2 and one line that names DISCORD_TOKEN and the next step', async () => {
     let tries = 0;
-    let resolveDone!: () => void;
-    const done = new Promise<void>(r => { resolveDone = r; });
     const ctx = makeDeps({
-      exit: code => { ctx.exits.push(code); resolveDone(); },
-      loginFn: async () => { tries++; throw new Error('An invalid token was provided.'); },
+      loginFn: async () => {
+        tries++;
+        throw Object.assign(new Error('An invalid token was provided.'), { code: DiscordjsErrorCodes.TokenInvalid });
+      },
     });
     await runBot(ctx.deps);
-    await done;
     expect(tries).toBe(1);
-    expect(ctx.exits).toEqual([1]);
+    expect(ctx.exits).toEqual([2]);
     expect(ctx.notifications).toEqual([]);
+    const lines = ctx.logs.filter(l => l.includes('start '));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('start refused: Discord does not accept DISCORD_TOKEN.');
+    expect(lines[0]).toContain('Bot > Reset Token');
+    expect(ctx.logs.join('\n')).not.toMatch(/tok-secret-value|^\s+at /m);
   });
 
   test('O5 + C7: seeds history once, fast-skips ambient chatter, and filters bots & unauthorized users', async () => {
@@ -1218,6 +1222,59 @@ describe('runBot lifecycle, routing, and resilience', () => {
     expect(raw.query('SELECT status, restarts FROM instructions WHERE id = ?').get(id)).toEqual({ status: 'running', restarts: 0 });
     raw.close();
     expect(readFileSync(lockPath, 'utf8')).toBe(`${process.pid}\n`);
+  });
+
+  test.each([
+    ['a file that is not a database', 'file is not a database.', 'The file is damaged. Restore a backup (docs/deploy-server.md#restore-a-backup).',
+      (p: string) => writeFileSync(p, 'not a database, '.repeat(300))],
+    ['a file that is cut off', 'database disk image is malformed.', 'The file is damaged. Restore a backup (docs/deploy-server.md#restore-a-backup).',
+      (p: string) => {
+        openDb(p).close();
+        writeFileSync(p, readFileSync(p).subarray(0, 12_000));
+      }],
+    ['a database of a newer build', 'is newer than this program (', 'Install the newer build again, or restore a backup from before the update (docs/deploy-server.md#restore-a-backup).',
+      (p: string) => {
+        const db = new Database(p);
+        db.exec('PRAGMA user_version = 99');
+        db.close();
+      }],
+    ['a path that is not a file', 'unable to open database file.', 'Check the owner of the file and the free space on its disk.',
+      (p: string) => { mkdirSync(p); }],
+  ])('a start with %s is refused in one line that names the file and the next step', async (_what, why, advice, prepare) => {
+    const ctx = makeDeps();
+    const dataDir = ctx.deps.loadConfig!(ctx.deps.env!, ctx.deps.root!).dataDir;
+    const dbPath = join(dataDir, 'bot.sqlite');
+    mkdirSync(dataDir, { recursive: true });
+    prepare(dbPath);
+    await runBot(ctx.deps);
+    expect(ctx.exits).toEqual([2]);
+    expect(ctx.clients).toHaveLength(0);
+    expect(ctx.logs).toHaveLength(1);
+    expect(ctx.logs[0]).toContain(`start refused: cannot open the database ${dbPath}: `);
+    expect(ctx.logs[0]).toContain(why);
+    expect(ctx.logs[0]!.endsWith(` ${advice}`)).toBe(true);
+    expect(ctx.logs[0]).not.toContain('\n');
+    expect(existsSync(join(dataDir, 'bot.lock'))).toBe(false);
+  });
+
+  test('a database error that nobody expects still ends the start with its stack, and releases the lock', async () => {
+    const ctx = makeDeps({ openDb: () => { throw new TypeError('bug in a migration'); } });
+    const dataDir = ctx.deps.loadConfig!(ctx.deps.env!, ctx.deps.root!).dataDir;
+    await expect(runBot(ctx.deps)).rejects.toThrow('bug in a migration');
+    expect(existsSync(join(dataDir, 'bot.lock'))).toBe(false);
+  });
+
+  test('a DATA_DIR that cannot be made is refused in one line that names it', async () => {
+    const ctx = makeDeps();
+    const file = join(ctx.deps.root!, 'a-file');
+    writeFileSync(file, '');
+    const config = ctx.deps.loadConfig!;
+    ctx.deps.loadConfig = (e, r) => ({ ...config(e, r), dataDir: join(file, 'data') });
+    await runBot(ctx.deps);
+    expect(ctx.exits).toEqual([2]);
+    expect(ctx.logs).toHaveLength(1);
+    expect(ctx.logs[0]).toContain('start refused: ');
+    expect(ctx.logs[0]).toContain(join(file, 'data'));
   });
 
   test('the bot holds DATA_DIR/bot.lock while it runs, removes it at shutdown, and takes over a stale lock', async () => {

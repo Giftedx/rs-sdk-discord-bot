@@ -4,7 +4,7 @@
 // in the gamelink process (src/gamelink/main.ts) and this process holds no game password.
 // Start: bun src/bot/main.ts (docs/running-the-bot.md).
 import Anthropic from '@anthropic-ai/sdk';
-import { Client, Events, SlashCommandBuilder, type Interaction, type Message } from 'discord.js';
+import { Client, DiscordjsErrorCodes, Events, SlashCommandBuilder, type Interaction, type Message } from 'discord.js';
 import { chmodSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { ACCOUNT_LIMIT_SUMMARY } from '../agent/api-errors';
@@ -251,6 +251,19 @@ function loginFailure(err: unknown): string {
   return isTimeoutError(err) ? 'no answer in time' : errText(err);
 }
 
+/** A start problem that only the operator can solve: one log line with the next step, and exit code 2. */
+class StartRefused extends Error {}
+
+/** The next step for a database that does not open. Null for an error that nobody expects: its stack says more. */
+function databaseAdvice(err: unknown): string | null {
+  const backup = '(docs/deploy-server.md#restore-a-backup)';
+  const code = String((err as { code?: unknown } | null)?.code);
+  if (/is newer than this program/.test(errText(err))) return `Install the newer build again, or restore a backup from before the update ${backup}.`;
+  if (/^SQLITE_(NOTADB|CORRUPT)/.test(code)) return `The file is damaged. Restore a backup ${backup}.`;
+  if (/^SQLITE_(CANTOPEN|READONLY|PERM|IOERR|FULL)/.test(code)) return 'Check the owner of the file and the free space on its disk.';
+  return null;
+}
+
 function collectStraySplitPasswords(
   cfg: BotConfig,
   env: Record<string, string | undefined>,
@@ -375,20 +388,17 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
   const writeErr = deps.writeErr ?? (line => console.error(line));
   const nowFn = deps.now ?? Date.now;
   const notifySystemd = deps.notify ?? ((state: string) => sdNotify(state, { env }));
+  const refuseStart = (): BotMainHandle => {
+    exit(2);
+    return { shutdown: async () => {}, tick: () => {}, guilds: [], client: () => null as unknown as Client, isShuttingDown: () => true };
+  };
 
   let cfg: BotConfig;
   try {
     cfg = (deps.loadConfig ?? loadBotConfig)(env, root);
   } catch (err) {
     writeErr(`configuration error: ${errText(err)}`);
-    exit(2);
-    return {
-      shutdown: async () => {},
-      tick: () => {},
-      guilds: [],
-      client: () => null as unknown as Client,
-      isShuttingDown: () => true,
-    };
+    return refuseStart();
   }
 
   let gamelinkToken = '';
@@ -397,14 +407,7 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       gamelinkToken = (deps.readTokenFile ?? readTokenFile)(cfg.gamelink.tokenFile);
     } catch (err) {
       writeErr(`configuration error: ${errText(err)}`);
-      exit(2);
-      return {
-        shutdown: async () => {},
-        tick: () => {},
-        guilds: [],
-        client: () => null as unknown as Client,
-        isShuttingDown: () => true,
-      };
+      return refuseStart();
     }
   }
 
@@ -425,34 +428,31 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
     writeErr(sanitizeDiscordText(`[bot ${new Date(nowFn()).toISOString()}] ${line}`, allSecrets, accounts, '<account>', undefined, true));
   };
 
-  mkdirSync(cfg.dataDir, { recursive: true });
   // One bot per DATA_DIR: a second one would requeue the running instruction of the first in
   // recoverAfterRestart() and drive the same account. Take the lock before opening the database.
   let releaseLock: () => void;
   try {
+    mkdirSync(cfg.dataDir, { recursive: true });
     releaseLock = (deps.acquireLock ?? (p => acquireLock(p, defaultLockDeps({}, 'bot'), 'bot')))(join(cfg.dataDir, 'bot.lock'));
   } catch (err) {
     log(`start refused: ${errText(err)}`);
-    exit(2);
-    return {
-      shutdown: async () => {},
-      tick: () => {},
-      guilds: [],
-      client: () => null as unknown as Client,
-      isShuttingDown: () => true,
-    };
+    return refuseStart();
   }
   const dbPath = join(cfg.dataDir, 'bot.sqlite');
   const REVISION_FLAG = join(cfg.dataDir, 'revision-changed');
   let db: OrchestratorDb;
+  let recovered: number;
   try {
     db = (deps.openDb ?? openDb)(dbPath);
+    for (const p of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) { try { chmodSync(p, 0o600); } catch { /* not created yet */ } }
+    recovered = db.recoverAfterRestart();
   } catch (err) {
     releaseLock();
-    throw err;
+    const advice = databaseAdvice(err);
+    if (!advice) throw err;
+    log(`start refused: cannot open the database ${dbPath}: ${errText(err).replace(/\.?$/, '.')} ${advice}`);
+    return refuseStart();
   }
-  for (const p of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) { try { chmodSync(p, 0o600); } catch { /* not created yet */ } }
-  const recovered = db.recoverAfterRestart();
   if (recovered > 0) log(`${recovered} instruction(s) that ran at the last stop wait in the queue again`);
 
   const cgroup = initJobCgroup(cfg, deps.prepareCgroup ?? prepareJobCgroup, log);
@@ -1068,7 +1068,12 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
         clientFresh = false;
         // TimeoutStartSec=180 would end the wait for Discord, so each try asks systemd for more time.
         notifySystemd(`EXTEND_TIMEOUT_USEC=${LOGIN_EXTEND_MS * 1000}`);
-        await discord.login(cfg.discordToken);
+        try {
+          await discord.login(cfg.discordToken);
+        } catch (err) {
+          if ((err as { code?: unknown } | null)?.code !== DiscordjsErrorCodes.TokenInvalid) throw err;
+          throw new StartRefused('Discord does not accept DISCORD_TOKEN. In the developer portal, make a new token (Bot > Reset Token), put it in the environment file of the bot and start the bot again.');
+        }
       };
       // An outage at start (29 Nov 2026: EAI_AGAIN for 2 min) must not stop the bot: 3 fast exits
       // use up StartLimitBurst and systemd then stops restarting it. So it tries until Discord is back.
@@ -1113,8 +1118,9 @@ export async function runBot(deps: BotMainDeps = {}): Promise<BotMainHandle> {
       });
     })());
   } catch (err) {
-    if (!lifecycle.isShuttingDown()) log(`start failed: ${errText(err)}`);
-    await shutdown(1);
+    const refused = err instanceof StartRefused;
+    if (!lifecycle.isShuttingDown()) log(`start ${refused ? 'refused' : 'failed'}: ${errText(err)}`);
+    await shutdown(refused ? 2 : 1);
     return handleEarlyExit();
   }
 

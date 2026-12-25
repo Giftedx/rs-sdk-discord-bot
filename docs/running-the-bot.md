@@ -130,6 +130,8 @@ BOX_USER=rsbox
 | The local stack fails to start | Check the ports and the [log for the failed part](development.md#local-stack). |
 | `No usable sandbox!` | Follow the [Chromium checks](development.md#tests-that-launch-chromium). Keep the sandbox on. |
 | `start refused: another bot runs` (exit 2) | Check the PID in the log. Stop the other instance before you retry. A dead process leaves a lock the bot can reclaim. |
+| `start refused: Discord does not accept DISCORD_TOKEN` (exit 2) | The token is wrong, or somebody replaced it. In the [developer portal](https://discord.com/developers/applications), use **Bot > Reset Token**. Put the new token in the environment file of the bot, then start the bot again. |
+| `start refused: cannot open the database <file>` (exit 2) | Do the step that the line names: install the newer build again, [restore a backup](deploy-server.md#restore-a-backup), or give the file back to the user that runs the bot. Do not delete the file: it holds the queue, the story and the spend. |
 | `Discord login failed (<reason>); try <n> in <s> s` | The bot waits for Discord. It tries again, at most 60 s apart, until the login works. For `HTTP 5xx` or `no answer in time`, look at <https://discordstatus.com>. For `EAI_AGAIN` or `ENOTFOUND`, check the DNS of the server. |
 | `/help` is missing | Check the channel, `applications.commands` scope and `DISCORD_REGISTER_SLASH_COMMANDS`. Check the log for `slash command registration failed`. |
 | The bot answers mentions only | Check `DISCORD_READ_ALL` and **Message Content Intent**. If Discord refuses that intent at login, the bot retries without it. Mention the bot user directly. |
