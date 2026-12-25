@@ -10,7 +10,7 @@ import { BANKS, formatPlace, regionName } from '../shared/regions';
 import { worldKnowledge } from '../shared/world-knowledge';
 import { addDeeds, TRAIL_MAX, type Deeds } from './deeds';
 import type { RunningInstruction } from './guild-context';
-import { amount, BAG, bankMove, bare, FILLED, FOR_ITEMS, FOR_NAME, gatherStep, hasLimit, normalize, PLAIN, plainWords, requestSteps, UNSEEN } from './request-words';
+import { amount, BACKPACK, BAG, bankMove, bare, FILLED, FOR_ITEMS, FOR_NAME, gatherStep, hasLimit, normalize, PLAIN, placesIn, plainWords, requestSteps, UNSEEN } from './request-words';
 
 const plural = (n: number) => n.toLocaleString('en-US');
 
@@ -119,6 +119,8 @@ interface Facts {
   changedBy: string | undefined;
   /** What the steps before this one already took from the counts, by name. */
   taken: Record<'gained' | 'felled' | 'banked' | 'quests', Map<string, number>>;
+  /** The words of the request that the bot could not look up: "in full rune". */
+  unchecked: string[];
 }
 
 // ---------- items ----------
@@ -355,6 +357,8 @@ const movedBack = (parts: string[], move: { out: boolean; what: string }): boole
   return vague(other.what) || vague(move.what) || itemsLike([[other.what, 1]], move.what).length > 0 || itemsLike([[move.what, 1]], other.what).length > 0;
 });
 
+const INCOME = /^(?:make|earn|get)(?: us| me)? (?:some |more |a bit of )?(?:money|gp|gold|cash|coins)(?: in a safe way| safely)?$/;
+const TRIP = /^(?:go|walk|run|head|travel|return|get|come|teleport|tele)(?: back)?(?: over)? to (.+)$/;
 const TALK = /^(?:talk|speak)(?: again)? (?:to|with) (?:the |an? )?(.+?)(?: again)?(?: once)?$/;
 function speaker(part: string, did: Facts['did']): string | undefined {
   const words = stems(bare(TALK.exec(part)?.[1] ?? ''));
@@ -449,7 +453,7 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
     return yes('Bank: ' + item + (withdraw ? ' −' : ' +') + plural(delta));
   }
 
-  const trip = /^(?:go|walk|run|head|travel|return|get|come|teleport|tele)(?: back)?(?: over)? to (.+)$/.exec(text);
+  const trip = TRIP.exec(text);
   const there = trip && visit(trip[1]!, f, last);
   if (there) return there;
 
@@ -544,7 +548,7 @@ function judgePart(parts: string[], i: number, f: Facts): Finding | null {
     if (made > 0) return unknown('I saw ' + plural(made) + ' of ' + plural(need) + ' new coins.');
     return unknown(did.coins && did.coins.made < 0 ? 'The coins went from ' + plural(f.coinsNow - did.coins.made) + ' to ' + plural(f.coinsNow) + '.' : 'I saw no new coins.');
   };
-  if (/^(?:make|earn|get)(?: us| me)? (?:some |more |a bit of )?(?:money|gp|gold|cash|coins)(?: in a safe way| safely)?$/.test(text)) return income(1);
+  if (INCOME.test(text)) return income(1);
 
   // The next steps can gather more, so only the last step shows what it left.
   const rest = last ? unused(parts, i, f) : [];
@@ -624,23 +628,39 @@ function filled(part: string, last: boolean, { after, did }: Facts): Finding[] {
 
 /** The most tiles outside a named place that still count as near it: the size of one map square. */
 const NEAR_PLACE_TILES = 64;
-const AT_PLACE = /^.* (?:near|at|in|on|by|around|outside|inside|close to|next to) (.+)$/;
-/** "Chop 5 logs in Varrock", and the account was never near it. Only a tile or a place that the map has by this very name can tell. */
-function neverThere(part: string, { did }: Facts): Finding[] {
-  const asked = AT_PLACE.exec(part)?.[1] ?? '';
-  const words = stems(asked);
-  const { trail } = did.deeds;
-  // A full trail has lost its first places.
-  if (!words.length || did.partial || !trail.length || trail.length >= TRAIL_MAX) return [];
-  const [, x, z] = /^\(?(\d{4}), ?(\d{4,5})\)?$/.exec(asked) ?? [];
-  const areas = x ? [{ name: `(${x}, ${z})`, rects: [[Number(x), Number(z), Number(x), Number(z)]] as const }]
-    : worldKnowledge().areas().filter(a => { const have = stems(a.name); return words.every(w => have.includes(w)); });
-  const place = x ? areas[0] : areas.find(a => stems(a.name).length === words.length);
-  // A dungeon lies below the place with its name.
-  const up = (z: number) => (z >= 6400 ? z - 6400 : z);
-  const within = (n: number, low: number, high: number) => n >= low - NEAR_PLACE_TILES && n <= high + NEAR_PLACE_TILES;
-  if (!place || trail.some(s => areas.some(a => a.rects.some(([x1, z1, x2, z2]) => within(s.x, x1, x2) && within(up(s.z), up(z1), up(z2)))))) return [];
-  return [unknown('I did not see the account near ' + place.name + '.')];
+/** The map has no "Ardougne", but it has an "Ardougne North bank" and an "Ardougne Zoo". */
+const shortNames = (name: string): string[] => [...name.matchAll(/ (?:bank|castle|cellar|sewers|swamp|zoo|north|south|east|west)\b(?! of)/gi)].map(m => name.slice(0, m.index));
+const IN_BACKPACK = new RegExp(`^${BACKPACK}$`);
+/** Places that the work itself shows: the XP of "chop 5 logs from the trees", the payment of "buy a pot from the shop". */
+const WORKPLACE: Record<string, RegExp> = { chop: /^trees?$/, mine: /^(?:rocks?|mine)$/, smelt: /^furnace$/, smith: /^anvil$/, spin: /^spinning wheel$/, buy: /^(?:shop|store)$/ };
+/**
+ * "Chop 5 logs in Varrock", and the account was never near it. Only a tile or a place that the map has by this very name can tell.
+ * "At the old farm" and "in full rune" go to the list of the words that nobody checked.
+ */
+function checkPlaces(part: string, f: Facts): Finding[] {
+  const { trail, felled, talked } = f.did.deeds;
+  // The rule for a trip looked at the place, and the rule for money knows "in a safe way".
+  if (!trail.length || TRIP.test(part) || INCOME.test(part)) return [];
+  return [...new Set(placesIn(part))].flatMap(phrase => {
+    const asked = phrase.replace(/^(?:near|at|in|on|from|by|around|outside|inside|close to|next to|[a-z-]+ of) (?:(?:the|an?|our|my|your|nearest|closest) )*/, '').replace(/ for .+$/, '');
+    // "Without dying" is a limit, "get level 20 in mining" has no place, and "bank everything in the bag" needed an open bank.
+    if (/^without /.test(phrase) || skillName(asked) || IN_BACKPACK.test(asked) || asked === 'bank' && bankMove(part) || WORKPLACE[part.split(' ')[0]!]?.test(asked)) return [];
+    // "Get 20 feathers from chickens."
+    if ([...Object.keys(felled), ...talked].some(npc => sameNpc(normalize(npc), asked))) return [];
+    const words = stems(asked);
+    const [, x, z] = /^\(?(\d{4}), ?(\d{4,5})\)?$/.exec(asked) ?? [];
+    const has = (name: string) => { const have = stems(name); return words.length > 0 && words.every(w => have.includes(w)); };
+    const areas = x ? [{ name: `(${x}, ${z})`, rects: [[Number(x), Number(z), Number(x), Number(z)]] as const }] : worldKnowledge().areas().filter(a => has(a.name));
+    // A dungeon lies below the place with its name.
+    const up = (z: number) => (z >= 6400 ? z - 6400 : z);
+    const within = (n: number, low: number, high: number) => n >= low - NEAR_PLACE_TILES && n <= high + NEAR_PLACE_TILES;
+    if (trail.some(s => areas.some(a => a.rects.some(([x1, z1, x2, z2]) => within(s.x, x1, x2) && within(up(s.z), up(z1), up(z2)))))) return [];
+    const place = [...areas.map(a => a.name), ...areas.flatMap(a => shortNames(a.name))].find(name => x || has(name) && stems(name).length === words.length);
+    // A full trail has lost its first places.
+    if (place && !f.did.partial && trail.length < TRAIL_MAX) return [unknown('I did not see the account near ' + place + '.')];
+    f.unchecked.push(phrase);
+    return [];
+  });
 }
 
 function findingsFor(text: string, f: Facts): Finding[] {
@@ -658,7 +678,7 @@ function findingsFor(text: string, f: Facts): Finding[] {
     // The time of a timer is what the timer itself knows.
     const unseen = /\b(?:timers?|remind)\b/.test(part) ? undefined : UNSEEN.exec(part)?.[0];
     const rest = unseen === FILLED ? filled(part, i === parts.length - 1, f) : unseen ? [unknown('I could not check "' + unseen + '".')] : forItems(part, f);
-    return [found, ...rest, ...(found.text ? neverThere(part, f) : [])];
+    return [found, ...rest, ...(found.text ? checkPlaces(part, f) : [])];
   }) : [unknown(NOT_CHECKED)];
 }
 
@@ -680,6 +700,7 @@ export function judgeRequest(
   const { first, last } = cur.bank ?? {};
   const coins = cur.bank?.coins ?? coinsBetween(before, after, cur);
   const did = addStepProgress(earlier, { ...cur, xp: cur.xp ?? xpBetween(before, after), ...(coins ? { bank: { ...cur.bank, coins } } : {}) });
+  const unchecked: string[] = [];
   const findings = singleAttempt(text)
     ? [cur.jobs === 1 && cur.jobActions === 1 ? yes('One try, one action') : unknown('I could not verify a single attempt.')]
     : findingsFor(text, {
@@ -687,15 +708,17 @@ export function judgeRequest(
       coinsNow: coins ? coins.bag + (coins.bank ?? 0) : 0,
       bankSeen: cur.bank?.opened === true, bankSeenTwice: !!first && !!last && first !== last,
       questCompletions: cur.questCompletions ?? [], changedBy: result.changedBy,
-      taken: { gained: new Map(), felled: new Map(), banked: new Map(), quests: new Map() },
+      taken: { gained: new Map(), felled: new Map(), banked: new Map(), quests: new Map() }, unchecked,
     });
   const proof = answer ? findings.map(p => (p.state === 'no' ? unknown(p.text) : p)) : findings;
   const bad = proof.find(p => p.state === 'no') ?? proof.find(p => p.state === 'unknown');
   const shown = proof.filter(p => p.text && p.text !== NOT_CHECKED);
   // The findings say what happened, not what the account left alone or how it got there.
-  const limited = answer !== undefined || hasLimit(text);
+  const limits = answer !== undefined || hasLimit(text);
+  const limited = limits || unchecked.length > 0;
   if (shown.length && proof.some(p => p.state === 'yes' && !p.text)) shown.push(unknown('The rest is my own report.'));
-  if (limited && shown.length) shown.push(unknown(answer ? 'I did not check your answer.' : 'I did not check the limits in your request.'));
+  if (shown.length) shown.push(...[...new Set(unchecked)].map(words => unknown('I did not check "' + words + '".')));
+  if (limits && shown.length) shown.push(unknown(answer ? 'I did not check your answer.' : 'I did not check the limits in your request.'));
   if (result.finishStatus === 'unverified') {
     if (bad || limited || !proof.every(p => p.text)) return { correction: null, proof: shown };
     return { correction: { finishStatus: 'done', summary: result.summary.replace('\n' + NOT_CHECKED, '') }, proof: shown };

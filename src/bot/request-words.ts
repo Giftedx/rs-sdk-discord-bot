@@ -80,7 +80,7 @@ const COMBAT = 'attack|strength|defen[cs]e|ranged?|magic|melee|combat';
 const ON_PLACE = "(?:(?:the|an?) )?(?:[a-z']+ )?(?:karamja|entrana|crandor|island|docks?|pier|platform|ground|range|fire|stove|anvil|altar|bridge|surface|field|farm)";
 const GATHER_VERBS = 'gather|collect|catch|fish|chop|cut|mine|get|grab|fetch|take|loot|pick up|pick|find|buy|cook|smelt|smith|make|craft|fletch|spin';
 const BANK_NAME = "(?:(?!(?:near|at|in|by|from|around|to|and)\\b)[a-z']+ ){0,4}bank";
-const BACKPACK = '(?:bag|backpack|inventory|inv|pack)';
+export const BACKPACK = '(?:bag|backpack|inventory|inv|pack)';
 export const FILLED = 'until the bag is full';
 const WHERE_OR_WHEN = `(?= (?:at|in|near|around|by|until|till)\\b| for (?:${NO_ITEM}|${TIME})|$)`;
 /** Other words for a step that a rule knows, in the order in which they are replaced. */
@@ -152,10 +152,19 @@ export const PLAIN = `(?:(?!${ACTION})[a-z' -])+`;
 const PLACE_WORDS = new RegExp(` (?:(?:near|at|in|from|by|around|outside|inside|without|close to|next to|(?:north|south|east|west)(?:-?(?:east|west))? of) ${PLAIN}|on ${ON_PLACE})$`);
 const TILE = / (?:near|at|by|around) \(?\d{4}, ?\d{4,5}\)?$/;
 /** Twice, for "at Draynor next to the river". */
-const withoutPlace = (item: string): string => item.replace(TILE, '').replace(PLACE_WORDS, '').replace(PLACE_WORDS, '');
+const withoutPlace = (item: string, cut = (_words: string) => ''): string => item.replace(TILE, cut).replace(PLACE_WORDS, cut).replace(PLACE_WORDS, cut);
 const PURPOSE = new RegExp(` for ${PLAIN}$`);
 /** A step without its time, its place and its purpose ("for Doric's quest"). A rule must know each word that is left. */
 export const bare = (step: string): string => withoutPlace(step.replace(UNSEEN, '').trimEnd()).replace(PURPOSE, '');
+/** The words that bare() takes for a place, for the check of the place: "near draynor", and also "in full rune". */
+export function placesIn(step: string): string[] {
+  const places: string[] = [];
+  withoutPlace(step.replace(UNSEEN, '').trimEnd(), words => {
+    places.push(...words.trim().split(/ (?=(?:near|at|in|from|by|around|outside|inside|on) )/));
+    return '';
+  });
+  return places;
+}
 const IN_BANK = / (?:in|into|to|at|inside) (?:(?:the|my|your|our|nearest|closest) )*bank$/;
 
 /** The least number of items that counts as "one bag of": 28 slots without the tools. */

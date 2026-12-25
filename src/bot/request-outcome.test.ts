@@ -3,6 +3,7 @@ import type { InstructionResult } from '../agent/loop';
 import type { RunningInstruction } from './guild-context';
 import type { CompactState } from '../events/compact';
 import { diffStates } from '../events/diff';
+import { TRAIL_MAX } from './deeds';
 import { observeBank, type BankObservations } from './receipt';
 import { addStepProgress, judgeRequest, type StepProgress } from './request-outcome';
 
@@ -590,16 +591,37 @@ describe('a request as players type it, and what the bot saw', () => {
       ['kill 5 goblins near lumbridge', 'unverified', ['+ 5 goblins fell', '? I did not see the account near Lumbridge.'], [{ at: F }], { felled: { Goblin: 5 } }],
       ['visit falador', 'done', ['+ At Falador'], [{}, { at: F }]],
       ['visit falador', 'unverified', ['? The account ended at Lumbridge (3222, 3218). That is not the requested place.'], [{ at: F }, { at: L }]],
-      // Near means near, a dungeon lies below its place, and a name that the map does not have can be anywhere.
+      // The map has more than one place with this word in its name, and the account was at none of them.
+      ['chop 5 logs near ardougne', 'unverified', ['+ Logs +5', '? I did not see the account near Ardougne.'], [{ bag: axe }, cut]],
+      ['chop 5 logs near ardougne', 'done', ['+ Logs +5'], [{ bag: axe, at: [2620, 3300] }, cut]],
+      ['withdraw 5 logs from the varrock bank', 'done', ['+ Bank: logs \u22125'], [{ bank: { Logs: 9 } }, { bag: { Logs: 5 }, bank: { Logs: 4 }, at: V }]],
+      // Near means near, and a dungeon lies below its place.
       ['kill 5 cows near lumbridge', 'done', ['+ 5 cows fell'], [{ at: [3258, 3290] }], { felled: { Cow: 5 } }],
       ['kill 5 hill giants at edgeville', 'done', ['+ 5 hill giants fell'], [{ at: [3115, 9840] }], { felled: { 'Hill Giant': 5 } }],
-      ['kill 5 chickens at the old farm', 'done', ['+ 5 chickens fell'], [{ at: F }], { felled: { Chicken: 5 } }],
+      // A name that the map does not have can be anywhere. The receipt gets no seal then.
+      ['kill 5 chickens at the old farm', 'done', ['+ 5 chickens fell', '? I did not check "at the old farm".'], [{ at: F }], { felled: { Chicken: 5 } }],
+      ['kill 5 goblins in full rune near lumbridge', 'done', ['+ 5 goblins fell', '? I did not check "in full rune".'], [{}], { felled: { Goblin: 5 } }],
+      ['get 20 feathers from chickens', 'done', ['+ Feathers +20'], [{}, { bag: { Feather: 20 } }], { felled: { Chicken: 4 } }],
+      ['get 20 feathers from chickens', 'done', ['+ Feathers +20', '? I did not check "from chickens".'], [{}, { bag: { Feather: 20 } }]],
+      ['kill 5 goblins in a safe way', 'done', ['+ 5 goblins fell', '? I did not check "in a safe way".'], [{}], { felled: { Goblin: 5 } }],
+      // The XP and the payment show these places.
+      ['chop 5 logs from the trees', 'done', ['+ Logs +5'], [{ bag: axe, at: F }, cut]],
+      ['buy a pot from the shop', 'done', ['+ Pot +1'], [{ bag: { Coins: 9 }, at: F }, { bag: { Coins: 8, Pot: 1 } }]],
+      ['buy a pot from the general store', 'done', ['+ Pot +1', '? I did not check "from the general store".'], [{ bag: { Coins: 9 }, at: F }, { bag: { Coins: 8, Pot: 1 } }]],
       ['chop 5 logs in 5 minutes', 'unverified', ['+ Logs +5', '? I could not check "in 5 minutes".'], [{ bag: axe }, cut]],
       ['chop 5 logs in one trip', 'unverified', ['+ Logs +5', '? I could not check "in one trip".'], [{ bag: axe }, cut]],
       ['train fishing for 2h', 'unverified', ['+ Fishing +40 xp', '? I could not check "for 2h".'], [{}, { xp: { Fishing: 40 } }]],
       ['chop 5 logs by tonight', 'unverified', ['+ Logs +5', '? I could not check "by tonight".'], [{ bag: axe }, cut]],
       ['kill 5 goblins without dying', 'done', ['+ 5 goblins fell', '? I did not check the limits in your request.'], [{}], { felled: { Goblin: 5 } }],
     ]);
+  });
+
+  test('a full list of places has lost its first ones, so it can prove a visit and nothing else', () => {
+    const trail = [{ x: V[0], z: V[1], plane: 0 }, ...Array.from({ length: TRAIL_MAX - 1 }, () => ({ x: 2965, z: 3380, plane: 0 }))];
+    const ask = (request: string) => judgeRequest(request, { gainedItems: { Logs: 5 }, bank: {}, deeds: { trail, talked: [], hit: {}, felled: {} } } as unknown as RunningInstruction, null, null, noQuests, done);
+    const logs = { state: 'yes' as const, text: 'Logs +5' };
+    expect(ask('chop 5 logs in varrock')).toEqual({ correction: null, proof: [logs] });
+    expect(ask('chop 5 logs in lumbridge')).toEqual({ correction: null, proof: [logs, { state: 'unknown', text: 'I did not check "in lumbridge".' }] });
   });
 
   test('a long message without sense is judged quickly', () => {
@@ -633,7 +655,7 @@ describe('a request as players type it, and what the bot saw', () => {
         for (const next of ['kill 5 chickens', 'sell them', 'go to falador', 'smith a sword', 'dance', 'do it again', 'use the furnace']) ask(verb + ' ' + what + join + next, looks, rest);
       }
       // The bot cannot see any of this.
-      for (const way of ['with magic', 'at night', 'in 5 minutes', 'all day', 'twice', '3 times', 'without dying', 'but keep the axe', 'before noon', 'only if it is safe', 'like last time', 'and stay there']) {
+      for (const way of ['in full rune', 'by hand', 'with magic', 'at full health', 'at night', 'in 5 minutes', 'all day', 'twice', '3 times', 'without dying', 'but keep the axe', 'before noon', 'only if it is safe', 'like last time', 'at the old farm', 'and stay there']) {
         ask(verb + ' ' + what + ' ' + way, looks, rest);
       }
     }

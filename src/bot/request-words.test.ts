@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { amount, bare, hasLimit, plainWords, requestParts, requestSteps } from './request-words';
+import { amount, bare, hasLimit, placesIn, plainWords, requestParts, requestSteps } from './request-words';
 
 const steps = (request: string) => requestSteps(plainWords(request));
 
@@ -80,6 +80,13 @@ describe('the words of a request', () => {
     for (const words of ['5 logs near draynor', '5 logs on karamja', '5 logs near (3200, 3400)', '5 logs without dying', "5 logs for doric's quest", '5 logs until we drop']) expect([words, bare(words)]).toEqual([words, '5 logs']);
     // A number or an action behind the place is no part of it, so the words stay and no rule knows them.
     for (const words of ['logs near draynor 10', 'logs at draynor dance', 'logs for me 10', 'logs near draynor twice']) expect([words, bare(words)]).toEqual([words, words]);
+  });
+
+  test('the check of the place gets each word that a rule does not see', () => {
+    for (const [step, ...places] of [
+      ['chop 5 logs near draynor', 'near draynor'], ['kill 5 cows in full rune near lumbridge', 'in full rune', 'near lumbridge'], ['mine near (3285, 3365)', 'near (3285, 3365)'],
+      ['fish at draynor next to the river', 'next to the river', 'at draynor'], ['cook them on the range', 'on the range'], ['wear the hat'], ['put on the hat'],
+    ] as const) expect([step, ...placesIn(step)]).toEqual([step, ...places]);
   });
 
   test('a price is no limit on the work, and "do not forget" is none', () => {
