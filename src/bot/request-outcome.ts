@@ -298,7 +298,7 @@ function areasNamed(words: string[]) {
 }
 /** The map has no "Ardougne", but it has an "Ardougne North bank" and an "Ardougne Zoo". */
 const shortNames = (name: string): string[] => [...name.matchAll(/ (?:bank|castle|cellar|sewers|swamp|zoo|north|south|east|west)\b(?! of)/gi)].map(m => name.slice(0, m.index));
-/** The name on the map for exactly these words. Only then the bot can say that the account was elsewhere: "the trees" can be anywhere. */
+/** The name on the map for exactly these words. Without one the bot cannot say that the account was elsewhere: "the trees" can be anywhere. */
 const nameOnMap = (areas: readonly { name: string }[], words: string[]) => areas.flatMap(a => [a.name, ...shortNames(a.name)]).find(name => isExactly(name, words));
 /** Gives the name of a tile that fits the asked place: its region on the cards, or a named area around it. */
 function namesFor(words: string[]): (s: Spot) => string | undefined {
