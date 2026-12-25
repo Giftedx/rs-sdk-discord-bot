@@ -95,6 +95,7 @@ From the project root, select the smallest check that reaches your change.
 | Queue votes and card templates | `bun --no-env-file test src/discord/queue-votes.test.ts src/cards/templates.test.ts src/cards/renderer.test.ts` | Voting rules, sample data and template logic. No game files or browser needed. |
 | PNG output | [Render the cards](cards.md#render-the-cards) | The sandboxed browser draws each sample within its size limits. |
 | Queue, restart and event handling | `bun --no-env-file test src/bot/canary.test.ts` | Bot components work together with fake Discord and gateway endpoints. Requires the SDK. |
+| Promises to the players | `bun --no-env-file test src/bot/lives.test.ts` | Players ask, stop and press buttons at random while Discord fails and the bot restarts. Each request still ends with one result that everybody sees. `LIVES=500` runs more of these lives, and `LIFE=17` repeats one. Requires the SDK. |
 | Documentation | `bun --no-env-file test src/deploy/docs-facts.test.ts src/deploy/source-text.test.ts` | Selected claims match the code, and every relative link has a target. The text check detects invisible characters. Requires the SDK. |
 | Jobs in the local game | [Smoke test](running-the-bot.md#smoke-test-without-discord) | A scripted model runs the agent loop, jobs and receipt renderer. |
 

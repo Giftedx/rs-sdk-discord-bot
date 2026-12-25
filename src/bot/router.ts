@@ -51,7 +51,7 @@ const CARDS_PER_MEMBER = 4;
 const CARD_WINDOW_MS = 10_000;
 const CARD_LIMIT_TEXT = 'Wait a few seconds, then press again.';
 const ROLE_CACHE_TTL_MS = 30_000;
-const REFUSAL_REPLY_USER_MS = 30_000;
+export const REFUSAL_REPLY_USER_MS = 30_000;
 const REFUSAL_REPLIES_PER_GUILD_MINUTE = 10;
 
 // A failed sort drops a plain message. During an API outage that is every message, so the guild

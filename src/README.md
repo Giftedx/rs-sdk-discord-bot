@@ -16,7 +16,7 @@ A player says `Try the west door once, then stop`. A locked door can end that re
 | What runs next? | [Wake rules](orchestrator/wakes.ts), [executor](bot/executor.ts) and [agent loop](agent/loop.ts) | [Guild simulations](bot/guild.test.ts) |
 | How does a job reach the game? | [Job runner](box/job-runner.ts), [proxy](gamelink/proxy.ts) and [action policy](gamelink/policy.ts) | [Local smoke test](../docs/running-the-bot.md#smoke-test-without-discord) |
 | What can the channel verify? | [Changes](events/diff.ts), [receipt](bot/receipt.ts) and [card renderer](cards/renderer.ts) | [Receipt tests](bot/receipt.test.ts) and [rendered samples](../docs/cards.md) |
-| What does its message say after a stop, a crash or a change in the queue? | [Work message](bot/work-message.ts) and [next steps](bot/next-steps.ts) | [Guild simulations](bot/guild.test.ts) and [next step tests](bot/next-steps.test.ts) |
+| What does its message say after a stop, a crash or a change in the queue? | [Work message](bot/work-message.ts) and [next steps](bot/next-steps.ts) | [Guild simulations](bot/guild.test.ts), [next step tests](bot/next-steps.test.ts) and [random lives](bot/lives.test.ts) |
 
 With the [SDK and dependencies](../CONTRIBUTING.md#setup), run the locked-door simulation from the project root.
 

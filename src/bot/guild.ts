@@ -73,6 +73,8 @@ export interface Shared {
   cardSemaphore?: ReturnType<typeof createSemaphore>;
   getHealthSummary?: (guildName: string) => string | null;
   stopWaitMs?: number;
+  /** For tests: runs no process. */
+  createRunner?: typeof createJobRunner;
 }
 
 const STATE_FRESH_MS = 30_000;
@@ -154,7 +156,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
 
   const attachAbort = new AbortController();
   const lockout = sh.lockoutFor?.(g) ?? sh.lockout ?? createLockoutCoordinator();
-  const runner = createJobRunner({
+  const runner = (sh.createRunner ?? createJobRunner)({
     rootDir: sh.root,
     scratchDir: join(g.dataDir, 'jobs'),
     transpilerCacheDir: join(g.dataDir, 'jobs', '.bun-cache'),
@@ -442,9 +444,9 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
     },
     infoCard: () => null,
     runTick: () => {},
+    endEarly: () => false,
     runNext: () => {},
   };
-    endEarly: () => false,
 
   ctx.quests = createQuestBook(ctx);
   const poller = createGuildPoller(ctx);
