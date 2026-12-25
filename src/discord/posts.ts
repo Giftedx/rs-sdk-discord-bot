@@ -124,14 +124,16 @@ export function xpGains(samples: SkillSample[]): Record<string, number> {
 }
 
 /** Joins level-ups of one burst: one entry per skill, from the lowest level to the highest. */
-export function mergeLevelUps(list: LevelUp[]): LevelUp[] {
-  const by = new Map<string, LevelUp>();
+export function mergeLevelUps(list: LevelUp[], levels: readonly number[] = MILESTONE_LEVELS): LevelUp[] {
+  const merged = new Map<string, LevelUp>();
   for (const e of list) {
-    const m = by.get(e.skill);
-    // The thanks go to the player whose request reached the highest level.
-    by.set(e.skill, m ? { ...(e.level >= m.level ? e : m), from: Math.min(m.from, e.from) } : { ...e });
+    const m = merged.get(e.skill);
+    // The thanks go to the player whose request passed the milestone, also when another request went on from there.
+    const thanked = !m || (passedMilestone(e, levels) ?? 0) >= (passedMilestone(m, levels) ?? 0) ? e.by : m.by;
+    const { by: _, ...top } = m && m.level > e.level ? m : e;
+    merged.set(e.skill, { ...top, from: Math.min(m?.from ?? e.from, e.from), ...(thanked ? { by: thanked } : {}) });
   }
-  return [...by.values()];
+  return [...merged.values()];
 }
 
 // The highest milestone level that a level-up passed, or null.
@@ -394,7 +396,7 @@ export class MainPosts {
   flushLevels(): Promise<boolean> {
     if (this.mergeTimer !== null) this.o.timers.clearTimeout(this.mergeTimer);
     this.mergeTimer = null;
-    const merged = mergeLevelUps(this.pendingLevels);
+    const merged = mergeLevelUps(this.pendingLevels, this.levels);
     this.pendingLevels = [];
     const milestones = merged.filter((x) => isMilestone(x, this.levels));
     const first = milestones[0];

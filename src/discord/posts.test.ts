@@ -213,10 +213,13 @@ describe('MainPosts merge and recap from the events table', () => {
     expect(sent).toHaveLength(1);
   });
 
-  test('a merged post thanks the player who reached the highest level, and a quest post thanks its player', async () => {
+  test('a merged post thanks the player who passed the milestone, and a quest post thanks its player', async () => {
     const up = (from: number, level: number, by?: string) => ({ kind: 'level_up' as const, skill: 'Mining', from, level, ...(by ? { by } : {}) });
     expect(mergeLevelUps([up(8, 9, 'Robin'), up(9, 10, 'Sam')])).toEqual([up(8, 10, 'Sam')]);
     expect(mergeLevelUps([up(8, 9, 'Robin'), up(9, 10)])[0]).not.toHaveProperty('by');
+    // Robin passed level 10. The levels after it do not take the thanks away.
+    expect(mergeLevelUps([up(7, 11, 'Robin'), up(11, 20, 'Sam')])).toEqual([up(7, 20, 'Robin')]);
+    expect(mergeLevelUps([up(24, 26, 'Robin'), up(26, 51, 'Sam')])).toEqual([up(24, 51, 'Sam')]);
     expect(postText({ kind: 'quest', name: 'Biohazard' })).toBe('📜🎉 Quest complete: **Biohazard**! Nice work, team!');
     expect(postText({ kind: 'quest', by: '@everyone' })).toBe('📜🎉 Quest complete! Another one for the quest log. Thanks to @\u200beveryone.');
     expect(postText({ kind: 'quest' })).toEndWith('Nice work, team!');
