@@ -914,6 +914,35 @@ describe('the message of a request across stops and restarts', () => {
     }
   });
 
+  test('the word of an operator who took a request out of the queue comes later when Discord did not take it', async () => {
+    const t0 = Date.now();
+    const role = '323456789012345678';
+    const a = boot(':memory:', 'a', { operatorRoleId: role });
+    const send = a.channel.send.bind(a.channel) as unknown as (p: unknown) => Promise<unknown>;
+    let down = true;
+    Object.assign(a.channel, { send: async (p: unknown) => { if (down) throw new Error('getaddrinfo ENOTFOUND discord.com'); return send(p); } });
+    a.db.setPaused(a.guildName, true);
+    const id = ask(a.db, a.guildName);
+    const guild = await a.start();
+    try {
+      await guild.onCommand({
+        commandName: 'cancel', user: { id: 'op', username: 'op' }, member: { displayName: 'op', roles: [role] },
+        options: { getString: () => null, getInteger: () => id, getBoolean: () => null }, reply: async () => {},
+      } as unknown as ChatInputCommandInteraction);
+      await Bun.sleep(5);
+      expect(a.said).toEqual([]);
+      down = false;
+      setSystemTime(new Date(t0 + 61_000));
+      guild.tick();
+      await waitFor(() => a.said.length > 0, 'the word of the operator');
+      expect(a.said).toEqual([{ id: expect.any(String), text: '**Not started** (from sam): chop 20 oak logs\nAn operator took this request out of the queue.', buttons: ['Try again'] }]);
+    } finally {
+      setSystemTime();
+      await guild.stop();
+      a.db.close();
+    }
+  });
+
   test('a Discord error during the repair is only logged, and the request goes on', async () => {
     const a = boot(':memory:', 'a', { betaCreate: endless });
     const id = ask(a.db, a.guildName);

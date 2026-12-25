@@ -156,5 +156,7 @@ export interface GuildContext {
   settle?(): void;
   /** Discord did not take a change: the executor tries it again a minute later. */
   retryLater?(): void;
+  /** Discord did not take the word about the end of this waiting row: it comes later, as a result. */
+  lateResult?(row: number, request: number): void;
   runNext(budgetSnap?: BudgetStatus, paused?: boolean): void;
 }

@@ -21,6 +21,7 @@ export type Ended = { stopping: string } | { said: string };
 const answer = (e: Ended | null): string =>
   !e ? 'That request already ended.' : 'stopping' in e ? `Okay, I am stopping ${e.stopping}` : e.said;
 const NOT_STARTED = 'Okay, I will not start what you just sent me.';
+const TAKEN_OUT = 'An operator took this request out of the queue.';
 
 /** What a player asked for and that has no row yet. */
 interface NoRowYet {
@@ -88,7 +89,7 @@ export function createStopper(ctx: GuildContext, { endOffers, takeBack, dropConf
     if (!(isRequest(row) && (own || who.operator)) && !(row.wake === 'timer' && who.operator)) return null;
     const request = row.wake === 'continue' ? requestOf(row) : null;
     const lost = request === null ? [] : endNextSteps(ctx, { ...by(who), request });
-    if (!lost.length && !cancelWaiting(ctx, row.id)) return null;
+    if (!lost.length && !cancelWaiting(ctx, row.id, own || row.wake !== 'instruction' ? undefined : TAKEN_OUT)) return null;
     ctx.instructionHistory?.delete(row.id);
     log(`instruction ${row.id} cancelled by ${own ? 'its player' : 'an operator'}`);
     void ctx.card?.update();
@@ -104,10 +105,13 @@ export function createStopper(ctx: GuildContext, { endOffers, takeBack, dropConf
   function removeQuietly(row: InstructionRow | null, who: Who): string | null {
     const said = removeWaiting(row, who);
     if (!said || row?.wake !== 'instruction' || isOwn(row, who)) return said;
-    const note = { content: cleanUntrusted(`${requestHead(ctx, 'Stopped', row)}\nAn operator took this request out of the queue.`), allowedMentions: { parse: [] as [] } };
+    const note = { content: cleanUntrusted(`${requestHead(ctx, 'Stopped', row)}\n${TAKEN_OUT}`), allowedMentions: { parse: [] as [] } };
     const answers = db.messageIdOf(row.id);
     const reply = answers ? { reply: { messageReference: answers, failIfNotExists: false } } : {};
-    void ctx.channel?.send(callPlayer(ctx, row.id, note) ?? { ...note, ...reply }).catch(err => log(`send failed: ${errText(err)}`));
+    void ctx.channel?.send(callPlayer(ctx, row.id, note) ?? { ...note, ...reply }).catch(err => {
+      log(`send failed: ${errText(err)}`);
+      ctx.lateResult?.(row.id, row.id);
+    });
     return said;
   }
 

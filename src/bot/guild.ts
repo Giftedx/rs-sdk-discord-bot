@@ -458,6 +458,7 @@ export async function startGuild(sh: Shared, g: GuildConfig) {
   ctx.runNext = executor.runNext;
   ctx.settle = () => { void executor.settle(); };
   ctx.retryLater = executor.retryLater;
+  ctx.lateResult = executor.lateResult;
 
   /** `ended`: the player request that this note ends. */
   const sendNote = (content: string, ended?: { row: number; request: number }) => {
