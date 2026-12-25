@@ -1,6 +1,6 @@
 // Per-guild instruction queue runner: claims the next waiting row, drives runInstruction(),
 // updates the Discord progress message, renders the receipt/show cards, and handles shutdown requeue.
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, type AttachmentBuilder, type TextChannel } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, type AttachmentBuilder, type Message, type TextChannel } from 'discord.js';
 import { withTurnTimeout } from '../agent/api-errors';
 import { runInstruction, TIME_LIMIT_SUMMARY, type AgentDeps, type AgentJobResult, type InstructionResult } from '../agent/loop';
 import { inferCategory } from '../agent/script-similarity';
@@ -889,6 +889,69 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     } catch { /* The next tick tries again. */ }
   }
 
+  /** A run of a row, from its start to its result. */
+  interface Run {
+    row: InstructionRow;
+    ch: TextChannel;
+    cur: RunningInstruction;
+    wake: WakeKind;
+    /** The request and the step, when the row goes on with a request. */
+    chainIn: ContinuationChain | null;
+    /** The request of a player, or a step of one. Only these keep an outcome and get buttons. */
+    played: boolean;
+    /** The "Working on" message, and the changes to it that are on their way. */
+    msg: Message | null;
+    edits(): Promise<unknown>;
+    /** The account, the dialogue and the goal before the first action. */
+    startState: ReturnType<typeof eventState>;
+    dialogueStart: Pick<BotWorldState, 'tick' | 'revision'> | null;
+    startGoal: ReturnType<typeof ctx.goalProgress>;
+    startGoalMet: boolean;
+  }
+  type End = Awaited<ReturnType<typeof saveResult>>;
+
+  /** Keeps a map of the walk on the "Working on" message until stop(). `edit` is its last change. */
+  function showRoute(msg: Message, cur: RunningInstruction): { edit: Promise<unknown>; stop: () => void } {
+    const map = { edit: Promise.resolve() as Promise<unknown>, stop: () => {} };
+    if (!cfg.cards || !cfg.gameBanner || !ctx.art) return map;
+    const { row, abort } = cur;
+    const listeners = ctx.art.routeListeners;
+    const clock = ctx.now ?? Date.now;
+    let next = clock() + 10_000;
+    let busy = false;
+    let shown = '';
+    const active = () => ctx.current === cur && cur.agent && !ctx.stopping && !abort.signal.aborted;
+    listeners.set(guildCfg.name, async route => {
+      if (!active() || busy || route.instruction !== row.id || clock() < next) return;
+      const end = route.points.at(-1);
+      const key = JSON.stringify(route.points);
+      if (!end || key === shown || (route.points.length < 2 && !shown)) return;
+      busy = true;
+      next = clock() + 10_000;
+      try {
+        const png = route.points.length > 1
+          ? await ctx.cardSemaphore.acquire(() => renderRouteMap(route.points.slice()))
+          : null;
+        const latest = ctx.art?.routes.get(guildCfg.name);
+        const player = ctx.freshState()?.player;
+        if (!active() || !player || latest?.points !== route.points || player.level !== end.level ||
+          Math.max(Math.abs(player.worldX - end.x), Math.abs(player.worldZ - end.z)) > 4) return;
+        // Only change the attachment. The progress text and Stop button stay in place.
+        const files = png ? [pictureFile(png, 'route.png', 'Map of the way that the account walked for this request.')] : [];
+        map.edit = msg.edit({ attachments: [], files, allowedMentions: { parse: [] } });
+        await map.edit;
+        shown = png ? key : '';
+      } catch {
+        log('Cannot update the map on the progress message.');
+      } finally {
+        busy = false;
+      }
+    });
+    map.stop = () => { listeners.delete(guildCfg.name); };
+    return map;
+  }
+
+  /** One row: its "Working on" message, the work of the AI, then the saved result and its message. */
   async function runOne(row: InstructionRow, ch: TextChannel): Promise<void> {
     const abort = new AbortController();
     const startedAt = Date.now();
@@ -907,7 +970,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     ctx.pendingAlerts.length = 0;
     let backstop: ReturnType<typeof setTimeout> | null = null;
     let editTimer: ReturnType<typeof setTimeout> | null = null;
-    let stopMap: (() => void) | undefined;
+    let map: ReturnType<typeof showRoute> | undefined;
     let isReview = false;
     try {
       const wake = (WAKE_KINDS as readonly string[]).includes(row.wake) ? (row.wake as WakeKind) : 'instruction';
@@ -916,6 +979,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       const original = chainIn ? db.getInstruction(chainIn.rootId) : null;
       const validRoot = original && original.guild === row.guild && original.wake === 'instruction'
         && original.userId === row.userId && original.status === 'done';
+      const played = wake === 'instruction' || !!validRoot;
       if (chainIn && validRoot) {
         chainIn.request = original.text;
         row.text = continuationText(chainIn);
@@ -962,42 +1026,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       }
 
       let pendingEdit: Promise<unknown> = Promise.resolve();
-      let pendingMap: Promise<unknown> = Promise.resolve();
-      if (msg && cfg.cards && cfg.gameBanner && ctx.art) {
-        const listeners = ctx.art.routeListeners;
-        const clock = ctx.now ?? Date.now;
-        let next = clock() + 10_000;
-        let busy = false;
-        let shown = '';
-        const active = () => ctx.current === cur && cur.agent && !ctx.stopping && !abort.signal.aborted;
-        listeners.set(guildCfg.name, async route => {
-          if (!active() || busy || route.instruction !== row.id || clock() < next) return;
-          const end = route.points.at(-1);
-          const key = JSON.stringify(route.points);
-          if (!end || key === shown || (route.points.length < 2 && !shown)) return;
-          busy = true;
-          next = clock() + 10_000;
-          try {
-            const png = route.points.length > 1
-              ? await ctx.cardSemaphore.acquire(() => renderRouteMap(route.points.slice()))
-              : null;
-            const latest = ctx.art?.routes.get(guildCfg.name);
-            const player = ctx.freshState()?.player;
-            if (!active() || !player || latest?.points !== route.points || player.level !== end.level ||
-              Math.max(Math.abs(player.worldX - end.x), Math.abs(player.worldZ - end.z)) > 4) return;
-            // Only change the attachment. The progress text and Stop button stay in place.
-            const files = png ? [pictureFile(png, 'route.png', 'Map of the way that the account walked for this request.')] : [];
-            pendingMap = msg.edit({ attachments: [], files, allowedMentions: { parse: [] } });
-            await pendingMap;
-            shown = png ? key : '';
-          } catch {
-            log('Cannot update the map on the progress message.');
-          } finally {
-            busy = false;
-          }
-        });
-        stopMap = () => listeners.delete(guildCfg.name);
-      }
+      if (msg) map = showRoute(msg, cur);
       const scheduleEdit = () => {
         if (editTimer || !msg || ctx.stopping) return;
         editTimer = setTimeout(() => {
@@ -1061,190 +1090,19 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         return;
       }
       if (result.stopReason === 'aborted') result.summary = stoppedSummary(cur);
-      // The quest list goes first: it records a quest that the last action finished.
-      const questList = isReview ? null : await bounded(ctx.quests.sync(), QUEST_LIST_MS);
-      // One observation for the persisted outcome, channel reply, receipt and event.
-      const fresh = !isReview ? ctx.freshState() : null;
-      const endState = fresh ? eventState(fresh) : null;
-      observeBank(cur.bank, fresh);
-      ctx.deeds.observe(fresh, cur);
-      cur.xp = xpBetween(startState, endState);
-      const rootId = chainIn?.rootId ?? row.id;
-      // A player can take an ended request further, and a restart can cut a request. The work from before counts,
-      // and when its counts are lost a low count proves nothing.
-      const resumed = chainIn ? null : db.resumedFrom(row.id);
-      const earlier = chainProgress.get(rootId) ?? (resumed && chainProgress.get(resumed.rootId))
-        ?? (chainIn || resumed || row.startedAt !== null ? { gained: {}, banked: {}, partial: true } : undefined);
-      let proof: Finding[] = [];
-      if ((wake === 'instruction' || validRoot) && result.stopReason === 'finished' && (result.finishStatus === 'done' || result.finishStatus === 'unverified')) {
-        const verdict = judgeRequest(chainIn?.request ?? row.text, cur, startState, endState,
-          {
-            count: () => Math.max(db.requestQuests(guildCfg.name, rootId, row.id), cur.questCompletions?.length ?? 0),
-            state: name => ctx.quests.state(name, !!questList),
-          },
-          result, earlier);
-        proof = verdict.proof;
-        if (verdict.correction) Object.assign(result, verdict.correction);
-      }
-      if (wake === 'instruction' || validRoot) {
-        chainProgress.delete(rootId);
-        chainProgress.set(rootId, addStepProgress(earlier, cur));
-        if (chainProgress.size > MAX_CHAIN_PROGRESS) chainProgress.delete(chainProgress.keys().next().value!);
-      }
-      // A crash must not leave a finished step without its promised next step.
-      const { cont, outcome, ended } = db.raw.transaction(() => {
-        db.finishInstruction(row.id, result.stopReason === 'aborted' ? 'stopped' : 'done', result.summary.slice(0, 2_000), result.usd);
-        const cont = queueContinuation(row, wake, result, chainIn);
-        const outcome = result.stopReason !== 'finished' ? result.stopReason
-          : result.finishStatus === 'more' ? (cont.next ? 'continuing' : 'incomplete')
-          : result.finishStatus === 'done' ? 'finished' : result.finishStatus ?? 'unverified';
-        const ended = endedOf(outcome);
-        if (wake === 'instruction' || validRoot) db.saveRequestOutcome(row.id, rootId, ended);
-        if ((wake === 'instruction' || validRoot) && (ended === 'done' || ended === 'unverified') && !inStory(rootId)) {
-          db.addFeat(guildCfg.name, { kind: 'request' }, playerOf(row));
-        }
-        return { cont, outcome, ended };
-      })();
+      const run: Run = {
+        row, ch, cur, wake, chainIn, played, msg, edits: () => Promise.allSettled([pendingEdit, map?.edit]),
+        startState, dialogueStart, startGoal, startGoalMet,
+      };
+      const end = await saveResult(run, result);
       if (isReview) {
         const snippet = capCodePoints(cleanUntrusted(result.summary).replace(/\s+/g, ' ').trim(), 240);
-        ctx.advLog?.add(`📝 ${WAKE_LABELS.review} (${ended}): ${snippet || 'Done.'}`);
+        ctx.advLog?.add(`📝 ${WAKE_LABELS.review} (${end.ended}): ${snippet || 'Done.'}`);
         return;
       }
-
-      if (fresh) ctx.rememberSeen(fresh);
-      ctx.lastReceipt = buildReceipt({
-        by: wake === 'instruction' || wake === 'continue' ? row.user : WAKE_LABELS[wake],
-        ended,
-        instruction: rowDisplayText(row),
-        summary: result.summary,
-        turns: result.turns,
-        costUsd: result.usd,
-        durationMs: Date.now() - startedAt,
-        changes: receiptChanges(startState, endState, cur.bank),
-      }, clean);
-
-      const facts = proof.map(p => ({ state: p.state, text: capCodePoints(clean(p.text), 160) })).filter(p => hasVisible(p.text));
-      // The receipt has five lines. The last one shows a doubt, so a cut list never looks like full proof.
-      if (facts.length > 5) facts.splice(4, Infinity, facts.slice(4).find(p => p.state !== 'yes') ?? facts[4]!);
-      if (facts.length) {
-        ctx.lastReceipt.proof = facts;
-        // The strip under the report shows these lines, so the report does not repeat them.
-        const report = ctx.lastReceipt.summary.split('\n').filter(l => !facts.some(p => p.text === l.trim())).join('\n');
-        if (hasVisible(report)) ctx.lastReceipt.summary = report;
-      }
-
-      if (cur.questCompletions?.length) {
-        // Only publish catalog names. The ledger may also hold an unrecognised model suggestion.
-        const entries = questsData({ finished: cur.questCompletions.map(name => ({ name, at: 0 })) }, 0).completed;
-        const known = entries.filter(q => q.qp !== undefined).slice(0, 3);
-        if (known.length) ctx.lastReceipt.questCompletions = known;
-      }
-
-      const drawPictures = async (receiptData: NonNullable<typeof ctx.lastReceipt>): Promise<{ files: AttachmentBuilder[]; onCard: boolean }> => {
-        if (cfg.cards && fresh?.equipment && link.tabStatus() === 'in_game') {
-          const hat = fresh.equipment.find(item => item.slot === 0);
-          const head = await bounded(equippedHead(ctx, hat?.id), 750);
-          if (head) receiptData.chathead = head;
-        }
-
-        // O5 + O6: Stop frame polling before rendering cards; in split mode use frame: 'latest' when fresh
-        // so PNG bytes do not round-trip through the bot process.
-        const files: AttachmentBuilder[] = [];
-        const latest = link.latestFrame();
-        const latestValid = latest && Date.now() - latest.at < FRAME_FRESH_MS && isCardFrame(latest.png) ? latest.png : null;
-        let shot: Uint8Array | null = null;
-        let receiptPng: Uint8Array | null = null;
-        let viewEmbedded = false;
-
-        const receiptSubject: CardSubject = { kind: 'instruction_done', instruction: rowDisplayText(row), outcome: result.summary };
-        if (cfg.cards && ctx.splitMode && latestValid) {
-          cur.framesStopped = true;
-          link.stopFrames();
-          receiptPng = await ctx.draw(receiptSubject, 'latest').catch(err => { log(`receipt card not drawn: ${errText(err)}`); return null; });
-          if (receiptPng) {
-            viewEmbedded = true;
-          } else {
-            shot = latestValid ?? (await link.frame()) ?? result.lastFrame;
-          }
-        } else {
-          shot = (await link.frame()) ?? result.lastFrame;
-          cur.framesStopped = true;
-          link.stopFrames();
-          const view = shot && isCardFrame(shot) ? shot : null;
-          if (cfg.cards) {
-            receiptPng = await ctx.draw(receiptSubject, view).catch(err => { log(`receipt card not drawn: ${errText(err)}`); return null; });
-            if (receiptPng && view) viewEmbedded = true;
-          }
-        }
-
-        if (receiptPng) files.push(pictureFile(receiptPng, 'receipt.png', cleanUntrusted(`Receipt card. ${RECEIPT_LABELS[ended]}: ${rowDisplayText(row)}. ${result.summary}`)));
-        if (!viewEmbedded && shot) files.push(pictureFile(shot, 'frame.png', 'The game view at the end of this request.'));
-
-        const showKind = cfg.cards && wake === 'instruction' && (ended === 'done' || ended === 'reply') ? showCardKind(row.text) : null;
-        const shown = showKind && showKind !== 'frame' ? ctx.infoCard(showKind) : null;
-        if (showKind && showKind !== 'frame' && !shown) log(`${showKind} card: no data to draw`);
-        if (shown) {
-          const infoPng = await drawInspection(ctx, shown);
-          if (infoPng) files.push(pictureFile(infoPng, inspectionFilename(shown.req.kind, infoPng), cleanUntrusted(shown.facts)));
-        }
-
-        if (cfg.cards && fresh && dialogueStart && (wake === 'instruction' || wake === 'continue') && showKind !== 'dialogue') {
-          const data = dialogueData(fresh, clean, dialogueStart);
-          if (data) {
-            if (receiptData.chathead) data.chathead = receiptData.chathead;
-            const page = await drawInspection(ctx, { req: { kind: 'dialogue', data }, facts: '' });
-            if (page) files.push(pictureFile(page, inspectionFilename('dialogue', page), 'The words of the NPC in this request.'));
-          }
-        }
-        return { files, onCard: receiptPng !== null };
-      };
-      // The result is saved. When the bot stops, or a picture fails, the channel gets it as plain text.
-      const drawn = ctx.stopping ? undefined : await untilStop(drawPictures(ctx.lastReceipt)
-        .catch(err => { log(`pictures not drawn: ${errText(err)}`); return undefined; }));
-      const { files, onCard } = drawn ?? { files: [], onCard: false };
-      const cleanedSummary = cleanUntrusted(result.summary);
-      // A blocked end asks the players something: its summary is in the text, not only on the card.
-      const fullOnCard = onCard && (ended === 'done' || ended === 'reply' || ended === 'continuing') && cleanedSummary.length <= RECEIPT_SUMMARY_MAX && receiptLines(cleanedSummary) <= RECEIPT_LINES_MAX;
-      const head = requestHead(ctx, RECEIPT_LABELS[ended], { ...row, wake });
-      const b = budget.status();
-      const cost = fullOnCard ? '' : `${result.turns} turn${result.turns === 1 ? '' : 's'}, $${result.usd.toFixed(2)} · `;
-      const spendLine = cfg.showSpend && `-# ${cost}$${b.periodSpentUsd.toFixed(2)} of $${b.monthlyCapUsd.toFixed(2)} spent this period`;
-      const text = [head, !fullOnCard && result.summary, spendLine, continuationNote(cont)].filter(Boolean).join('\n');
-      // Without a card the facts go in the text.
-      const factLine = !onCard && facts.length ? '\n-# ' + facts.map(p => `${PROOF_MARK[p.state]} ${p.text}`).join(' · ') : '';
-      const highlights = ctx.art?.highlights(ctx.lastReceipt);
-      const content = cleanUntrusted(text + factLine);
-      const extra = highlights ? cleanUntrusted(highlights) : '';
-      const played = wake === 'instruction' || validRoot;
-      // A refused request has no button, and an idea must never cost the player the result.
-      let components: ReturnType<typeof resultRow> = [];
-      try {
-        if (played) components = resultRow(row.id, result.stopReason === 'refusal' ? 'reply' : ended, nextIdeas(ctx.ideaFacts(), 2, chainIn?.request ?? row.text));
-      } catch (err) {
-        log(`no next moves for #${row.id}: ${errText(err)}`);
-      }
-      const done = {
-        content: extra && content.length + extra.length < DISCORD_MAX ? content + '\n' + extra : content,
-        components, files, allowedMentions: { parse: [] as [] },
-      };
-      await untilStop(Promise.allSettled([pendingEdit, pendingMap]));
-      const receiptId = await deliverResult(msg, ch, done, log);
-      if (receiptId) resultShown(ctx, row.id, receiptId);
-      ctx.emit(receiptEvent(rowDisplayText(row), `${outcome}: ${result.summary}`, clean), true, wake === 'instruction' || wake === 'continue' ? row.user : undefined);
-      const endGoal = ctx.goalProgress();
-      if (
-        !ctx.stopping
-        && endGoal
-        && endGoal.spec.autopilot === null
-        && endGoal.progress?.met
-        && endGoal.spec.startedAt !== lastCelebratedGoalStartedAt
-        && !(startGoal && startGoal.spec.startedAt === endGoal.spec.startedAt && startGoalMet)
-      ) {
-        lastCelebratedGoalStartedAt = endGoal.spec.startedAt;
-        await celebrate(endGoal.spec, endGoal.progress, 0).catch(err => log(`goal celebration failed: ${errText(err)}`));
-      }
+      await showResult(run, result, end);
     } finally {
-      stopMap?.();
+      map?.stop();
       if (backstop) clearTimeout(backstop);
       if (editTimer) clearTimeout(editTimer);
       if (link.framesActive()) link.stopFrames();
@@ -1261,6 +1119,197 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
         try { ctx.runTick(); } catch (err) { log(`tick after instruction failed: ${errText(err)}`); }
         runNext();
       }
+    }
+  }
+
+  /** Judges a result by what the game shows, and saves it together with its next step. */
+  async function saveResult({ row, cur, wake, chainIn, played, startState }: Run, result: InstructionResult) {
+    const isReview = wake === 'review';
+    // The quest list goes first: it records a quest that the last action finished.
+    const questList = isReview ? null : await bounded(ctx.quests.sync(), QUEST_LIST_MS);
+    // One observation for the persisted outcome, channel reply, receipt and event.
+    const fresh = !isReview ? ctx.freshState() : null;
+    const endState = fresh ? eventState(fresh) : null;
+    observeBank(cur.bank, fresh);
+    ctx.deeds.observe(fresh, cur);
+    cur.xp = xpBetween(startState, endState);
+    const rootId = chainIn?.rootId ?? row.id;
+    // A player can take an ended request further, and a restart can cut a request. The work from before counts,
+    // and when its counts are lost a low count proves nothing.
+    const resumed = chainIn ? null : db.resumedFrom(row.id);
+    const earlier = chainProgress.get(rootId) ?? (resumed && chainProgress.get(resumed.rootId))
+      ?? (chainIn || resumed || row.startedAt !== null ? { gained: {}, banked: {}, partial: true } : undefined);
+    let proof: Finding[] = [];
+    if (played && result.stopReason === 'finished' && (result.finishStatus === 'done' || result.finishStatus === 'unverified')) {
+      const verdict = judgeRequest(chainIn?.request ?? row.text, cur, startState, endState,
+        {
+          count: () => Math.max(db.requestQuests(guildCfg.name, rootId, row.id), cur.questCompletions?.length ?? 0),
+          state: name => ctx.quests.state(name, !!questList),
+        },
+        result, earlier);
+      proof = verdict.proof;
+      if (verdict.correction) Object.assign(result, verdict.correction);
+    }
+    if (played) {
+      chainProgress.delete(rootId);
+      chainProgress.set(rootId, addStepProgress(earlier, cur));
+      if (chainProgress.size > MAX_CHAIN_PROGRESS) chainProgress.delete(chainProgress.keys().next().value!);
+    }
+    // A crash must not leave a finished step without its promised next step.
+    const { cont, outcome, ended } = db.raw.transaction(() => {
+      db.finishInstruction(row.id, result.stopReason === 'aborted' ? 'stopped' : 'done', result.summary.slice(0, 2_000), result.usd);
+      const cont = queueContinuation(row, wake, result, chainIn);
+      const outcome = result.stopReason !== 'finished' ? result.stopReason
+        : result.finishStatus === 'more' ? (cont.next ? 'continuing' : 'incomplete')
+        : result.finishStatus === 'done' ? 'finished' : result.finishStatus ?? 'unverified';
+      const ended = endedOf(outcome);
+      if (played) db.saveRequestOutcome(row.id, rootId, ended);
+      if (played && (ended === 'done' || ended === 'unverified') && !inStory(rootId)) {
+        db.addFeat(guildCfg.name, { kind: 'request' }, playerOf(row));
+      }
+      return { cont, outcome, ended };
+    })();
+    return { fresh, endState, proof, cont, outcome, ended };
+  }
+
+  /** Draws the receipt card with the view of the game, and the cards that belong to the request. */
+  async function drawPictures(
+    { row, cur, wake, dialogueStart }: Run, result: InstructionResult, { fresh, ended }: End, receiptData: NonNullable<typeof ctx.lastReceipt>,
+  ): Promise<{ files: AttachmentBuilder[]; onCard: boolean }> {
+    if (cfg.cards && fresh?.equipment && link.tabStatus() === 'in_game') {
+      const hat = fresh.equipment.find(item => item.slot === 0);
+      const head = await bounded(equippedHead(ctx, hat?.id), 750);
+      if (head) receiptData.chathead = head;
+    }
+
+    // O5 + O6: Stop frame polling before rendering cards; in split mode use frame: 'latest' when fresh
+    // so PNG bytes do not round-trip through the bot process.
+    const files: AttachmentBuilder[] = [];
+    const latest = link.latestFrame();
+    const latestValid = latest && Date.now() - latest.at < FRAME_FRESH_MS && isCardFrame(latest.png) ? latest.png : null;
+    let shot: Uint8Array | null = null;
+    let receiptPng: Uint8Array | null = null;
+    let viewEmbedded = false;
+
+    const receiptSubject: CardSubject = { kind: 'instruction_done', instruction: rowDisplayText(row), outcome: result.summary };
+    if (cfg.cards && ctx.splitMode && latestValid) {
+      cur.framesStopped = true;
+      link.stopFrames();
+      receiptPng = await ctx.draw(receiptSubject, 'latest').catch(err => { log(`receipt card not drawn: ${errText(err)}`); return null; });
+      if (receiptPng) {
+        viewEmbedded = true;
+      } else {
+        shot = latestValid ?? (await link.frame()) ?? result.lastFrame;
+      }
+    } else {
+      shot = (await link.frame()) ?? result.lastFrame;
+      cur.framesStopped = true;
+      link.stopFrames();
+      const view = shot && isCardFrame(shot) ? shot : null;
+      if (cfg.cards) {
+        receiptPng = await ctx.draw(receiptSubject, view).catch(err => { log(`receipt card not drawn: ${errText(err)}`); return null; });
+        if (receiptPng && view) viewEmbedded = true;
+      }
+    }
+
+    if (receiptPng) files.push(pictureFile(receiptPng, 'receipt.png', cleanUntrusted(`Receipt card. ${RECEIPT_LABELS[ended]}: ${rowDisplayText(row)}. ${result.summary}`)));
+    if (!viewEmbedded && shot) files.push(pictureFile(shot, 'frame.png', 'The game view at the end of this request.'));
+
+    const showKind = cfg.cards && wake === 'instruction' && (ended === 'done' || ended === 'reply') ? showCardKind(row.text) : null;
+    const shown = showKind && showKind !== 'frame' ? ctx.infoCard(showKind) : null;
+    if (showKind && showKind !== 'frame' && !shown) log(`${showKind} card: no data to draw`);
+    if (shown) {
+      const infoPng = await drawInspection(ctx, shown);
+      if (infoPng) files.push(pictureFile(infoPng, inspectionFilename(shown.req.kind, infoPng), cleanUntrusted(shown.facts)));
+    }
+
+    if (cfg.cards && fresh && dialogueStart && (wake === 'instruction' || wake === 'continue') && showKind !== 'dialogue') {
+      const data = dialogueData(fresh, clean, dialogueStart);
+      if (data) {
+        if (receiptData.chathead) data.chathead = receiptData.chathead;
+        const page = await drawInspection(ctx, { req: { kind: 'dialogue', data }, facts: '' });
+        if (page) files.push(pictureFile(page, inspectionFilename('dialogue', page), 'The words of the NPC in this request.'));
+      }
+    }
+    return { files, onCard: receiptPng !== null };
+  }
+
+  /** Shows a saved result: the receipt, the text and the buttons in the message of the run, and the line in the log. */
+  async function showResult(run: Run, result: InstructionResult, end: End): Promise<void> {
+    const { row, ch, cur, wake, chainIn, played, msg, startState, startGoal, startGoalMet } = run;
+    const { fresh, endState, proof, cont, outcome, ended } = end;
+    if (fresh) ctx.rememberSeen(fresh);
+    ctx.lastReceipt = buildReceipt({
+      by: wake === 'instruction' || wake === 'continue' ? row.user : WAKE_LABELS[wake],
+      ended,
+      instruction: rowDisplayText(row),
+      summary: result.summary,
+      turns: result.turns,
+      costUsd: result.usd,
+      durationMs: Date.now() - cur.startedAt,
+      changes: receiptChanges(startState, endState, cur.bank),
+    }, clean);
+
+    const facts = proof.map(p => ({ state: p.state, text: capCodePoints(clean(p.text), 160) })).filter(p => hasVisible(p.text));
+    // The receipt has five lines. The last one shows a doubt, so a cut list never looks like full proof.
+    if (facts.length > 5) facts.splice(4, Infinity, facts.slice(4).find(p => p.state !== 'yes') ?? facts[4]!);
+    if (facts.length) {
+      ctx.lastReceipt.proof = facts;
+      // The strip under the report shows these lines, so the report does not repeat them.
+      const report = ctx.lastReceipt.summary.split('\n').filter(l => !facts.some(p => p.text === l.trim())).join('\n');
+      if (hasVisible(report)) ctx.lastReceipt.summary = report;
+    }
+
+    if (cur.questCompletions?.length) {
+      // Only publish catalog names. The ledger may also hold an unrecognised model suggestion.
+      const entries = questsData({ finished: cur.questCompletions.map(name => ({ name, at: 0 })) }, 0).completed;
+      const known = entries.filter(q => q.qp !== undefined).slice(0, 3);
+      if (known.length) ctx.lastReceipt.questCompletions = known;
+    }
+
+    // The result is saved. When the bot stops, or a picture fails, the channel gets it as plain text.
+    const drawn = ctx.stopping ? undefined : await untilStop(drawPictures(run, result, end, ctx.lastReceipt)
+      .catch(err => { log(`pictures not drawn: ${errText(err)}`); return undefined; }));
+    const { files, onCard } = drawn ?? { files: [], onCard: false };
+    const cleanedSummary = cleanUntrusted(result.summary);
+    // A blocked end asks the players something: its summary is in the text, not only on the card.
+    const fullOnCard = onCard && (ended === 'done' || ended === 'reply' || ended === 'continuing') && cleanedSummary.length <= RECEIPT_SUMMARY_MAX && receiptLines(cleanedSummary) <= RECEIPT_LINES_MAX;
+    const head = requestHead(ctx, RECEIPT_LABELS[ended], { ...row, wake });
+    const b = budget.status();
+    const cost = fullOnCard ? '' : `${result.turns} turn${result.turns === 1 ? '' : 's'}, $${result.usd.toFixed(2)} · `;
+    const spendLine = cfg.showSpend && `-# ${cost}$${b.periodSpentUsd.toFixed(2)} of $${b.monthlyCapUsd.toFixed(2)} spent this period`;
+    const text = [head, !fullOnCard && result.summary, spendLine, continuationNote(cont)].filter(Boolean).join('\n');
+    // Without a card the facts go in the text.
+    const factLine = !onCard && facts.length ? '\n-# ' + facts.map(p => `${PROOF_MARK[p.state]} ${p.text}`).join(' · ') : '';
+    const highlights = ctx.art?.highlights(ctx.lastReceipt);
+    const content = cleanUntrusted(text + factLine);
+    const extra = highlights ? cleanUntrusted(highlights) : '';
+    // A refused request has no button, and an idea must never cost the player the result.
+    let components: ReturnType<typeof resultRow> = [];
+    try {
+      if (played) components = resultRow(row.id, result.stopReason === 'refusal' ? 'reply' : ended, nextIdeas(ctx.ideaFacts(), 2, chainIn?.request ?? row.text));
+    } catch (err) {
+      log(`no next moves for #${row.id}: ${errText(err)}`);
+    }
+    const done = {
+      content: extra && content.length + extra.length < DISCORD_MAX ? content + '\n' + extra : content,
+      components, files, allowedMentions: { parse: [] as [] },
+    };
+    await untilStop(run.edits());
+    const receiptId = await deliverResult(msg, ch, done, log);
+    if (receiptId) resultShown(ctx, row.id, receiptId);
+    ctx.emit(receiptEvent(rowDisplayText(row), `${outcome}: ${result.summary}`, clean), true, wake === 'instruction' || wake === 'continue' ? row.user : undefined);
+    const endGoal = ctx.goalProgress();
+    if (
+      !ctx.stopping
+      && endGoal
+      && endGoal.spec.autopilot === null
+      && endGoal.progress?.met
+      && endGoal.spec.startedAt !== lastCelebratedGoalStartedAt
+      && !(startGoal && startGoal.spec.startedAt === endGoal.spec.startedAt && startGoalMet)
+    ) {
+      lastCelebratedGoalStartedAt = endGoal.spec.startedAt;
+      await celebrate(endGoal.spec, endGoal.progress, 0).catch(err => log(`goal celebration failed: ${errText(err)}`));
     }
   }
 
