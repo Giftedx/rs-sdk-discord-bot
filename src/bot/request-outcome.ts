@@ -356,7 +356,9 @@ function visit(target: string, f: Facts, last: boolean): Finding | null {
   // The map has a small place as a square of 24 tiles around its label, and of "Lumbridge castle" only the cellar. Right beside one, the bot cannot tell.
   const areas = areasNamed(words);
   const edge = stood(f, last, s => areas.some(a => inRects(s, a.rects.filter(([x1, , x2]) => x2 - x1 < 24), AT_BANK_TILES)));
-  return nameOnMap(areas, words) && !edge ? unknown('The account ended at ' + where + ', not at the place you asked for.') : null;
+  // Goblins are at more places than Goblin Village.
+  const creatures = /^the [a-z]+s$/.test(target);
+  return !creatures && !edge && nameOnMap(areas, words) ? unknown('The account ended at ' + where + ', not at the place you asked for.') : null;
 }
 
 const CAVE = '(?:dungeon|caves?|cellar|basement|sewers?|crypt|tunnels?|underground)';

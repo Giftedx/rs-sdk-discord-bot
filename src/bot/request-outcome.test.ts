@@ -789,8 +789,8 @@ describe('a request as players type it, and what the bot saw', () => {
       ['chop 5 logs in barbarian village', 'unverified', ['+ Logs +5', '? I did not see the account at work near Barbarian Village.'], [{ bag: axe }, { ...cut, at: [2552, 3566] }]],
       ['go to lumbridge', 'done', ['+ At Lumbridge Swamp'], [{}, { at: [3241, 3152] }]],
       ['go to the swamp', 'done', ['+ At Lumbridge Swamp'], [{}, { at: [3241, 3152] }]],
-      // The bot stands in the yard of the castle, and the map knows only its cellar. "The trees" are not the Tree Gnome Village.
-      ...['go to lumbridge castle', 'go to the castle', 'go to the trees'].map((request): Row => [request, 'unverified', [], [{}, { at: [3222, 3218] }]]),
+      // The bot stands in the yard of the castle, and the map knows only its cellar. "The trees" are not the Tree Gnome Village, and "the goblins" are not only in Goblin Village.
+      ...['go to lumbridge castle', 'go to the castle', 'go to the trees', 'go to the goblins'].map((request): Row => [request, 'unverified', [], [{}, { at: [3222, 3218] }]]),
       ['go to lumbridge castle', 'unverified', ['? The account ended at Varrock West (3185, 3440), not at the place you asked for.'], [{}, { at: V }]],
       ['go to varrock palace', 'unverified', [], [{}, { at: [3212, 3470] }]],
       ['go to the edgeville dungeon', 'unverified', ['? The account ended at Edgeville (3097, 3468), not at the place you asked for.'], [{}, { at: [3097, 3468] }]],
