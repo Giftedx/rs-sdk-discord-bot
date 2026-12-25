@@ -126,6 +126,12 @@ describe('createSubmitter', () => {
   });
 });
 
+test('createAdmission takes no request without a visible character', () => {
+  const admit = createAdmission({ max: 2, userCooldownMs: 30_000 });
+  for (const text of ['', ' \n ', '\u200b\u2060', '\u202e \ufeff']) expect([text, admit.check('u1', text, 0)]).toEqual([text, { ok: false, reason: 'empty' }]);
+  expect(admit.check('u1', '\u200bgo', 0).ok).toBe(true);
+});
+
 test('createAdmission skips only the cooldown for an answer', () => {
   const admit = createAdmission({ max: 2, userCooldownMs: 30_000, now: () => 1_000 });
   admit.commit('u1');

@@ -22,6 +22,7 @@ import { createStopper } from './stop';
 import { CALL_AFTER_MS } from './work-message';
 import { createGuildExecutor, formatScriptsCatalog, lastInstructionText, scriptEffect, scriptSnapshot, wakeContextText } from './executor';
 import type { GuildContext } from './guild-context';
+import { endNextSteps } from './next-steps';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 
 const dirs: string[] = [];
@@ -1958,6 +1959,42 @@ describe('continue mode', () => {
       expect(step!.text).toStartWith('**Unsuccessful** (continuing for alice): do 9 quests (step 1 of 6)');
       // Only the newest result offers ideas.
       expect(step!.buttons).toEqual(['Try again', expect.any(String), expect.any(String), 'What next?']);
+    } finally {
+      await executor.stopRunning();
+      db.close();
+    }
+  });
+
+  test('a next step that is cancelled while the pictures are drawn leaves no promise in the result', async () => {
+    const { ctx, db } = stepContext(async () => finishReply({ summary: 'I cut 40 logs.', status: 'more' }));
+    const { shown } = liveChannel(ctx);
+    // The result has no message yet that the stop could change.
+    ctx.link.frame = async () => { endNextSteps(ctx, { summary: 'Stopped by a player.', why: 'Stopped by Sam.' }); return null; };
+    const executor = createGuildExecutor(ctx);
+    db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'cut 100 logs', 'instruction', { userId: 'u-alice' });
+    try {
+      executor.runNext();
+      await settle(db, ctx);
+      expect([...shown.values()]).toEqual([{ text: '**Stopped** (from alice): cut 100 logs\nI cut 40 logs.\n-# The next step was cancelled.', buttons: ['Continue'] }]);
+    } finally {
+      await executor.stopRunning();
+      db.close();
+    }
+  });
+
+  test('a long report keeps the lines under it: the next step, or why there is none', async () => {
+    const { ctx, db } = stepContext(async () => finishReply({ summary: 'I cut a log. '.repeat(300), status: 'more' }));
+    ctx.cfg.continueMaxSteps = 2;
+    const { shown } = liveChannel(ctx);
+    const executor = createGuildExecutor(ctx);
+    db.enqueueInstruction(ctx.guildCfg.name, 'alice', 'cut 900 logs', 'instruction', { userId: 'u-alice' });
+    try {
+      executor.runNext();
+      await settle(db, ctx);
+      await Bun.sleep(5);
+      const texts = [...shown.values()].map(m => m.text);
+      expect(texts[0]).toEndWith('\n[... cut ...]\n-# More to do: this request goes on below.');
+      expect(texts.at(-1)).toEndWith('\n[... cut ...]\n-# More is left, but I stop here: the limit of 2 steps for one request is reached. Say "continue" to go on.');
     } finally {
       await executor.stopRunning();
       db.close();

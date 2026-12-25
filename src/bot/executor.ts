@@ -35,7 +35,7 @@ import { drawInspection, equippedHead, inspectionFilename } from './inspection-a
 import { progressText } from './progress-text';
 import { playerName, playerOf } from './story';
 import { nextIdeas, resultRow, STOP_BTN_PREFIX } from './next-moves';
-import { endNextSteps, promiseLine, refreshResult, requestOf } from './next-steps';
+import { endNextSteps, promiseLine, refreshResult, requestOf, resultText } from './next-steps';
 import { addStepProgress, judgeRequest, xpBetween, type Finding, type StepProgress } from './request-outcome';
 import {
   buildReceipt, endedOf, observeBank, receiptChanges, receiptEvent, RECEIPT_LABELS, RECEIPT_LINES_MAX, RECEIPT_SUMMARY_MAX, receiptLines, tabLine, WAKE_LABELS, wakeLabel, type Ended,
@@ -1319,11 +1319,11 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     const b = budget.status();
     const cost = fullOnCard ? '' : `${result.turns} turn${result.turns === 1 ? '' : 's'}, $${result.usd.toFixed(2)} · `;
     const spendLine = cfg.showSpend && `-# ${cost}$${b.periodSpentUsd.toFixed(2)} of $${b.monthlyCapUsd.toFixed(2)} spent this period`;
-    const text = [head, !fullOnCard && result.summary, spendLine, continuationNote(cont)].filter(Boolean).join('\n');
     // Without a card the facts go in the text.
-    const factLine = !onCard && facts.length ? '\n-# ' + facts.map(p => `${PROOF_MARK[p.state]} ${p.text}`).join(' · ') : '';
+    const factLine = !onCard && facts.length > 0 && '-# ' + facts.map(p => `${PROOF_MARK[p.state]} ${p.text}`).join(' · ');
     const highlights = ctx.art?.highlights(ctx.lastReceipt);
-    const content = cleanUntrusted(text + factLine);
+    const content = resultText(ctx, [head, !fullOnCard && result.summary].filter(Boolean).join('\n'),
+      [spendLine, continuationNote(cont), factLine].filter(Boolean).join('\n'));
     const extra = highlights ? cleanUntrusted(highlights) : '';
     // A refused request has no button, and an idea must never cost the player the result.
     let components: ReturnType<typeof resultRow> = [];
@@ -1342,8 +1342,8 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     const call = over ? callPlayer(ctx, chainIn?.rootId ?? row.id, done) : null;
     const called = call && await ch.send(call).then(m => m.id, err => { log(`the player was not called: ${errText(err)}`); });
     showed(row, called || await deliverResult(msg, ch, done, log));
-    // A stop during the drawing ended the next step, and this result still promises it.
-    if (ended === 'continuing' && db.requestOutcome(row.id) === 'stopped') void refreshResult(ctx, row.id);
+    // A stop or a pause that cancelled the next step while the pictures were drawn found no message to change.
+    if (played && db.requestOutcome(row.id) !== ended) await refreshResult(ctx, row.id);
     ctx.emit(receiptEvent(rowDisplayText(row), `${outcome}: ${result.summary}`, clean), true, wake === 'instruction' || wake === 'continue' ? row.user : undefined);
     const endGoal = ctx.goalProgress();
     if (

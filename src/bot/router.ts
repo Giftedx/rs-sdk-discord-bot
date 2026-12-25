@@ -39,7 +39,7 @@ import {
 import { endNextSteps, requestOf } from './next-steps';
 import { friendlyTabNote, RECEIPT_LABELS, restingCardNote, type CardRequest, type Ended } from './receipt';
 import { createAnswerer } from './questions';
-import { createStopper, requestWords, type Who } from './stop';
+import { createStopper, requestWords, visibleName, type Who } from './stop';
 import { ADMIT_TEXT, CANCEL_INST_PREFIX, CONFIRM_INST_PREFIX, createSubmitter, MAX_INSTRUCTION_CHARS, type PlayerRequest, type RefusalReason, type Submitted } from './submit';
 
 export { ADMIT_TEXT, CANCEL_INST_PREFIX, CONFIRM_INST_PREFIX, createAdmission, DEFAULT_MAX_QUEUED_PER_USER, MAX_INSTRUCTION_CHARS } from './submit';
@@ -334,7 +334,7 @@ export function createGuildRouter(ctx: GuildContext) {
   /** The member as the one who stops or cancels something. */
   function whoIs(member: RoleCheckMember, user: { id: string; username?: string } | undefined): Who {
     const name = clean((member as { displayName?: string } | null)?.displayName ?? user?.username ?? '');
-    return { id: user?.id ?? '', name: hasVisible(name) ? name : 'a player', operator: canOperate(member) };
+    return { id: user?.id ?? '', name: visibleName(name), operator: canOperate(member) };
   }
 
   /** The requester, who takes the request back through its message. */
@@ -498,7 +498,7 @@ export function createGuildRouter(ctx: GuildContext) {
   }
 
   /** The player behind a request or its next step. Work that the bot gave itself has none. */
-  const byPlayer = (r: InstructionRow): string => r.wake === 'instruction' || r.wake === 'continue' ? ` — by ${clean(r.user)}` : '';
+  const byPlayer = (r: InstructionRow): string => r.wake === 'instruction' || r.wake === 'continue' ? ` — by ${visibleName(clean(r.user))}` : '';
 
   /** The place, the words and the votes of each row that waits. The caller caps it. */
   const queueLines = (waiting: InstructionRow[]): string[] => waiting.map((w, i) => {
@@ -1393,7 +1393,8 @@ export function createGuildRouter(ctx: GuildContext) {
 
   async function onModal(interaction: ModalSubmitInteraction): Promise<void> {
     if (ctx.stopping || !interaction.customId.startsWith(ANSWER_MODAL_PREFIX)) return;
-    const answer = interaction.fields.getTextInputValue(ANSWER_INPUT_ID).replace(/\s+/g, ' ').trim();
+    const typed = interaction.fields.getTextInputValue(ANSWER_INPUT_ID).replace(/\s+/g, ' ').trim();
+    const answer = hasVisible(typed) ? typed : '';
     await queueFromPress(interaction, interaction.member as RoleCheckMember, interaction.user?.id, () => answer
       ? furtherRequest(Number(interaction.customId.slice(ANSWER_MODAL_PREFIX.length)), answer)
       : { refuse: 'Your answer was empty.' }, answer);

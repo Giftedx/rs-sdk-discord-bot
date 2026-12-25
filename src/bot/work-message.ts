@@ -11,8 +11,8 @@ import { errText } from '../shared/runtime';
 import { capCodePoints } from '../shared/sanitize';
 import type { GuildContext } from './guild-context';
 import type { resultRow } from './next-moves';
-import { buttonNow, linkResult, promiseNow } from './next-steps';
-import { RECEIPT_LABELS, wakeLabel, type Ended } from './receipt';
+import { buttonNow, endOf, linkResult, promiseNow, resultText } from './next-steps';
+import { RECEIPT_LABELS, wakeLabel } from './receipt';
 
 type Ctx = Pick<GuildContext, 'db' | 'budget' | 'guildCfg' | 'channel' | 'stopping' | 'log' | 'clean' | 'cleanUntrusted'>;
 
@@ -120,11 +120,10 @@ export function resultShown(ctx: Ctx, row: number, shown: string): void {
 
 /** The result of an ended row as plain text, from what the database keeps. */
 export function savedResult(ctx: Ctx, row: InstructionRow): ResultMessage {
-  // Only player requests keep their outcome.
-  const ended = (ctx.db.requestOutcome(row.id) ?? (row.status === 'stopped' ? 'stopped' : 'unverified')) as Ended;
-  const promise = ended === 'continuing' && promiseNow(ctx, row);
+  const ended = endOf(ctx, row);
+  const report = [requestHead(ctx, RECEIPT_LABELS[ended], row), row.summary].filter(Boolean).join('\n');
   return {
-    content: ctx.cleanUntrusted([requestHead(ctx, RECEIPT_LABELS[ended], row), row.summary, promise].filter(Boolean).join('\n')),
+    content: resultText(ctx, report, ended === 'continuing' ? promiseNow(ctx, row) : ''),
     components: buttonNow(ctx, row),
     files: [],
     allowedMentions: { parse: [] },
@@ -156,18 +155,20 @@ export async function settleWorkMessage(ctx: Ctx, work: WorkMessage): Promise<bo
       const next = paused ? 'I am paused. This request goes on when an operator resumes me.'
         : stopping ? 'I go on with this request right after.' : 'I go on with this request below.';
       await say(ctx.cleanUntrusted(`${requestHead(ctx, stopping ? 'Restarting' : 'Restarted', row)}\n${next}`));
-      // This is not the last word: the next start says where the work goes on, and a pause can end without it.
-      if (stopping || paused) return true;
-    } else if (row) {
-      const done = savedResult(ctx, row);
+      // This is not the last word: somebody can still take the request out of the queue.
+      return true;
+    }
+    if (row) {
       const receipt = db.receiptOf(row.id);
       if (!receipt && db.requestOutcome(row.id)) {
-        const shown = await deliverResult(message, ch, done, ctx.log);
+        const shown = await deliverResult(message, ch, savedResult(ctx, row), ctx.log);
         if (!shown) return false;
         linkResult(ctx, row.id, shown);
+        // Discord refused the edit, and this message still says that the work goes on. The next try takes it away.
+        if (shown !== work.message) return false;
       } else if (!receipt) {
         // Nobody asked for this work.
-        await say(done.content);
+        await say(savedResult(ctx, row).content);
       } else if (receipt !== work.message) await ch.messages.delete(work.message).catch(orGone);
     }
     // The next row can have its own message by now.

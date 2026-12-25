@@ -2,7 +2,7 @@
 // "Go check the bank" and /queue all end here, so each of them meets the same limits and leaves the same row. The
 // caller checks who asks and how often, and turns the result into its own words.
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
-import { neutralizeLinks, sliceCodePoints } from '../shared/sanitize';
+import { hasVisible, neutralizeLinks, sliceCodePoints } from '../shared/sanitize';
 import type { ChannelLine } from './addressee';
 import type { GuildContext } from './guild-context';
 
@@ -38,7 +38,7 @@ export function createAdmission(opts: { max: number; userCooldownMs: number; now
 
   function check(userId: string, text: string, waiting: number, userWaiting = 0, answer = false): AdmitResult {
     const t = text.trim();
-    if (t === '') return { ok: false, reason: 'empty' };
+    if (!hasVisible(t)) return { ok: false, reason: 'empty' };
     if (t.length > MAX_INSTRUCTION_CHARS) return { ok: false, reason: 'too_long' };
     if (!answer && cooldownLeftMs(userId) > 0) return { ok: false, reason: 'cooldown' };
     if (waiting >= opts.max) return { ok: false, reason: 'full' };

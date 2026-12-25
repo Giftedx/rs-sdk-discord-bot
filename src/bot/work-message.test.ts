@@ -1,9 +1,11 @@
 import { describe, expect, test } from 'bun:test';
+import type { ButtonBuilder } from 'discord.js';
+import { openDb } from '../orchestrator/db';
 import { FULL_INVENTORY_TEXT, REVIEW_TEXT } from '../orchestrator/wakes';
 import { CLARIFICATION, continuationText } from '../shared/continuation';
 import type { WakeKind } from '../shared/runtime';
-import { openDb } from '../orchestrator/db';
-import { CALL_AFTER_MS, callPlayer, rowDisplayText } from './work-message';
+import type { GuildContext } from './guild-context';
+import { CALL_AFTER_MS, callPlayer, keepWorkMessage, keptWorkMessage, rowDisplayText, settleWorkMessage } from './work-message';
 
 describe('rowDisplayText', () => {
   const step = continuationText({ rootId: 7, step: 2, maxSteps: 6, request: 'Fish 100 trout.\nThen cook them', lastSummary: 'I caught 40.' });
@@ -52,5 +54,65 @@ describe('callPlayer', () => {
 
   test('calls nobody while the player can still look at "Working on"', () => {
     expect(asked({ ago: CALL_AFTER_MS - 5_000, userId: user, messageId: 'm1' })).toBeNull();
+  });
+});
+
+describe('settleWorkMessage', () => {
+  /** A request of Alice whose "Working on" message is `old`. `refuse` is the number of edits that Discord refuses. */
+  function fixture() {
+    const db = openDb(':memory:');
+    const shown = new Map([['old', '**Working on** (from alice): fish 100 trout [Stop]']]);
+    const note = (id: string, p: { content: string; components: { components: ButtonBuilder[] }[] }) => {
+      shown.set(id, `${p.content} [${p.components.flatMap(r => r.components.map(b => (b.toJSON() as { label: string }).label)).join()}]`);
+      return { id };
+    };
+    const f = { db, shown, refuse: 0, id: db.enqueueInstruction('g1', 'alice', 'fish 100 trout', 'instruction', { userId: 'u1' }) };
+    const ctx = {
+      db, guildCfg: { name: 'g1' }, budget: { overCap: () => false }, stopping: false, log: () => {}, clean: (s: string) => s, cleanUntrusted: (s: string) => s,
+      channel: {
+        send: async (p: Parameters<typeof note>[1]) => note(`new-${shown.size}`, p),
+        messages: {
+            edit: async (id: string, p: Parameters<typeof note>[1]) => { if (f.refuse-- > 0) throw new Error('500'); return note(id, p); },
+            delete: async (id: string) => { shown.delete(id); },
+          },
+      },
+    } as unknown as GuildContext;
+    db.startInstruction(f.id);
+    keepWorkMessage(ctx, f.id, 'old');
+    const end = (outcome: string) => { db.finishInstruction(f.id, 'done', 'I caught 40.', 0); db.saveRequestOutcome(f.id, f.id, outcome); };
+    return Object.assign(f, { ctx, end, settle: async () => { await settleWorkMessage(ctx, keptWorkMessage(ctx)!); await Bun.sleep(0); } });
+  }
+
+  test('a result that had to go into a new message: the next try takes the old one away', async () => {
+    const f = fixture();
+    f.end('continuing');
+    f.db.enqueueInstruction('g1', 'alice', continuationText({ rootId: f.id, step: 1, maxSteps: 6, request: 'fish 100 trout', lastSummary: 'I caught 40.' }), 'continue', { userId: 'u1' });
+    f.refuse = 1;
+    await f.settle();
+    const result = '**Continuing** (from alice): fish 100 trout\nI caught 40.\n-# More to do: I go on with step 1 of 6 next. Press **Stop** to end this request. [Stop]';
+    expect([...f.shown]).toEqual([['old', '**Working on** (from alice): fish 100 trout [Stop]'], ['new-1', result]]);
+    await f.settle();
+    expect([...f.shown]).toEqual([['new-1', result]]);
+    expect(keptWorkMessage(f.ctx)).toBeNull();
+  });
+
+  test('a request that waits after a restart and ends without a run shows that it ended', async () => {
+    const f = fixture();
+    f.db.recoverAfterRestart();
+    await f.settle();
+    expect(f.shown.get('old')).toBe('**Restarted** (from alice): fish 100 trout\nI go on with this request below. []');
+    f.db.cancelWaiting(f.id);
+    await f.settle();
+    expect(f.shown.get('old')).toBe('**Stopped** (from alice): fish 100 trout\nRemoved from the queue. []');
+    expect(keptWorkMessage(f.ctx)).toBeNull();
+  });
+
+  test('an end that this version does not know shows as Unverified, with the button for that', async () => {
+    for (const outcome of ['paused', 'constructor']) {
+      const f = fixture();
+      f.end(outcome);
+      await f.settle();
+      expect(f.shown.get('old')).toBe('**Unverified** (from alice): fish 100 trout\nI caught 40. [Do it again]');
+    }
   });
 });
