@@ -53,7 +53,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.25.0",
-    "discord.js": "^14.28.1",
+    "discord.js": "^14.29.0",
     "gifenc": "1.0.3",
     "pngjs": "7.0.0",
     "puppeteer": "^26"
