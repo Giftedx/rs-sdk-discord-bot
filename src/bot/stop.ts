@@ -4,7 +4,7 @@ import type { InstructionRow } from '../orchestrator/db';
 import { capCodePoints, hasVisible, neutralizeLinks } from '../shared/sanitize';
 import { isCancel, isUnambiguousStop, ownRequestAim } from './addressee';
 import type { GuildContext, RunningInstruction } from './guild-context';
-import { cancelWaiting, endNextSteps, requestOf, type LostStep } from './next-steps';
+import { cancelWaiting, endNextSteps, heldRequest, requestOf, type LostStep } from './next-steps';
 import { keptWorkMessages, rowDisplayText } from './work-message';
 
 /** The member who ends something. */
@@ -82,11 +82,20 @@ export function createStopper(ctx: GuildContext, { endOffers, takeBack, dropConf
   function removeWaiting(row: InstructionRow | null, who: Who): string | null {
     if (!row || row.guild !== guildCfg.name || row.status !== 'waiting') return null;
     // Removing a waiting autopilot run stops the autopilot, so the next tick does not queue it again.
-    if (row.wake === 'autopilot') return ctx.stopAutopilot('cancelled by a user') ? 'Okay, I stopped the autopilot.' : null;
+    if (row.wake === 'autopilot') {
+      const held = heldRequest(ctx);
+      if (!ctx.stopAutopilot('cancelled by a user')) return null;
+      if (held !== null) endNextSteps(ctx, { ...by(who), request: held });
+      return 'Okay, I stopped the autopilot.';
+    }
     const own = isOwn(row, who);
     // A timer has no requester: only an operator may take it out of the queue.
     if (!(isRequest(row) && (own || who.operator)) && !(row.wake === 'timer' && who.operator)) return null;
     const request = row.wake === 'continue' ? requestOf(row) : null;
+    if (request !== null && request === heldRequest(ctx)) {
+      const ended = endRequest(row.id, who);
+      return ended ? answer(ended) : null;
+    }
     const lost = request === null ? [] : endNextSteps(ctx, { ...by(who), request });
     // The player of a request that an operator takes out reads that in a result.
     const cancel = () => (own || row.wake !== 'instruction' ? cancelWaiting(ctx, row.id) : ctx.endEarly(row, TAKEN_OUT));
@@ -156,14 +165,23 @@ export function createStopper(ctx: GuildContext, { endOffers, takeBack, dropConf
       endOffers();
       const what = abortWork(cur, who);
       // The stop of an autopilot run ends the autopilot. The stop of a player's request ends only that request.
+      const held = heldRequest(ctx);
       const autopilotOff = cur.row.wake === 'autopilot' && ctx.stopAutopilot('stopped by a user');
+      // The request that started the autopilot ends with it. Else its next step starts the autopilot again.
+      if (autopilotOff && held !== null) endNextSteps(ctx, { ...by(who), request: held });
       return { stopping: `${what}.${autopilotOff ? ' The autopilot is off.' : ''}` };
     }
     const request = requestOf(row);
+    // The autopilot does the work of this request, so it ends too.
+    const autopilotOff = request !== null && request === heldRequest(ctx);
     const lost = request === null ? [] : endNextSteps(ctx, { ...by(who), request });
     if (lost.length) {
       endOffers();
-      return { said: `Okay, ${lostText(lost, who)}` };
+      if (autopilotOff) {
+        if (ctx.current?.agent && ctx.current.row.wake === 'autopilot') abortWork(ctx.current, who);
+        ctx.stopAutopilot('stopped by a user');
+      }
+      return { said: `Okay, ${lostText(lost, who)}${autopilotOff ? ' The autopilot is off.' : ''}` };
     }
     if (cur) return { said: 'I am wrapping up that request right now.' };
     if (row.status !== 'waiting') return null;

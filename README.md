@@ -76,7 +76,7 @@ By default, a step stops near $2 and all guilds together stop near $30 a month. 
 
 The bot has run live on one server since 27 November 2026. By 24 December it had handled 252 player requests. The estimated API cost of all its work, timers included, was $52.
 
-All requests came from one player. These parts have tests but no live record yet: votes and requests from several people, the **Proven** seal, the buttons under a result, **What next?**, Our Story and autopilot. The [roadmap](docs/roadmap.md) lists what ran live and what did not.
+All requests came from one player. These parts have tests but no live record yet: votes and requests from several people, the **Proven** seal, the buttons under a result, **What next?** and Our Story. The [roadmap](docs/roadmap.md) lists what ran live and what did not.
 
 ## How it works
 

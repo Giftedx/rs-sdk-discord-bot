@@ -934,7 +934,7 @@ export async function executeToolCall(
       content = !spec
         ? 'Goal set.'
         : `Goal set: ${goalTarget(spec)}. The bot measures the progress.${spec.autopilot
-          ? ` After this wake ends, the autopilot repeats ${spec.autopilot.script} (${spec.autopilot.timeoutS} s per run, at most ${spec.autopilot.maxHours} h) with no model call. Finish this wake now and do not set a timer to continue.${warn}`
+          ? ` After this wake ends, the autopilot repeats ${spec.autopilot.script} (${spec.autopilot.timeoutS} s per run, at most ${spec.autopilot.maxHours} h) with no model call. Finish this wake now with status "more" and do not set a timer to continue: the next step waits until the autopilot ends, and then you check the goal and do the rest of the request.${warn}`
           : spec.metric === 'quests'
             ? ' The count starts now. No script repeats a quest: work on one quest at a time, and finish with status "more" while quests are left, so the bot wakes you for the next step.'
             : ''}`;

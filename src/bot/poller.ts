@@ -12,6 +12,7 @@ import type { WakeEventKind } from '../orchestrator/wakes';
 import type { BotWorldState } from '../../vendor/rs-sdk/sdk/types';
 import type { GuildContext } from './guild-context';
 import { isResting } from './idle-logout';
+import { heldRequest } from './next-steps';
 import { bankCountMap, observeBank } from './receipt';
 import { bankSeen, geSeen, shopSeen, tradeSeen, type InfoState } from './info-cards';
 
@@ -347,7 +348,7 @@ export function createGuildPoller(ctx: GuildContext) {
     const canReachGame = inGame || isResting(tab, link.tabReason());
     const autopilotOn = canReachGame && ctx.current === null && !paused && bStatus.blocked !== 'month_cap'
       && ctx.getGoalSpec()?.autopilot != null && !db.hasActiveWake(guildName, 'autopilot');
-    const hasWaiting = canNonUrgent || autopilotOn ? db.countWaiting(guildName) > 0 : false;
+    const hasWaiting = canNonUrgent || autopilotOn ? db.countWaiting(guildName, heldRequest(ctx)) > 0 : false;
     const checkTimersAndReview = canNonUrgent && !hasWaiting && !jobRunning;
     const hasFood = state ? hasEdibleFood(state) : undefined;
     const actions = wakes.tick({

@@ -6,7 +6,7 @@ import { sanitizeDiscordText } from '../shared/sanitize';
 import type { GuildContext } from './guild-context';
 import { REFUSED_SUMMARY } from '../agent/loop';
 import { CONTINUE_BTN_PREFIX, STOP_BTN_PREFIX } from './next-moves';
-import { endNextSteps, linkResult, promiseLine, refreshLate, refreshResult, requestOf, resultText } from './next-steps';
+import { endNextSteps, heldRequest, linkResult, promiseLine, promiseNow, refreshLate, refreshResult, requestOf, resultText } from './next-steps';
 
 function fixture() {
   const db = openDb(':memory:');
@@ -247,4 +247,24 @@ describe('resultText', () => {
     expect(resultText(ctx, 'Short.', '')).toBe('Short.');
     expect(resultText(ctx, 'Short.', under)).toBe(`Short.\n${under}`);
   });
+});
+
+test('the next step of a request waits while the autopilot does its work', () => {
+  const f = fixture();
+  const fish = f.promise('Alice', 'fish until level 99');
+  const train = f.promise('Robin', 'train fletching to 40');
+  const spec = { metric: 'skill_level', key: 'Fishing', target: 99, baseline: 0, startedAt: 1, request: fish };
+  const autopilot = { script: 'fish', timeoutS: 900, maxHours: 12, startedAt: 1, runs: 0, failures: 0 };
+  f.db.setGoalSpec('g1', { ...spec, autopilot });
+  expect(heldRequest(f.ctx)).toBe(fish);
+  // Another request goes on.
+  expect(requestOf(f.db.nextWaiting('g1', heldRequest(f.ctx)))).toBe(train);
+  expect(f.db.countWaiting('g1', heldRequest(f.ctx))).toBe(1);
+  expect(promiseNow(f.ctx, f.db.getInstruction(fish)!)).toBe('-# More to do: the autopilot repeats the work, and I check the result when it ends. Press **Stop** to end this request.');
+  expect(promiseNow(f.ctx, f.db.getInstruction(train)!)).toBe(promiseLine({ step: 1 }));
+  // The autopilot ended.
+  f.db.setGoalSpec('g1', { ...spec, autopilot: null });
+  expect(heldRequest(f.ctx)).toBeNull();
+  expect(requestOf(f.db.nextWaiting('g1', heldRequest(f.ctx)))).toBe(fish);
+  expect(f.db.countWaiting('g1')).toBe(2);
 });

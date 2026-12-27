@@ -5857,6 +5857,34 @@ describe('/goal and the autopilot controls', () => {
     t.db.close();
   });
 
+  test('a stop or a clear of the goal also ends the request that its autopilot works for', async () => {
+    const t = await goalFixture();
+    const root = t.db.enqueueInstruction(t.gCfg.name, 'alice', '500 sharks', 'instruction', { userId: 'u1' });
+    t.db.startInstruction(root);
+    t.db.finishInstruction(root, 'done', 'The autopilot is on.', 0);
+    // Another player asks, so only the request of the goal is held.
+    const start = async () => {
+      t.db.setGoalSpec(t.gCfg.name, { ...AP_SPEC, request: root });
+      const guild = await startGuild(t.sh, t.gCfg);
+      const step = t.db.enqueueInstruction(t.gCfg.name, 'alice', `Continue request #${root} (step 1 of 6): 500 sharks\nLast step: The autopilot is on.`, 'continue', { userId: 'u1' });
+      return { guild, step };
+    };
+    const cleared = await start();
+    await cleared.guild.onCommand(t.cmd('goal', member, true));
+    expect(t.replies.at(-1)!.content).toBe('Goal cleared. The autopilot is off.');
+    expect(t.db.getInstruction(cleared.step)!.status).toBe('stopped');
+    await cleared.guild.stop();
+    const cancelled = await start();
+    const cancel = { ...t.cmd('cancel', member), options: { getString: () => null, getBoolean: () => null, getInteger: () => cancelled.step } } as unknown as ChatInputCommandInteraction;
+    await cancelled.guild.onCommand(cancel);
+    expect(t.replies.at(-1)!.content).toBe('Okay, I ended the next step of your request: 500 sharks. You can say continue. The autopilot is off.');
+    expect(t.db.getInstruction(cancelled.step)!.status).toBe('stopped');
+    expect(t.autopilotOf()).toBeNull();
+    await cancelled.guild.stop();
+    await t.guild.stop();
+    t.db.close();
+  });
+
   test('the queue preview of a waiting continuation shows its step and request but no spend', async () => {
     const t = await goalFixture();
     t.db.setPaused(t.gCfg.name, true);

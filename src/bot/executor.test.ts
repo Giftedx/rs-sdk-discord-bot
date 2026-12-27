@@ -935,6 +935,30 @@ describe('autopilot runs', () => {
     }
   });
 
+  test('the next step of the request that set the goal starts only after the autopilot ends', async () => {
+    const t = autopilotContext(async () => { t.state.inventory[0]!.count += 10; return okJob; });
+    const g = t.ctx.guildCfg.name;
+    const save = t.ctx.saveGoalSpec;
+    t.ctx.saveGoalSpec = spec => { save(spec); t.db.setGoalSpec(g, spec); };
+    const stop = t.ctx.stopAutopilot;
+    t.ctx.stopAutopilot = why => { const was = stop(why); t.db.setGoalSpec(g, t.spec()); return was; };
+    t.ctx.saveGoalSpec({ ...t.spec()!, request: 77 });
+    const executor = createGuildExecutor(t.ctx);
+    try {
+      const step = t.db.enqueueInstruction(g, 'alice', 'Continue request #77 (step 1 of 6): get 30 sharks\nLast step: The autopilot is on.', 'continue', { userId: 'u1' });
+      await runOneAutopilot(t, executor);
+      expect(t.spec()!.autopilot).toMatchObject({ runs: 1 });
+      executor.runNext();
+      expect(t.db.getInstruction(step)!.status).toBe('waiting');
+      await runOneAutopilot(t, executor);
+      expect(t.spec()).toMatchObject({ autopilot: null, request: 77 });
+      executor.runNext();
+      expect(t.db.getInstruction(step)!.status).not.toBe('waiting');
+    } finally {
+      await executor.stopRunning();
+    }
+  });
+
   test('two failed runs in a row end the autopilot and queue one trigger wake with the output', async () => {
     let n = 0;
     const t = autopilotContext(async () => ({ exitCode: 1, output: `Error: boom ${++n}\n── State ──\nHP 10/10`, timedOut: false, aborted: false, durationMs: 1_000 }));
