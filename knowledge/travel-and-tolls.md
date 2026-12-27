@@ -19,6 +19,8 @@ Checked against the server code (vendor/rs-sdk at 10232fe06) and `knowledge/worl
 
 ## Banks
 
+- For a dungeon, a cave, an upper floor or an island, use `helpers.travelTo(bot, sdk, { x, z, level })`. It knows the ladders, stairs, trapdoors and webs of the game scripts. It stops with `reason: 'trip'` before a boat or a glider: pay and land, then call it again. `helpers.planRoute(sdk, dest)` shows the steps and moves nothing.
+- A door on the way can be locked, and the plan does not show that. If the walk to a door fails, look up the quest or the key.
 - When a player names a bank or a place, go to exactly that one: `helpers.ensureBank(bot, sdk, { bank: 'Falador East' })` or `helpers.safeWalkTo(bot, sdk, 'falador east bank')`.
 - Otherwise use the nearest bank by path: `helpers.ensureBank(bot, sdk)` uses `helpers.nearestBank(sdk)`, which knows all 24 banks in `knowledge/world/banks.json`. It leaves out banks behind an unmet quest or skill requirement and banks on another island.
 - From Lumbridge the nearest bank by path is Al Kharid (through the toll gate) when you carry 10 coins, else Draynor. Lumbridge itself has no bank on any floor.

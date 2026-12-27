@@ -11,9 +11,9 @@ describe('prompt', () => {
   test('quest jobs can find the dialogue and travel helpers and the location option index', () => {
     const api = readFileSync(REAL_API_MD, 'utf8');
     const sys = systemPrompt(api);
-    for (const name of ['advanceDialog', 'chooseDialog', 'talkThrough', 'openNearbyDoor', 'climbStairs']) {
+    for (const name of ['advanceDialog', 'chooseDialog', 'talkThrough', 'openNearbyDoor', 'climbStairs', 'travelTo', 'planRoute']) {
       expect(sys).toContain(name);
-      expect(lookupApi(api, name)).toContain(`helpers.${name}(bot, sdk`);
+      expect(lookupApi(api, name)).toContain(`helpers.${name}(`);
     }
     expect(sys).toContain('sdk.sendInteractLoc(loc.x, loc.z, loc.id, op.opIndex)');
     expect(sys).toContain('loc.optionsWithIndex');

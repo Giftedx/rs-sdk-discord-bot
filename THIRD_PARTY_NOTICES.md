@@ -42,7 +42,9 @@ SOFTWARE.
 
 ## World knowledge data (`knowledge/world/`)
 
-`scripts/import-rs-sdk-bot-knowledge.ts` generates the JSON files in `knowledge/world/` from the generated knowledge of the rs-sdk-bot project (same owner, same rev-289 content). The files hold facts and source references, not code and not game art. Each file has an `_about.source` field that names its origin. Two inputs are third-party work under the MIT licence:
+`scripts/build-links.ts` generates `links.json` from the scripts and maps of the pinned [rs-sdk](#rs-sdk). It holds tiles, option names and conditions, not code.
+
+For the other files, `scripts/import-rs-sdk-bot-knowledge.ts` generates the JSON from the generated knowledge of the rs-sdk-bot project (same owner, same rev-289 content). The files hold facts and source references, not code and not game art. Each file has an `_about.source` field that names its origin. Two inputs are third-party work under the MIT licence:
 
 ### UberMouse/rs-sdk world map data
 

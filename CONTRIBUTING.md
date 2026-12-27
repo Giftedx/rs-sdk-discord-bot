@@ -81,6 +81,7 @@ setpriv --inh-caps=-dac_override,-dac_read_search --bounding-set=-dac_override,-
    - Use the example values `prooflocal` and `x` for the local stack, and `mybot1` or `<account>` elsewhere.
 2. **Leave `vendor/` untouched.** `vendor/rs-sdk` is a pinned submodule. Move the pin only in a dedicated commit whose message names the old and new commit SHAs.
    - Review the whole submodule diff before you move the pin. Its `learnings/`, `wiki/` and `sdk/API.md` reach the AI with no untrusted data tag, as part of the trusted knowledge pack, and its `sdk/runner.ts` and `sdk/formatter.ts` run in every job and in the orchestrator ([docs/security.md](docs/security.md#trust-boundary)).
+   - In the same commit, run `bun scripts/build-links.ts`, so that the route planner knows the new ladders and caves.
    - In the same commit, update the pinned commit in `THIRD_PARTY_NOTICES.md`, `docs/design.md` (section 4) and `docs/development.md`. Check against the new source the files that name the old commit (the `knowledge/*.md` pages and `scripts/proof-script.ts`) and the client constants in `src/gamelink/policy.ts` (`LOGOUT_COMPONENT`, `INVENTORY_INTERFACE_ID`).
 3. **Launch Chromium with its sandbox enabled.** Keep `--no-sandbox` and `--disable-setuid-sandbox` out of code, tests, and CI.
 4. **Load game assets at runtime.** Fetch item icons and read `vendor/` skill sprite sheets at runtime rather than committing game art, sprites, screenshots, recordings, or game fonts. Include an open licence file beside any bundled font or original asset.

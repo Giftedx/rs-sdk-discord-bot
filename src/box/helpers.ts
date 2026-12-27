@@ -22,6 +22,7 @@ import {
   type FishMethod,
   type WorldKnowledge,
 } from '../shared/world-knowledge';
+import { describeRoute, loadWalkMap, planOnMap, type RoutePlan, type RoutePoint, type RouteStep } from './route';
 import type {
   ActionResult,
   BankItem,
@@ -2360,7 +2361,7 @@ export async function safeWalkTo(
   }
   if (isFleeing(opts.protections)) return 'fleeing';
   if ('plane' in target && typeof target.plane === 'number' && target.plane !== (p.level ?? 0)) {
-    log(`destination is on floor ${target.plane}, currently on ${p.level ?? 0}. Find the crossing first.`);
+    log(`destination is on floor ${target.plane}, currently on ${p.level ?? 0}. Use helpers.travelTo, which climbs stairs and ladders.`);
     return 'failed';
   }
   if (opts.allowWilderness !== true && wildernessLevel(target.x, target.z) > 0) {
@@ -2369,6 +2370,208 @@ export async function safeWalkTo(
   }
   const points = safeWaypoints({ x: p.worldX, z: p.worldZ }, target);
   return walkRoute(bot, sdk, points, opts);
+}
+
+export interface PlannedRoute extends RoutePlan {
+  /** The steps as numbered lines. */
+  text: string;
+}
+
+export type TravelPoint = HelperPoint & { level?: number; plane?: number };
+
+const routePoint = (dest: string | TravelPoint, sdk: Pick<HelperSdk, 'getState'> & Partial<HelperSdk>): RoutePoint => {
+  const target: TravelPoint | null = typeof dest === 'string' ? resolvePlace(dest, sdk) : dest;
+  if (!target) throw new Error(`unknown destination "${String(dest)}": look it up (lookup_game_data kind site) and pass { x, z, level }`);
+  return { x: target.x, z: target.z, level: target.level ?? target.plane ?? 0 };
+};
+
+/**
+ * Plans the way from the player to a place through ladders, stairs, trapdoors, caves and boats. It moves nothing.
+ * `dest` is a place name or `{ x, z, level }`. A dungeon tile has its own z (above 6400). Doors on the way can be locked.
+ */
+export async function planRoute(
+  sdk: Pick<HelperSdk, 'getState'> & Partial<HelperSdk>,
+  dest: string | TravelPoint,
+  opts: { trips?: boolean; avoid?: ReadonlySet<object> } = {},
+): Promise<PlannedRoute> {
+  const goal = routePoint(dest, sdk);
+  const p = sdk.getState()?.player;
+  if (!p) return { ok: false, steps: [], needs: [], reason: 'No player state.', text: 'No player state.' };
+  const known = typeof sdk.getSkill === 'function' || (sdk.getState()?.skills?.length ?? 0) > 0;
+  const plan = planOnMap(await loadWalkMap(), { x: p.worldX, z: p.worldZ, level: p.level ?? 0 }, goal, {
+    ...(known ? { skill: skillOf(sdk) } : {}),
+    ...(opts.trips === undefined ? {} : { trips: opts.trips }),
+    ...(opts.avoid ? { avoid: opts.avoid as ReadonlySet<never> } : {}),
+  });
+  return { ...plan, text: describeRoute(plan) };
+}
+
+export interface TravelResult {
+  ok: boolean;
+  /** Why the travel stopped: a walkRoute result, 'no_route', 'trip' (a boat: talk and pay, then call again), or 'blocked'. */
+  reason?: string;
+  message: string;
+  /** Names of the objects that the player used, in order. */
+  used: string[];
+  /** The boat, glider or cart that comes next, when `reason` is 'trip'. */
+  trip?: { name: string; id: string; needs: string[] };
+}
+
+/** Uses the options of one link and waits for the landing. */
+async function useLink(
+  bot: Partial<HelperBot>,
+  sdk: Pick<HelperSdk, 'getState'> & Partial<HelperSdk> & { sendWalk?(x: number, z: number, running?: boolean): Promise<ActionResult> },
+  step: Extract<RouteStep, { kind: 'use' }>,
+  stop: { deadline?: number; signal?: AbortSignal },
+): Promise<string | null> {
+  const ticks = { ...stop, stopOnDeath: true };
+  const start = sdk.getState()?.player;
+  const left = (p: PlayerState | null | undefined): number =>
+    p && (p.level ?? 0) === step.lands.level ? Math.max(Math.abs(p.worldX - step.lands.x), Math.abs(p.worldZ - step.lands.z)) : Infinity;
+  // A script that adds to the player's own tile lands some tiles beside the plan. A short hop (a rock slide, a gate)
+  // starts that near too, so the player must also be nearer than before.
+  const landed = (): boolean => {
+    const now = left(sdk.getState()?.player);
+    return step.link.through ? now === 0 : now <= 4 && now < left(start);
+  };
+  const find = (op: string) => {
+    for (const loc of sdk.getNearbyLocs?.() ?? sdk.getState()?.nearbyLocs ?? []) {
+      if (loc.x !== step.at.x || loc.z !== step.at.z) continue;
+      const option = loc.optionsWithIndex?.find(o => o.text.toLowerCase() === op.toLowerCase());
+      if (option) return { loc, option };
+    }
+    return null;
+  };
+  for (const [n, op] of step.ops.entries()) {
+    let target = find(op);
+    // Another player left the trapdoor open: the next option is there and this one is not.
+    if (!target && step.ops.slice(n + 1).some(find)) continue;
+    // A cut web or an opened trapdoor can need some ticks to show.
+    for (let i = 0; !target && i < 4 && !step.link.through; i++) { await waitTicks(sdk, 1, ticks); target = find(op); }
+    if (!target) {
+      if (step.link.through) break;
+      return `${step.name} at (${step.at.x}, ${step.at.z}) has no option "${op}" now`;
+    }
+    if (!sdk.sendInteractLoc) return 'sendInteractLoc is not available';
+    const sent = await sdk.sendInteractLoc(target.loc.x, target.loc.z, target.loc.id, target.option.opIndex);
+    if (!sent.success) return `${op}: ${sent.message ?? 'rejected'}`;
+    const last = n === step.ops.length - 1;
+    for (let i = 0; i < 16; i++) {
+      const wait = await waitTicks(sdk, 1, ticks);
+      if (!wait.ok) return wait.reason ?? 'stopped';
+      if (landed() && !step.link.through) break;
+      if (!last && find(step.ops[n + 1]!)) break;
+      if (step.link.through && !find(op)) break;
+      if (sdk.getDialog?.()?.isOpen ?? sdk.getState()?.dialog?.isOpen) {
+        const talk = await talkThrough(bot, sdk as HelperSdk, step.choices, { quietTicks: 2, ...stop });
+        if (talk.reason === 'unexpected_choice') return `${step.name} asks for a reply that the plan does not know: ${talk.options.join(' / ')}`;
+      }
+    }
+  }
+  if (step.link.through) {
+    if (find(step.ops.at(-1)!)) return `${step.name} is still in the way`;
+    // The SDK map keeps the wall, so the game client itself must find the way.
+    if (!sdk.sendWalk) return 'sendWalk is not available';
+    await sdk.sendWalk(step.lands.x, step.lands.z, true);
+    await waitTicks(sdk, 4, ticks);
+  }
+  if (landed()) return null;
+  const p = sdk.getState()?.player;
+  const moved = p && start && (p.level !== start.level || Math.max(Math.abs(p.worldX - start.worldX), Math.abs(p.worldZ - start.worldZ)) > 4);
+  return moved ? `${step.name} led to (${p.worldX}, ${p.worldZ}, floor ${p.level ?? 0}) and not to the planned place` : `${step.name} did not move the player`;
+}
+
+/**
+ * Travels to a place through ladders, stairs, trapdoors and caves: plans with planRoute, walks, uses each object and
+ * plans again from the place where the player stands. An object that fails twice is left out of the next plan.
+ * It stops before a boat, glider or cart (`reason: 'trip'`), because a trip costs coins and needs a talk.
+ */
+export async function travelTo(
+  bot: Pick<HelperBot, 'walkTo'> & Partial<HelperBot>,
+  sdk: Pick<HelperSdk, 'getState'> & Partial<HelperSdk>,
+  dest: string | TravelPoint,
+  opts: WalkOptions = {},
+): Promise<TravelResult> {
+  const log = opts.log ?? console.log;
+  const goal = routePoint(dest, sdk);
+  const used: string[] = [];
+  const failures = new Map<object, number>();
+  const avoid = new Set<object>();
+  const stop = { deadline: opts.deadline, signal: opts.protections?.signal };
+  const end = (reason: string, message: string, extra: Partial<TravelResult> = {}): TravelResult => ({ ok: false, reason, message, used, ...extra });
+  let lastText = '';
+  for (let turn = 0; turn < 60; turn++) {
+    if (!isAlive(sdk, opts.startLifeId)) return end('dead', 'The player is dead.');
+    if (isFleeing(opts.protections)) return end('fleeing', 'The protections took over.');
+    if ((opts.deadline !== undefined && Date.now() >= opts.deadline) || timeLeftMs() <= 5_000) return end('deadline', 'No time left.');
+    if (opts.stopOnCombat && sdk.getState()?.player?.combat?.inCombat) return end('combat', 'The player is in combat.');
+    const plan = await planRoute(sdk, goal, { avoid });
+    if (!plan.ok) return end('no_route', plan.reason ?? 'No route.');
+    if (turn === 0) log(`route:\n${plan.text}`);
+    lastText = plan.text;
+    const first = plan.steps[0];
+    if (!first) return { ok: true, message: `At (${goal.x}, ${goal.z}, floor ${goal.level}).`, used };
+    if (first.kind === 'walk') {
+      const final = plan.steps.length === 1;
+      const onSurface = goal.level === 0 && first.to.level === 0 && first.to.z < 6400;
+      const walkOpts = { ...opts, tolerance: final ? opts.tolerance ?? 1 : 0 };
+      const here = sdk.getState()!.player!;
+      const res = onSurface
+        ? await safeWalkTo(bot, sdk, { x: first.to.x, z: first.to.z }, walkOpts)
+        : await walkRoute(bot, sdk, [{ x: first.to.x, z: first.to.z }], walkOpts);
+      const now = sdk.getState()?.player;
+      if (res !== 'ok' && res !== 'failed') return end(res, `The walk to (${first.to.x}, ${first.to.z}) stopped: ${res}.`);
+      if (final) {
+        return res === 'ok' ? { ok: true, message: `At (${now?.worldX}, ${now?.worldZ}, floor ${now?.level ?? 0}).`, used }
+          : end('failed', `The last walk to (${goal.x}, ${goal.z}) failed at (${now?.worldX}, ${now?.worldZ}). A door can be locked.`);
+      }
+      const next = plan.steps[1]!;
+      const arrived = now && now.worldX === first.to.x && now.worldZ === first.to.z;
+      if (!arrived) {
+        // The object can take the player from any tile beside it, so one tile off is good enough.
+        const near = now && Math.max(Math.abs(now.worldX - first.to.x), Math.abs(now.worldZ - first.to.z)) <= 1;
+        if (!near) {
+          const link = next.kind === 'walk' ? first : next.link;
+          const count = (failures.get(link) ?? 0) + (now?.worldX === here.worldX && now.worldZ === here.worldZ ? 2 : 1);
+          failures.set(link, count);
+          log(`walk to (${first.to.x}, ${first.to.z}) for ${next.kind === 'walk' ? 'the next step' : next.name} failed`);
+          if (count >= 2) avoid.add(link);
+          continue;
+        }
+      }
+      if (next.kind === 'walk') continue;
+      const stopped = await take(next);
+      if (stopped) return stopped;
+      continue;
+    }
+    const stopped = await take(first);
+    if (stopped) return stopped;
+  }
+  return end('blocked', `Too many steps. The last plan was:\n${lastText}`);
+
+  async function take(step: Extract<RouteStep, { kind: 'use' | 'trip' }>): Promise<TravelResult | null> {
+    if (step.kind === 'trip') {
+      return end('trip', `Next: ${step.name}. Talk, pay and land, then call travelTo again. lookup_game_data kind "travel" has the replies.`,
+        { trip: { name: step.name, id: step.trip, needs: step.needs } });
+    }
+    const error = await useLink(bot, sdk, step, stop);
+    if (error === null) {
+      used.push(step.name);
+      log(`${step.ops.join(', ')}: ${step.name} at (${step.at.x}, ${step.at.z})`);
+      return null;
+    }
+    if (error === 'dead' || error === 'deadline' || error === 'aborted') return end(error === 'aborted' ? 'fleeing' : error, `Stopped at ${step.name}: ${error}.`);
+    log(error);
+    // A try that depends on luck gets more turns.
+    const tries = (failures.get(step.link) ?? 0) + 1;
+    failures.set(step.link, tries);
+    if (tries >= (step.needs.some(n => n.startsWith('luck')) ? 8 : 2)) {
+      avoid.add(step.link);
+      const rest = await planRoute(sdk, goal, { avoid });
+      if (!rest.ok) return end('blocked', `${error}.${step.needs.length > 0 ? ` It needs: ${step.needs.join(', ')}.` : ''} No other way is known.`);
+    }
+    return null;
+  }
 }
 
 /**

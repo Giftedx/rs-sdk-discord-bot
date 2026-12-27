@@ -10,8 +10,8 @@ const base = {
 describe('loadBotConfig', () => {
   test('defaults', () => {
     const c = loadBotConfig(base, '/root');
-    expect(c.model).toBe('claude-sonnet-5-5');
-    expect(c.escalationModel).toBe('claude-opus-5-5');
+    expect(c.model).toBe('claude-sonnet-5-6');
+    expect(c.escalationModel).toBe('claude-opus-5-6');
     expect(c.smallModel).toBe('claude-haiku-5-5');
     expect(c.maxInstructionMs).toBe(120 * 60_000);
     expect(c.effort).toBe('medium');
