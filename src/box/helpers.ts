@@ -1121,6 +1121,92 @@ export async function chooseDialog(
   return { ok: true, chosen: match.text };
 }
 
+export interface TalkThroughResult {
+  /** The talk ended by itself and every reply was given. */
+  ok: boolean;
+  /** Continue pages clicked. */
+  pages: number;
+  /** The replies clicked, in order. */
+  chosen: string[];
+  /** The replies in `choices` that never came up. */
+  left: (string | RegExp)[];
+  /** The replies on the open page, when none of `choices` fits it. */
+  options: string[];
+  reason?: string;
+}
+
+/** Turns without a new page before a talk counts as stuck. */
+const TALK_STALL_TURNS = 20;
+
+/**
+ * Follows an open talk to its real end: clicks every continue page and gives the replies of `choices`,
+ * each once, when they come up. A quest script often saves its stage only after the last page, so a
+ * talk that stops at the reply changes nothing. A script can also close the window while an NPC walks
+ * or a ladder is climbed, and then talk on: the talk has ended after `quietTicks` with no window.
+ * A page with no fitting reply stays open, so that the caller can read `options` and go on.
+ */
+export async function talkThrough(
+  bot: Partial<HelperBot>,
+  sdk: Pick<HelperSdk, 'getState' | 'getDialog' | 'sendClickDialog' | 'clickDialogByText' | 'waitForTicks'>,
+  choices: (string | RegExp)[] = [],
+  opts: { maxPages?: number; quietTicks?: number; deadline?: number; signal?: AbortSignal } = {},
+): Promise<TalkThroughResult> {
+  const maxPages = Math.max(1, opts.maxPages ?? 100);
+  const quietTicks = Math.max(1, opts.quietTicks ?? 10);
+  const wait = { deadline: opts.deadline, signal: opts.signal };
+  const left = [...choices];
+  const chosen: string[] = [];
+  let pages = 0;
+  let quiet = 0;
+  let stalled = 0;
+  let opened = false;
+  let answeredPageId: string | undefined;
+  const end = (reason?: string, options: string[] = []): TalkThroughResult =>
+    ({ ok: reason === undefined, pages, chosen, left, options, ...(reason === undefined ? {} : { reason }) });
+
+  while (true) {
+    if (opts.signal?.aborted) return end('aborted');
+    if (opts.deadline !== undefined && Date.now() >= opts.deadline) return end('deadline');
+    const dialog = sdk.getDialog?.() ?? sdk.getState()?.dialog;
+    if (!dialog?.isOpen) {
+      if (quiet >= quietTicks) return end(!opened ? 'no_dialog' : left.length > 0 ? 'choices_left' : undefined);
+      quiet++;
+      await waitTicks(sdk, 1, wait);
+      continue;
+    }
+    opened = true;
+    quiet = 0;
+    if (stalled >= TALK_STALL_TURNS) return end('stalled', dialog.options.map(o => o.text));
+    if (dialog.isWaiting || (dialog.pageId !== undefined && dialog.pageId === answeredPageId)) {
+      stalled++;
+      await waitTicks(sdk, 1, wait);
+      continue;
+    }
+    if (hasDialogChoices(dialog)) {
+      const fits = (choice: string | RegExp) => dialog.options.find(o =>
+        typeof choice === 'string' ? o.text.toLowerCase().includes(choice.toLowerCase()) : o.text.search(choice) >= 0);
+      const at = left.findIndex(fits);
+      if (at < 0) return end('unexpected_choice', dialog.options.map(o => o.text));
+      const option = fits(left[at]!)!;
+      const reply = await chooseDialog(bot, sdk, option.index, wait);
+      if (reply.ok) {
+        left.splice(at, 1);
+        chosen.push(option.text);
+        answeredPageId = dialog.pageId;
+        stalled = 0;
+      } else if (reply.reason === 'stale_dialog') {
+        stalled++;
+      } else return end(reply.reason ?? 'click_failed', dialog.options.map(o => o.text));
+      continue;
+    }
+    if (pages >= maxPages) return end('page_limit');
+    const step = await advanceDialog(bot, sdk, { maxPages: 1, ...wait });
+    if (!step.ok && step.reason && step.reason !== 'stale_dialog') return end(step.reason);
+    pages += step.pages;
+    stalled = step.pages > 0 ? 0 : stalled + 1;
+  }
+}
+
 const toNameRegex = (name: string | RegExp | undefined, fallback: RegExp): RegExp => {
   if (typeof name === 'string') {
     const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

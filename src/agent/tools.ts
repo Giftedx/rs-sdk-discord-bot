@@ -342,7 +342,7 @@ async function readJournal(input: Record<string, unknown>, quests: NonNullable<A
   onProgress(`Reading the journal page of ${entry.name}.`);
   const page = await quests.journal(entry.name);
   const state = { new: 'not started', started: 'in progress', done: 'finished' }[entry.state];
-  if (!page) return `${entry.name}: ${state}. The page did not open. Close any window or dialogue in the game, then call this again.`;
+  if (!page) return `${entry.name}: ${state}. The page did not open. If a talk is open, finish it with helpers.talkThrough, because closing it cancels the quest step. Close any other window. Then call this again.`;
   const steps = (done: boolean) => page.journal.lines.filter(l => l.done === done).map(l => `- ${l.text}`).join('\n') || '- none';
   return wrapXmlData('untrusted_game_state', `${entry.name}: ${state}.${page.live ? '' : ` The page did not open now. This is the page of ${stamp(page.at)} UTC, so it can be old.`}
 Done steps:
