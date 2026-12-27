@@ -1,6 +1,6 @@
 # Travel: boats, the Al Kharid toll gate, and banks
 
-Checked against the server code (vendor/rs-sdk at 871cca19a) and `knowledge/world/travel.json` and `crossings.json`. `lookup_game_data` kind `travel` lists every boat, cart, toll and glider with its NPC, answers and fare.
+Checked against the server code (vendor/rs-sdk at 10232fe06) and `knowledge/world/travel.json` and `crossings.json`. `lookup_game_data` kind `travel` lists every boat, cart, toll and glider with its NPC, answers and fare.
 
 ## Al Kharid toll gate
 
@@ -14,7 +14,7 @@ Checked against the server code (vendor/rs-sdk at 871cca19a) and `knowledge/worl
 - Port Sarim to Karamja (Musa Point): Captain Tobias (3028, 3216), Seaman Lorris or Seaman Thresnor. Choose "Yes please.", fare 30 coins. You land on the ship deck (floor 1); cross the gangplank to get off (sailors.rs2).
 - Karamja (Musa Point) to Port Sarim: a Customs officer near (2953, 3147), fare 30 coins. The officer takes Karamja rum away.
 - Brimhaven to East Ardougne: a Customs officer near (2772, 3225), fare 30 coins. This ship does not go to Port Sarim (customs_officer.rs2).
-- Port Sarim to Entrana: Monk of Entrana (3045, 3236), free, but no weapons or armour may be carried or worn. That includes axes, pickaxes, staves, capes and gloves (monk_of_entrana.rs2:26). Bank them first.
+- Port Sarim to Entrana: Monk of Entrana (3045, 3236), free, but no weapons or armour may be carried or worn. That includes axes, pickaxes, staves, capes, gloves and armoured boots (monk_of_entrana.rs2:26). Bank them first.
 - In a job: `helpers.sail(bot, sdk, 'karamja')`, `'port sarim'`, `'ardougne'` or `'entrana'` talks to the sailor, answers, pays and gets off the ship.
 
 ## Banks

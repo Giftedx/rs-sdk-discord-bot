@@ -1,6 +1,6 @@
 # Hitpoints, poison and prayer
 
-Checked against the server code (vendor/rs-sdk at 871cca19a). Where this page disagrees with
+Checked against the server code (vendor/rs-sdk at 10232fe06). Where this page disagrees with
 wiki/skills/hitpoints.md or wiki/skills/prayer.md, this page is correct.
 
 ## Healing and poison

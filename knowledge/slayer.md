@@ -1,6 +1,6 @@
 # Slayer
 
-Checked against the server code (vendor/rs-sdk at 871cca19a, `skill_slayer/` and `area_slayer/`).
+Checked against the server code (vendor/rs-sdk at 10232fe06, `skill_slayer/` and `area_slayer/`).
 
 - Slayer is active on this server. Talk to a **Slayer Master** (`Talk-to`) for a monster assignment. Each on-task kill gives Slayer XP equal to the monster's hitpoints times this server's **10x** Slayer rate; off-task kills give 0 Slayer XP.
 - Your first task also grants an **Enchanted gem** (`Activate` to check your current task, kills remaining, tips, and best Slayer Master). When you finish, the game sends: `"You've completed your task, return to a Slayer Master."`
