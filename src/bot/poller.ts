@@ -346,6 +346,11 @@ export function createGuildPoller(ctx: GuildContext) {
     // A run without the game fails at once, and two failures end the autopilot. So it waits while the tab starts
     // or reloads. A tab that rests after an idle logout logs in for the queued run.
     const canReachGame = inGame || isResting(tab, link.tabReason());
+    // Without the game no run can end the autopilot at its limit, and the request that waits for it would wait on.
+    const ap = ctx.getGoalSpec()?.autopilot;
+    if (ap && !canReachGame && ctx.current === null && heldRequest(ctx) !== null && now - ap.startedAt >= ap.maxHours * 3_600_000) {
+      ctx.stopAutopilot(`it reached its ${ap.maxHours} hour limit out of the game`);
+    }
     const autopilotOn = canReachGame && ctx.current === null && !paused && bStatus.blocked !== 'month_cap'
       && ctx.getGoalSpec()?.autopilot != null && !db.hasActiveWake(guildName, 'autopilot');
     const hasWaiting = canNonUrgent || autopilotOn ? db.countWaiting(guildName, heldRequest(ctx)) > 0 : false;

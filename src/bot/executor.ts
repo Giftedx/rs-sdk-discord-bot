@@ -440,6 +440,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     const gp = ctx.goalProgress();
     const includeQueue = ctxOpts?.includeQueue ?? true;
     const row = ctx.current?.row;
+    const held = heldRequest(ctx);
     return wakeContextText({
       // The queue gave this row before its start, so a start time in it is from an earlier run.
       restarted: (row?.wake === 'instruction' || row?.wake === 'continue') && row.startedAt !== null,
@@ -447,7 +448,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       goalLine: gp ? goalSummary(ctx.getGoal(), gp.spec, gp.progress) : null,
       // A review wake gets no player text: the same rule as the queue.
       lastInstruction: includeQueue ? lastInstructionText((row && workBefore(row.id)) ?? db.lastFinishedInstruction(guildCfg.name)) : null,
-      queue: db.listQueue(guildCfg.name).filter(r => r.status === 'waiting').map(r => r.text),
+      queue: db.listQueue(guildCfg.name).filter(r => r.status === 'waiting' && !(r.wake === 'continue' && requestOf(r) === held)).map(r => r.text),
       includeQueue,
       timers: db.listTimers(guildCfg.name),
       tab: tabLine(link.tabStatus(), link.tabReason()),
@@ -640,9 +641,8 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     },
     post: text => { ctx.advLog?.add(text); },
     setGoal: (text, spec) => {
-      // An autopilot that got stuck wakes me. The goal that I set then still belongs to the request from before.
-      const row = ctx.current?.row ?? null;
-      const request = requestOf(row) ?? (row?.user === 'autopilot' ? ctx.getGoalSpec()?.request : undefined);
+      // A stuck autopilot, a death or a timer wakes me. The goal that I set then still belongs to the request from before.
+      const request = requestOf(ctx.current?.row ?? null) ?? ctx.getGoalSpec()?.request;
       ctx.setGoal(text, spec ? { ...spec, ...(request === undefined ? {} : { request }) } : null);
       void ctx.card?.update();
     },

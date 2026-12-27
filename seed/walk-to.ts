@@ -20,14 +20,15 @@ let res: string = await helpers.safeWalkTo(bot, sdk, target, {
   timeout: MAX_MS, log: line => { last = line; console.log(line); },
 });
 const way = res === 'failed' && !helpers.shouldWrapUp(20_000) ? await helpers.planRoute(sdk, target) : null;
-if (way?.ok && way.steps.some(s => s.kind !== 'walk')) {
+const travels = !!way?.ok && way.steps.some(s => s.kind !== 'walk');
+if (travels) {
   const trip = await helpers.travelTo(bot, sdk, target, { deadline, startLifeId: startPlayer.lifeId, tolerance, protections: prot });
   res = trip.ok ? 'ok' : trip.reason ?? 'failed';
   last = trip.message;
 }
 const end = sdk.getState()?.player;
 const actual = '(' + end?.worldX + ',' + end?.worldZ + ')';
-const expectedLevel = 'plane' in target && typeof target.plane === 'number' ? target.plane : (startPlayer.level ?? 0);
+const expectedLevel = 'plane' in target && typeof target.plane === 'number' ? target.plane : travels ? 0 : (startPlayer.level ?? 0);
 if (res !== 'ok' || !end || (end.level ?? 0) !== expectedLevel ||
     Math.max(Math.abs(end.worldX - target.x), Math.abs(end.worldZ - target.z)) > tolerance) {
   return helpers.fail('did not reach ' + label + ' from (' + startPlayer.worldX + ',' + startPlayer.worldZ + ') at ' + actual + ' (' + res + ') ' + last);

@@ -160,4 +160,24 @@ describe.skipIf(!existsSync(resolve(import.meta.dir, '../../vendor/rs-sdk/sdk/co
     expect(g.me).toEqual(lumbridge);
     expect(await travelTo(g.bot, g.sdk, tile(2925, 3175), quiet)).toMatchObject({ ok: false, reason: 'trip', trip: { id: 'captain_tobias:karamja-musa-point', needs: ['30 coins'] } });
   });
+
+  test('travelTo takes the safe way outside, also when the goal is an upper floor', async () => {
+    const g = game(lumbridge);
+    const walks: number[] = [];
+    const bot = { walkTo: async (x: number, z: number) => { walks.push(z); return g.bot.walkTo(x, z); } } as unknown as HelperBot;
+    expect(await travelTo(bot, g.sdk, { x: 3104, z: 3161, level: 2 }, quiet)).toMatchObject({ ok: true });
+    // The straight way passes the Draynor jail guards.
+    expect(walks.some(z => z >= 3260)).toBe(true);
+  });
+
+  test('travelTo ends after a death and does not walk back from the respawn place', async () => {
+    const g = game(tile(2843, 3435));
+    let walks = 0;
+    let lifeId = 1;
+    const state = g.sdk.getState.bind(g.sdk);
+    const sdk = { ...g.sdk, getState: () => { const s = state()!; return { ...s, player: { ...s.player!, lifeId } }; } } as unknown as HelperSdk;
+    const bot = { walkTo: async () => { walks++; lifeId = 2; g.me.x = 3222; g.me.z = 3218; return { success: false }; } } as unknown as HelperBot;
+    expect(await travelTo(bot, sdk, { x: 2866, z: 9956 }, quiet)).toMatchObject({ ok: false, reason: 'dead' });
+    expect(walks).toBe(1);
+  });
 });

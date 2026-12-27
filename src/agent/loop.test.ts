@@ -428,6 +428,16 @@ describe('optional tools and wake kinds', () => {
     expect((await run(bad)).finishStatus).toBe('unverified');
   });
 
+  test('an autopilot counts as a step, and a goal without one does not', async () => {
+    const use = (id: string, name: string, input: object) => reply([{ type: 'tool_use', id, name, input }]);
+    const goal = { text: 'Fishing 99', metric: 'skill_level', key: 'Fishing', target: 99 };
+    for (const [input, status] of [[{ ...goal, autopilot: { script: 'fish' } }, 'more'], [goal, 'unverified']] as const) {
+      const { d } = deps([use('a', 'set_goal', input), use('b', 'finish', { status: 'more', summary: 'The goal is set.' })], { setGoal: () => {} });
+      d.store.saveScript('fish', 'fish', 'return 1;');
+      expect((await runInstruction(d, 'get 99 fishing', 'sam', new AbortController().signal)).finishStatus).toBe(status);
+    }
+  });
+
   test('finish carries its status: explicit outcomes only', async () => {
     const run = async (input: Record<string, unknown>) => {
       const { d } = deps([reply([{ type: 'tool_use', id: 't1', name: 'finish', input }])]);

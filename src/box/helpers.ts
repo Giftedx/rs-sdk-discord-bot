@@ -2494,6 +2494,8 @@ export async function travelTo(
 ): Promise<TravelResult> {
   const log = opts.log ?? console.log;
   const goal = routePoint(dest, sdk);
+  // A death on the way starts a new life at the respawn place. This travel must not walk back into the danger.
+  const startLifeId = opts.startLifeId ?? sdk.getState()?.player?.lifeId;
   const used: string[] = [];
   const failures = new Map<object, number>();
   const avoid = new Set<object>();
@@ -2501,7 +2503,7 @@ export async function travelTo(
   const end = (reason: string, message: string, extra: Partial<TravelResult> = {}): TravelResult => ({ ok: false, reason, message, used, ...extra });
   let lastText = '';
   for (let turn = 0; turn < 60; turn++) {
-    if (!isAlive(sdk, opts.startLifeId)) return end('dead', 'The player is dead.');
+    if (!isAlive(sdk, startLifeId)) return end('dead', 'The player died.');
     if (isFleeing(opts.protections)) return end('fleeing', 'The protections took over.');
     if ((opts.deadline !== undefined && Date.now() >= opts.deadline) || timeLeftMs() <= 5_000) return end('deadline', 'No time left.');
     if (opts.stopOnCombat && sdk.getState()?.player?.combat?.inCombat) return end('combat', 'The player is in combat.');
@@ -2513,9 +2515,10 @@ export async function travelTo(
     if (!first) return { ok: true, message: `At (${goal.x}, ${goal.z}, floor ${goal.level}).`, used };
     if (first.kind === 'walk') {
       const final = plan.steps.length === 1;
-      const onSurface = goal.level === 0 && first.to.level === 0 && first.to.z < 6400;
-      const walkOpts = { ...opts, tolerance: final ? opts.tolerance ?? 1 : 0 };
+      // The safe waypoints are for the ground outside, also on the way to an upper floor or a cave.
+      const walkOpts = { ...opts, startLifeId, tolerance: final ? opts.tolerance ?? 1 : 0 };
       const here = sdk.getState()!.player!;
+      const onSurface = (here.level ?? 0) === 0 && here.worldZ < 6400 && first.to.level === 0 && first.to.z < 6400;
       const res = onSurface
         ? await safeWalkTo(bot, sdk, { x: first.to.x, z: first.to.z }, walkOpts)
         : await walkRoute(bot, sdk, [{ x: first.to.x, z: first.to.z }], walkOpts);

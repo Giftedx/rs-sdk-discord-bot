@@ -5,7 +5,7 @@ import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import { hasVisible, neutralizeLinks, sliceCodePoints } from '../shared/sanitize';
 import type { ChannelLine } from './addressee';
 import type { GuildContext } from './guild-context';
-import { refreshResult } from './next-steps';
+import { heldRequest, refreshResult } from './next-steps';
 import { rowDisplayText } from './work-message';
 
 /** The longest request text that the queue takes. */
@@ -126,7 +126,7 @@ export function createSubmitter(ctx: GuildContext, forgetOffer: (userId: string)
     // The queue would end it at once. During a pause it waits, and the game can come back.
     if (!db.isPaused(guildCfg.name) && ctx.idle?.closed()) return 'game';
     if (req.resumeId && !db.resumeTarget(guildCfg.name, req.resumeId)) return 'taken';
-    const admitted = admit.check(req.userId, req.text, db.countWaiting(guildCfg.name), db.countWaitingByUser(guildCfg.name, req.userId), req.answer);
+    const admitted = admit.check(req.userId, req.text, db.countWaiting(guildCfg.name, heldRequest(ctx)), db.countWaitingByUser(guildCfg.name, req.userId), req.answer);
     return admitted.ok ? null : admitted.reason;
   }
 

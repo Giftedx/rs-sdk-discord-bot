@@ -166,15 +166,16 @@ export function cancelWaiting(ctx: Ctx, id: number, summary?: string): boolean {
 
 /**
  * Cancels the waiting next step of one request, or of every request. `summary` goes into the queue row.
- * `why` takes the place of the promise in the last result of the request, so players read it.
+ * `except`: a request that goes on. `why` takes the place of the promise in the last result of the request, so players read it.
  */
-export function endNextSteps(ctx: Ctx, opts: { summary: string; why: string; request?: number }): LostStep[] {
+export function endNextSteps(ctx: Ctx, opts: { summary: string; why: string; request?: number; except?: number | null }): LostStep[] {
   const { db, guildCfg } = ctx;
   const lost: LostStep[] = [];
   for (const row of db.listQueue(guildCfg.name)) {
     if (row.status !== 'waiting' || row.wake !== 'continue') continue;
     const step = parseContinuation(row.text);
     if (opts.request !== undefined && step?.rootId !== opts.request) continue;
+    if (step && step.rootId === opts.except) continue;
     if (!db.cancelWaiting(row.id, opts.summary) || !step) continue;
     lost.push({ request: step.rootId, user: row.user, userId: row.userId, text: step.request });
     void refreshResult(ctx, db.lastResultOf(step.rootId), opts.why);

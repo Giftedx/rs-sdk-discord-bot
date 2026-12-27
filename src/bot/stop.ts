@@ -156,6 +156,13 @@ export function createStopper(ctx: GuildContext, { endOffers, takeBack, dropConf
     return db.listQueue(guildCfg.name).find(takesFurther)?.id ?? id;
   }
 
+  /**
+   * True when a stop of this work also ends the autopilot: it is a run of the autopilot, or the request that just
+   * started it. The stop of another request ends only that request.
+   */
+  const endsAutopilot = (row: InstructionRow): boolean =>
+    row.wake === 'autopilot' || (requestOf(row) !== null && requestOf(row) === heldRequest(ctx));
+
   /** Ends the request of row `id`, whichever of its steps runs or waits, and no other work. Null: it has ended. */
   function endRequest(id: number, who: Who): Ended | null {
     const row = db.getInstruction(goesOnAs(id));
@@ -164,9 +171,8 @@ export function createStopper(ctx: GuildContext, { endOffers, takeBack, dropConf
     if (cur?.agent) {
       endOffers();
       const what = abortWork(cur, who);
-      // The stop of an autopilot run ends the autopilot. The stop of a player's request ends only that request.
       const held = heldRequest(ctx);
-      const autopilotOff = cur.row.wake === 'autopilot' && ctx.stopAutopilot('stopped by a user');
+      const autopilotOff = endsAutopilot(cur.row) && ctx.stopAutopilot('stopped by a user');
       // The request that started the autopilot ends with it. Else its next step starts the autopilot again.
       if (autopilotOff && held !== null) endNextSteps(ctx, { ...by(who), request: held });
       return { stopping: `${what}.${autopilotOff ? ' The autopilot is off.' : ''}` };
@@ -196,10 +202,11 @@ export function createStopper(ctx: GuildContext, { endOffers, takeBack, dropConf
   function stopAll(who: Who, target: number | null, justSent: readonly string[]): string {
     endOffers();
     const cur = target === null ? null : running(target);
-    // A stop of an autopilot run, or a stop of work that runs no more, also ends the autopilot. A stop of a
-    // player's request that came between autopilot runs ends only that request.
-    const autopilotOff = (!cur || cur.row.wake === 'autopilot') && ctx.stopAutopilot('stopped by a user');
-    const lost = endNextSteps(ctx, by(who));
+    // A stop of work that runs no more also ends the autopilot. While the autopilot goes on, the request that it
+    // works for keeps its next step: else nobody checks the goal.
+    const held = heldRequest(ctx);
+    const autopilotOff = (!cur || endsAutopilot(cur.row)) && ctx.stopAutopilot('stopped by a user');
+    const lost = endNextSteps(ctx, { ...by(who), except: autopilotOff ? null : held });
     const unsent = unsend(justSent, who);
     const steps = lost.length ? lostText(lost, who, cur || autopilotOff ? 'also ' : '') : '';
     const rest = [steps, endRowsOf(justSent, who)].filter(Boolean).join(' ');

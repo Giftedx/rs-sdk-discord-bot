@@ -504,8 +504,9 @@ export function createGuildRouter(ctx: GuildContext) {
 
   /** The place, the words and the votes of each row that waits. The caller caps it. */
   const queueLines = (waiting: InstructionRow[]): string[] => waiting.map((w, i) => {
+    const held = w.wake === 'continue' && requestOf(w) === heldRequest(ctx) ? ' (after the autopilot)' : '';
     const votes = db.countQueueVotes(w.id);
-    return `${i + 1}. #${w.id}: ${cleanUntrusted(rowDisplayText(w)).replace(/\s+/g, ' ')}${byPlayer(w)}${votes > 0 ? ` (👍 ${votes})` : ''}`;
+    return `${i + 1}. #${w.id}: ${cleanUntrusted(rowDisplayText(w)).replace(/\s+/g, ' ')}${byPlayer(w)}${held}${votes > 0 ? ` (👍 ${votes})` : ''}`;
   });
 
   /**
