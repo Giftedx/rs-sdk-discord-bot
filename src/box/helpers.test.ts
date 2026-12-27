@@ -4,6 +4,7 @@ import {
   checked,
   checkJobActions,
   chooseDialog,
+  talkThrough,
   climbStairs,
   currentHp,
   depositAllExcept,
@@ -723,6 +724,77 @@ describe('tick, message, dialog, world interaction, and walking rails', () => {
       sendClickDialog: async () => ({ success: false, message: 'Disconnected' }),
     };
     expect(await chooseDialog({}, failed, 1)).toEqual({ ok: false, reason: 'Disconnected' });
+  });
+
+  /** A talk as a list of pages: a string is a continue page, an array holds replies, a number is a pause in ticks. */
+  function talkSdk(script: (string | string[] | number)[], saves: () => void = () => {}) {
+    let at = 0;
+    let pause = 0;
+    const clicked: string[] = [];
+    const settle = () => {
+      const now = script[at];
+      if (typeof now === 'number') { pause = now; at++; }
+      if (at >= script.length) saves();
+    };
+    settle();
+    const click = (text: string) => { clicked.push(text); at++; settle(); return { success: true, message: 'ok' }; };
+    const page = () => {
+      const now = script[at];
+      if (pause > 0 || now === undefined || typeof now === 'number') return { isOpen: false, isWaiting: false, options: [] };
+      const texts = typeof now === 'string' ? ['Click here to continue'] : now;
+      return { isOpen: true, isWaiting: false, pageId: `p${at}`, options: texts.map((text, i) => ({ index: i + 1, componentId: at * 10 + i, text })) };
+    };
+    const sdk = {
+      getState: () => ({ player: alivePlayer(), dialog: page() }),
+      getDialog: page,
+      waitForTicks: async () => { if (pause > 0) pause--; },
+      sendClickDialog: async () => { throw new Error('unguarded click'); },
+      clickDialogByText: async (pattern: RegExp) => {
+        const option = page().options.find(o => pattern.test(o.text));
+        if (!option) return { success: false, message: 'no match' };
+        const now = script[at];
+        return click(typeof now === 'string' ? now : option.text);
+      },
+    } as unknown as HelperSdk;
+    return { sdk, clicked };
+  }
+  const narnode = [
+    'Welcome.', 'It is a pleasure.', ["You seem worried, what's up?", 'Nice place.'], 'Come with me.', 6,
+    'The Grand Tree is dying.', ["I'd be happy to help!", "I'm sorry I don't want to be involved."],
+    ...Array.from({ length: 12 }, (_, i) => `After ${i}`),
+  ];
+
+  test('talkThrough follows a quest talk through a pause to the last page, where the quest starts', async () => {
+    let started = false;
+    const reply = talkSdk(narnode, () => { started = true; });
+    await chooseDialog({}, reply.sdk, /worried/i);
+    expect(started).toBe(false);
+
+    const { sdk, clicked } = talkSdk(narnode, () => { started = true; });
+    const res = await talkThrough({}, sdk, [/happy to help/gi, 'you seem worried']);
+    expect(res).toEqual({ ok: true, pages: 16, chosen: ["You seem worried, what's up?", "I'd be happy to help!"], left: [], options: [] });
+    expect(started).toBe(true);
+    expect(clicked.at(-1)).toBe('After 11');
+  });
+
+  test('talkThrough leaves an unknown choice open and goes on from there', async () => {
+    const { sdk, clicked } = talkSdk(narnode);
+    const first = await talkThrough({}, sdk, [/worried/i]);
+    expect(first).toMatchObject({ ok: false, reason: 'unexpected_choice', pages: 4, options: narnode[6] });
+    expect(clicked.at(-1)).toBe('The Grand Tree is dying.');
+    expect(await talkThrough({}, sdk, [/happy/i])).toMatchObject({ ok: true, pages: 12 });
+  });
+
+  test('talkThrough reports a talk that did not open, ended early, stalled or was stopped', async () => {
+    expect(await talkThrough({}, talkSdk([]).sdk)).toMatchObject({ ok: false, reason: 'no_dialog' });
+    expect(await talkThrough({}, talkSdk(['Go away.']).sdk, ['Yes'])).toMatchObject({ ok: false, reason: 'choices_left', left: ['Yes'], pages: 1 });
+    expect(await talkThrough({}, talkSdk(['a', 'b', 'c']).sdk, [], { maxPages: 2 })).toMatchObject({ ok: false, reason: 'page_limit', pages: 2 });
+    expect(await talkThrough({}, talkSdk(['a']).sdk, [], { signal: AbortSignal.abort() })).toMatchObject({ ok: false, reason: 'aborted', pages: 0 });
+    expect(await talkThrough({}, talkSdk(['a']).sdk, [], { deadline: 0 })).toMatchObject({ ok: false, reason: 'deadline', pages: 0 });
+    const stuck = { ...talkSdk(['a']).sdk, getDialog: () => ({ isOpen: true, isWaiting: true, options: [] }) } as unknown as HelperSdk;
+    expect(await talkThrough({}, stuck)).toMatchObject({ ok: false, reason: 'stalled' });
+    const refused = { ...talkSdk(['a']).sdk, clickDialogByText: async () => ({ success: false, message: 'Disconnected' }) } as unknown as HelperSdk;
+    expect(await talkThrough({}, refused)).toMatchObject({ ok: false, reason: 'Disconnected' });
   });
 
   test('sail stops on an unknown reply or a failed click', async () => {

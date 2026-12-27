@@ -110,6 +110,28 @@ export interface SkillAction {
   src: string;
 }
 
+/** [x, z, floor, area]. Tiles with the same area number are joined on foot, with the doors open. */
+export type LinkEnd = [number, number, number, number];
+
+/** An object (or a boat trip) that joins two areas between which nobody can walk. */
+export interface WorldLink {
+  /** Object id, or undefined for a trip. */
+  id?: number;
+  /** Id of a trip in travel.json. */
+  trip?: string;
+  name: string;
+  /** Tile of the object. */
+  at?: [number, number];
+  /** Options to use, in order: ["Open", "Climb-down"]. */
+  ops: string[];
+  /** The options clear the way (a web). The player must then walk to `to`, and the SDK map still shows a wall there. */
+  through?: boolean;
+  choices?: string[];
+  from: LinkEnd;
+  to: LinkEnd;
+  needs?: string[];
+}
+
 /** [x, z, plane, count, f2p 1/0] */
 export type NpcSpawn = [number, number, number, number, number];
 
@@ -122,6 +144,9 @@ export interface WorldKnowledge {
   travel(): readonly TravelTrip[];
   quests(): readonly WorldQuest[];
   skills(): readonly SkillAction[];
+  links(): readonly WorldLink[];
+  /** South-west corners of 8x8 zones that the SDK map shows as open land and that are sea. */
+  voids(): readonly [number, number][];
 }
 
 export const WORLD_KNOWLEDGE_DIR = resolve(import.meta.dir, '..', '..', 'knowledge', 'world');
@@ -143,6 +168,8 @@ export function createWorldKnowledge(load: (file: string) => unknown): WorldKnow
     travel: () => get<TravelTrip[]>('travel.json', 'trips'),
     quests: () => get<WorldQuest[]>('quests.json', 'quests'),
     skills: () => get<SkillAction[]>('skills.json', 'actions'),
+    links: () => get<WorldLink[]>('links.json', 'links'),
+    voids: () => get<[number, number][]>('links.json', 'voids'),
   };
 }
 

@@ -33,6 +33,8 @@ export interface GoalSpec {
   baseline: number | null;
   startedAt: number;
   autopilot: Autopilot | null;
+  /** The player request that set the goal. Its next step waits while the autopilot runs. */
+  request?: number;
 }
 
 /** The parts of the game state that a goal reads. */
@@ -188,6 +190,7 @@ export function readGoalSpec(raw: unknown): GoalSpec | null {
     baseline: typeof g.baseline === 'number' ? g.baseline : null,
     startedAt: g.startedAt,
     autopilot,
+    ...(Number.isInteger(g.request) ? { request: g.request as number } : {}),
   };
 }
 

@@ -37,7 +37,7 @@ describe('DISCORD_DEDICATED_CHANNEL', () => {
 });
 
 test('ESCALATION_MODEL takes off and none, like the other settings that can be off', () => {
-  expect(loadBotConfig(base, '/r').escalationModel).toBe('claude-opus-5-5');
+  expect(loadBotConfig(base, '/r').escalationModel).toBe('claude-opus-5-6');
   expect(loadBotConfig({ ...base, ESCALATION_MODEL: 'claude-sonnet-5-5' }, '/r').escalationModel).toBe('claude-sonnet-5-5');
   for (const value of ['off', 'none', 'OFF']) expect(loadBotConfig({ ...base, ESCALATION_MODEL: value }, '/r').escalationModel).toBeNull();
 });

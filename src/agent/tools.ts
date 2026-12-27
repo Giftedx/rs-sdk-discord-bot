@@ -342,7 +342,7 @@ async function readJournal(input: Record<string, unknown>, quests: NonNullable<A
   onProgress(`Reading the journal page of ${entry.name}.`);
   const page = await quests.journal(entry.name);
   const state = { new: 'not started', started: 'in progress', done: 'finished' }[entry.state];
-  if (!page) return `${entry.name}: ${state}. The page did not open. Close any window or dialogue in the game, then call this again.`;
+  if (!page) return `${entry.name}: ${state}. The page did not open. If a talk is open, finish it with helpers.talkThrough, because closing it cancels the quest step. Close any other window. Then call this again.`;
   const steps = (done: boolean) => page.journal.lines.filter(l => l.done === done).map(l => `- ${l.text}`).join('\n') || '- none';
   return wrapXmlData('untrusted_game_state', `${entry.name}: ${state}.${page.live ? '' : ` The page did not open now. This is the page of ${stamp(page.at)} UTC, so it can be old.`}
 Done steps:
@@ -934,7 +934,7 @@ export async function executeToolCall(
       content = !spec
         ? 'Goal set.'
         : `Goal set: ${goalTarget(spec)}. The bot measures the progress.${spec.autopilot
-          ? ` After this wake ends, the autopilot repeats ${spec.autopilot.script} (${spec.autopilot.timeoutS} s per run, at most ${spec.autopilot.maxHours} h) with no model call. Finish this wake now and do not set a timer to continue.${warn}`
+          ? ` After this wake ends, the autopilot repeats ${spec.autopilot.script} (${spec.autopilot.timeoutS} s per run, at most ${spec.autopilot.maxHours} h) with no model call. Finish this wake now with status "more" and do not set a timer to continue: the next step waits until the autopilot ends, and then you check the goal and do the rest of the request.${warn}`
           : spec.metric === 'quests'
             ? ' The count starts now. No script repeats a quest: work on one quest at a time, and finish with status "more" while quests are left, so the bot wakes you for the next step.'
             : ''}`;

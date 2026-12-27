@@ -518,7 +518,7 @@ describe('the item ledger and record_quest tools', () => {
     page = { ...page!, live: false };
     expect(await call('biohazard')).toContain('so it can be old');
     page = null;
-    expect(await call('biohazard')).toContain('The page did not open.');
+    expect(await call('biohazard')).toContain('The page did not open. If a talk is open, finish it');
     await expect(call('Cabin Fever')).rejects.toThrow('The game has no quest "Cabin Fever"');
     list = null;
     await expect(call('biohazard')).rejects.toThrow('not readable now');

@@ -3,7 +3,7 @@
 import { chmodSync } from 'node:fs';
 import { Database } from 'bun:sqlite';
 import type { EventKind, WakeKind } from '../shared/runtime';
-import { parseContinuation } from '../shared/continuation';
+import { continuationPrefix, parseContinuation } from '../shared/continuation';
 
 export type DbEventType = EventKind | 'low_hp' | 'inventory_full' | 'watchdog' | 'wake_skipped' | 'boot';
 export type { EventKind, WakeKind };
@@ -361,6 +361,9 @@ const MIGRATIONS: string[] = [
    UPDATE feats SET user = NULL WHERE user_id IS NULL;`,
 ];
 
+/** Leaves out the next step of one request. A pattern of '' leaves out nothing. */
+const NOT_HELD_SQL = "NOT (wake = 'continue' AND text LIKE ?)";
+const heldPattern = (request: number | null): string => (request === null ? '' : `${continuationPrefix(request)}%`);
 // Lower runs first. A continuation and an autopilot run come after every waiting instruction, so players
 // can always interject; a continuation of a player request goes before an autopilot run.
 const WAKE_PRIORITY_SQL = "CASE wake WHEN 'trigger_urgent' THEN 0 WHEN 'instruction' THEN 2 WHEN 'continue' THEN 3 WHEN 'autopilot' THEN 4 ELSE 1 END";
@@ -507,8 +510,9 @@ export function openDb(path: string, now: () => number = Date.now) {
       const r = db.query('SELECT * FROM instructions WHERE id = ?').get(id) as Raw | null;
       return r ? toInstruction(r) : null;
     },
-    nextWaiting(guild: string): InstructionRow | null {
-      const r = db.query(`SELECT * FROM instructions WHERE guild = ? AND status = 'waiting' ORDER BY ${WAKE_PRIORITY_SQL}, COALESCE(rank, id), id LIMIT 1`).get(guild) as Raw | null;
+    /** `held`: a request whose next step stays in the queue for now (its autopilot runs). */
+    nextWaiting(guild: string, held: number | null = null): InstructionRow | null {
+      const r = db.query(`SELECT * FROM instructions WHERE guild = ? AND status = 'waiting' AND ${NOT_HELD_SQL} ORDER BY ${WAKE_PRIORITY_SQL}, COALESCE(rank, id), id LIMIT 1`).get(guild, heldPattern(held)) as Raw | null;
       return r ? toInstruction(r) : null;
     },
     runningInstruction(guild: string): InstructionRow | null {
@@ -563,8 +567,8 @@ export function openDb(path: string, now: () => number = Date.now) {
       const r = db.query('SELECT MAX(created_at) AS t FROM instructions WHERE guild = ? AND wake = ?').get(guild, wake) as { t: number | null };
       return r.t ?? null;
     },
-    countWaiting(guild: string): number {
-      return (db.query('SELECT COUNT(*) AS n FROM instructions WHERE guild = ? AND status = \'waiting\'').get(guild) as { n: number }).n;
+    countWaiting(guild: string, held: number | null = null): number {
+      return (db.query(`SELECT COUNT(*) AS n FROM instructions WHERE guild = ? AND status = 'waiting' AND ${NOT_HELD_SQL}`).get(guild, heldPattern(held)) as { n: number }).n;
     },
     countWaitingByUser(guild: string, userId: string): number {
       return (db.query('SELECT COUNT(*) AS n FROM instructions WHERE guild = ? AND status = \'waiting\' AND user_id = ?').get(guild, userId) as { n: number }).n;

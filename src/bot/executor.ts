@@ -35,7 +35,7 @@ import { drawInspection, equippedHead, inspectionFilename } from './inspection-a
 import { progressText } from './progress-text';
 import { playerName, playerOf } from './story';
 import { nextIdeas, resultRow, STOP_BTN_PREFIX } from './next-moves';
-import { cancelWaiting, promiseLine, refreshLate, refreshResult, requestOf, resultText } from './next-steps';
+import { cancelWaiting, heldRequest, promiseLine, refreshLate, refreshResult, requestOf, resultText } from './next-steps';
 import { addStepProgress, judgeRequest, NOT_CHECKED, xpBetween, type Finding, type StepProgress } from './request-outcome';
 import {
   buildReceipt, dayName, endedOf, observeBank, receiptChanges, receiptEvent, proofText, RECEIPT_LABELS, RECEIPT_LINES_MAX, RECEIPT_SUMMARY_MAX, receiptLines, tabLine, WAKE_LABELS, type Ended,
@@ -440,6 +440,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     const gp = ctx.goalProgress();
     const includeQueue = ctxOpts?.includeQueue ?? true;
     const row = ctx.current?.row;
+    const held = heldRequest(ctx);
     return wakeContextText({
       // The queue gave this row before its start, so a start time in it is from an earlier run.
       restarted: (row?.wake === 'instruction' || row?.wake === 'continue') && row.startedAt !== null,
@@ -447,7 +448,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       goalLine: gp ? goalSummary(ctx.getGoal(), gp.spec, gp.progress) : null,
       // A review wake gets no player text: the same rule as the queue.
       lastInstruction: includeQueue ? lastInstructionText((row && workBefore(row.id)) ?? db.lastFinishedInstruction(guildCfg.name)) : null,
-      queue: db.listQueue(guildCfg.name).filter(r => r.status === 'waiting').map(r => r.text),
+      queue: db.listQueue(guildCfg.name).filter(r => r.status === 'waiting' && !(r.wake === 'continue' && requestOf(r) === held)).map(r => r.text),
       includeQueue,
       timers: db.listTimers(guildCfg.name),
       tab: tabLine(link.tabStatus(), link.tabReason()),
@@ -639,7 +640,12 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
       return ok;
     },
     post: text => { ctx.advLog?.add(text); },
-    setGoal: (text, spec) => { ctx.setGoal(text, spec ?? null); void ctx.card?.update(); },
+    setGoal: (text, spec) => {
+      // A stuck autopilot, a death or a timer wakes me. The goal that I set then still belongs to the request from before.
+      const request = requestOf(ctx.current?.row ?? null) ?? ctx.getGoalSpec()?.request;
+      ctx.setGoal(text, spec ? { ...spec, ...(request === undefined ? {} : { request }) } : null);
+      void ctx.card?.update();
+    },
     ...(m.escalationModel ? { escalationModel: m.escalationModel } : {}),
     // Item ledger and finished quests.
     itemLedger: item => db.itemLedger(guildCfg.name, item),
@@ -904,7 +910,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
 
   /** The line under a receipt that says if the request goes on. At the monthly cap I would refuse a "continue". */
   const continuationNote = (d: ContinueDecision): string | null => (d.next
-    ? promiseLine(d.next)
+    ? promiseLine(d.next, heldRequest(ctx) === d.next.rootId)
     : d.why ? `-# More is left, but I stop here: ${d.why}.${budget.overCap() ? '' : ' Say "continue" to go on.'}` : null);
 
   function runNext(budgetSnap?: BudgetStatus, paused?: boolean): void {
@@ -920,7 +926,7 @@ export function createGuildExecutor(ctx: GuildContext, opts: GuildExecutorOption
     const overCap = budgetSnap ? budgetSnap.blocked === 'month_cap' : budget.overCap();
     if (overCap) return endQueue(ch);
     if (paused ?? db.isPaused(guildCfg.name)) return;
-    const row = db.nextWaiting(guildCfg.name);
+    const row = db.nextWaiting(guildCfg.name, heldRequest(ctx));
     // A row that needs the game waits in the queue while the tab logs in after an idle logout.
     if (!row || ctx.idle?.hold(row) || !db.startInstruction(row.id)) return;
     const p: Promise<void> = runOne(row, ch)

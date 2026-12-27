@@ -7,7 +7,7 @@ This project uses the work of other projects. This file lists each one, where th
 - Source: <https://github.com/MaxBittker/rs-sdk>
 - Licence: MIT
 - Maintained fork: <https://github.com/Giftedx/rs-sdk>
-- Pinned commit: `871cca19a474bb0fafa6e6dbcec760489d99d5cf`
+- Pinned commit: `10232fe06b67521402e6705338ac98976e052e88`
 
 This repository uses rs-sdk in two places:
 
@@ -42,7 +42,9 @@ SOFTWARE.
 
 ## World knowledge data (`knowledge/world/`)
 
-`scripts/import-rs-sdk-bot-knowledge.ts` generates the JSON files in `knowledge/world/` from the generated knowledge of the rs-sdk-bot project (same owner, same rev-289 content). The files hold facts and source references, not code and not game art. Each file has an `_about.source` field that names its origin. Two inputs are third-party work under the MIT licence:
+`scripts/build-links.ts` generates `links.json` from the scripts and maps of the pinned [rs-sdk](#rs-sdk). It holds tiles, option names and conditions, not code.
+
+For the other files, `scripts/import-rs-sdk-bot-knowledge.ts` generates the JSON from the generated knowledge of the rs-sdk-bot project (same owner, same rev-289 content). The files hold facts and source references, not code and not game art. Each file has an `_about.source` field that names its origin. Two inputs are third-party work under the MIT licence:
 
 ### UberMouse/rs-sdk world map data
 

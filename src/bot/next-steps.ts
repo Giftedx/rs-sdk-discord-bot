@@ -7,6 +7,7 @@ import { REFUSED_SUMMARY } from '../agent/loop';
 import { cardIsGone } from '../discord/status-card';
 import type { InstructionRow } from '../orchestrator/db';
 import { parseContinuation, type ContinuationChain } from '../shared/continuation';
+import { readGoalSpec } from '../shared/goal';
 import { errText } from '../shared/runtime';
 import { capDiscordText, DISCORD_MAX, neutralizeLinks } from '../shared/sanitize';
 import type { GuildContext } from './guild-context';
@@ -34,8 +35,17 @@ type Db = Pick<GuildContext, 'db' | 'guildCfg'>;
 
 /** The line about the next step in a result. It keeps its first words, so that a change of plan finds it. */
 const PROMISE = '-# More to do: ';
-export const promiseLine = (next: Pick<ContinuationChain, 'step'>): string =>
-  `${PROMISE}I go on with step ${next.step + 1} next. Press **Stop** to end this request.`;
+export const promiseLine = (next: Pick<ContinuationChain, 'step'>, autopilot = false): string =>
+  `${PROMISE}${autopilot ? 'the autopilot repeats the work, and I check the result when it ends.' : `I go on with step ${next.step + 1} next.`} Press **Stop** to end this request.`;
+
+/**
+ * The request whose work the autopilot does now, or null. Its next step waits until the autopilot ends: a step before
+ * that costs money and finds the goal half done.
+ */
+export function heldRequest({ db, guildCfg }: Db): number | null {
+  const spec = readGoalSpec(db.getGoalSpec(guildCfg.name));
+  return spec?.autopilot ? spec.request ?? null : null;
+}
 
 /** The text of a result. A long report loses its end, and never the lines under it: they explain the button. */
 export function resultText(ctx: Pick<Ctx, 'cleanUntrusted'>, report: string, under: string): string {
@@ -56,7 +66,7 @@ function promisedStep({ db, guildCfg }: Db, row: InstructionRow): ContinuationCh
 /** The line about the next step as it fits now, for a result that promised one. */
 export function promiseNow(ctx: Db, row: InstructionRow): string {
   const step = promisedStep(ctx, row);
-  if (step) return promiseLine(step);
+  if (step) return promiseLine(step, heldRequest(ctx) === step.rootId);
   return ctx.db.requestOutcome(row.id) === 'stopped' ? '-# The next step did not start.' : `${PROMISE}this request goes on below.`;
 }
 
@@ -156,15 +166,16 @@ export function cancelWaiting(ctx: Ctx, id: number, summary?: string): boolean {
 
 /**
  * Cancels the waiting next step of one request, or of every request. `summary` goes into the queue row.
- * `why` takes the place of the promise in the last result of the request, so players read it.
+ * `except`: a request that goes on. `why` takes the place of the promise in the last result of the request, so players read it.
  */
-export function endNextSteps(ctx: Ctx, opts: { summary: string; why: string; request?: number }): LostStep[] {
+export function endNextSteps(ctx: Ctx, opts: { summary: string; why: string; request?: number; except?: number | null }): LostStep[] {
   const { db, guildCfg } = ctx;
   const lost: LostStep[] = [];
   for (const row of db.listQueue(guildCfg.name)) {
     if (row.status !== 'waiting' || row.wake !== 'continue') continue;
     const step = parseContinuation(row.text);
     if (opts.request !== undefined && step?.rootId !== opts.request) continue;
+    if (step && step.rootId === opts.except) continue;
     if (!db.cancelWaiting(row.id, opts.summary) || !step) continue;
     lost.push({ request: step.rootId, user: row.user, userId: row.userId, text: step.request });
     void refreshResult(ctx, db.lastResultOf(step.rootId), opts.why);

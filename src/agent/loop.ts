@@ -358,7 +358,8 @@ export async function runInstruction(
         evidenceKind = out.evidence;
         if (out.entryDenied) entryDenied = true;
         if (out.evidence === 'change') changedBy = use.name;
-        if (out.evidence === 'action' || out.evidence === 'timeout') acted = true;
+        // An autopilot that repeats a script that worked before is a step too: the next step waits for its end.
+        if (out.evidence === 'action' || out.evidence === 'timeout' || (use.name === 'set_goal' && out.evidence === 'change' && (use.input as { autopilot?: unknown } | null)?.autopilot)) acted = true;
         if (out.evidence === 'action' || out.evidence === 'state' || (out.evidence === 'change' && !lastActionAt)) {
           // Keep the first read after an action. A read that comes with finish must not hide it.
           observedAt ||= turns;

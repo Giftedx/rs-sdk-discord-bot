@@ -33,7 +33,7 @@ Check that the line for `vendor/rs-sdk` starts with a space and the [pinned revi
 
 The GitHub ZIP omits the SDK. For [sample cards](cards.md#render-the-cards) or [queue tests](#choose-a-check), skip the SDK.
 
-For game files without Git, download the [matching rs-sdk archive](https://github.com/Giftedx/rs-sdk/archive/871cca19a474bb0fafa6e6dbcec760489d99d5cf.zip). Extract the contents of its top folder into an empty `vendor/rs-sdk/` folder. Check for these files directly under the project root.
+For game files without Git, download the [matching rs-sdk archive](https://github.com/Giftedx/rs-sdk/archive/10232fe06b67521402e6705338ac98976e052e88.zip). Extract the contents of its top folder into an empty `vendor/rs-sdk/` folder. Check for these files directly under the project root.
 
 - `vendor/rs-sdk/sdk/formatter.ts`
 - `vendor/rs-sdk/server/engine/package.json`
@@ -163,7 +163,7 @@ Before you change `src/gamelink/game-tab.ts`, run the full `bun test` on your ow
 | `knowledge/` | Game reference pages (`knowledge/*.md`) and structured quest, travel and skill data (`knowledge/world/`). `src/agent/knowledge.ts` also loads `vendor/rs-sdk/learnings/`, indexes `vendor/rs-sdk/wiki/`, and generates item, weapon, armour, and food pages from `src/agent/catalog.ts` and `src/agent/wield.ts`. |
 | `deploy/apparmor/` | The readable copy of the AppArmor profile. |
 | `deploy/systemd/` | The systemd units of the bot, `rs-boxd`, gamelink (`rs-gamelink.service` and `rs-gamelink@.service`), the firewalls (`ufw-rs-egress.conf`), the backup, the weekly restore test, the revision check and the alerts. |
-| `vendor/rs-sdk/` | The Giftedx fork of MaxBittker/rs-sdk, pinned at commit `871cca1`. This project never edits it. Its `sdk/runner.ts` runs every job, and its `learnings/`, `wiki/` and `sdk/API.md` reach the AI as trusted knowledge, so a pin update needs a review of the whole submodule diff ([CONTRIBUTING.md](../CONTRIBUTING.md#rules), rule 2). |
+| `vendor/rs-sdk/` | The Giftedx fork of MaxBittker/rs-sdk, pinned at commit `10232fe`. This project never edits it. Its `sdk/runner.ts` runs every job, and its `learnings/`, `wiki/` and `sdk/API.md` reach the AI as trusted knowledge, so a pin update needs a review of the whole submodule diff ([CONTRIBUTING.md](../CONTRIBUTING.md#rules), rule 2). |
 | `docs/` | The guides and the design. |
 | `docs/assets/` | The banner of the README (`banner.svg`), the social preview (`social-preview.png`) that GitHub shows with a shared link, and card samples without game art (`card-*.png`, drawn by `bun run cards` in a copy without `vendor/`). |
 | `src/cards/fonts/` | The two card fonts, Grenze Gotisch and Alegreya Sans, each with its SIL Open Font License. |
@@ -275,6 +275,7 @@ Scripts that you run:
 | `scripts/box-check.ts` | Runs jobs through the real job runner as `BOX_USER`, and checks that a job cannot read the secrets of the bot. With `BOXD_SOCKET` set, the jobs go through `rs-boxd`, and it also checks that a job runs with `NoNewPrivs: 1` in `/proc/self/status`. | Linux | none. Run as the bot user with `BOX_USER=<user>`, plus `BOXD_SOCKET=<socket>` for `rs-boxd`, while the bot is stopped (a job of the bot and a job of the check break each other). | One JSON line. Exit code 0 when every check passed. |
 | `scripts/live-check.ts` | Live check of the served game client and of the gateway, in one session of less than 3 minutes. | Linux | `local` or `demo` | `live-check-<mode>-<date>.json` |
 | `scripts/seed-check.ts` | Runs each seed script on the local stack as a job, with a short limit. | Linux (WSL2 included), local stack only | none. Optional: `SEED_CHECK_MS`, `SEED_ONLY`, `SEED_DIR`. | One JSON line per script and a summary line, `seed-check-<name>.txt` |
+| `scripts/build-links.ts` | Builds `knowledge/world/links.json`, the ladders, stairs, caves and boats of the route planner, from the scripts and maps of `vendor/rs-sdk`. Run it after each move of the SDK pin. It takes about 10 seconds. | any | none | Sorted, deterministic JSON in `knowledge/world/links.json` |
 | `scripts/import-rs-sdk-bot-knowledge.ts` | Imports rev-289 world knowledge from an `rs-sdk-bot` checkout into `knowledge/world/*.json`. | any | `<rs-sdk-bot path>`, optional `--content`, `--out` | Sorted, deterministic JSON files in `knowledge/world/` |
 
 [running-the-bot.md](running-the-bot.md) describes `scripts/bot-smoke.ts`. [deploy-server.md](deploy-server.md) describes the other `scripts/server-*.sh` scripts.

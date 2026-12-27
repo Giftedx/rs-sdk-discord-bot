@@ -37,7 +37,7 @@ import { drawInspection, inspectionArt, inspectionFilename } from './inspection-
 import {
   ANSWER_BTN_PREFIX, ANSWER_INPUT_ID, ANSWER_MODAL_PREFIX, BOARD_BTN_ID, BOARD_SIZE, boardData, boardText, CONTINUE_BTN_PREFIX, IDEA_BTN_PREFIX, ideaByKey, ideaRow, nextIdeas, STOP_BTN_PREFIX,
 } from './next-moves';
-import { endNextSteps, requestOf } from './next-steps';
+import { endNextSteps, heldRequest, requestOf } from './next-steps';
 import { dayName, friendlyTabNote, RECEIPT_LABELS, restingCardNote, type Ended } from './receipt';
 import { createAnswerer } from './questions';
 import { createStopper, requestWords, visibleName, type Who } from './stop';
@@ -504,8 +504,9 @@ export function createGuildRouter(ctx: GuildContext) {
 
   /** The place, the words and the votes of each row that waits. The caller caps it. */
   const queueLines = (waiting: InstructionRow[]): string[] => waiting.map((w, i) => {
+    const held = w.wake === 'continue' && requestOf(w) === heldRequest(ctx) ? ' (after the autopilot)' : '';
     const votes = db.countQueueVotes(w.id);
-    return `${i + 1}. #${w.id}: ${cleanUntrusted(rowDisplayText(w)).replace(/\s+/g, ' ')}${byPlayer(w)}${votes > 0 ? ` (👍 ${votes})` : ''}`;
+    return `${i + 1}. #${w.id}: ${cleanUntrusted(rowDisplayText(w)).replace(/\s+/g, ' ')}${byPlayer(w)}${held}${votes > 0 ? ` (👍 ${votes})` : ''}`;
   });
 
   /**
@@ -722,7 +723,10 @@ export function createGuildRouter(ctx: GuildContext) {
     }
     if (interaction.options?.getBoolean?.('clear') === true) {
       const had = ctx.getGoal() !== null || ctx.getGoalSpec() !== null;
+      const held = heldRequest(ctx);
       ctx.setGoal('');
+      // Else the next step of the request sets the same goal again.
+      if (held !== null) endNextSteps(ctx, { summary: 'Stopped: the goal was cleared.', why: 'The goal was cleared, so I stopped here.', request: held });
       // A running autopilot job stops too; a running instruction of a player goes on.
       const cur = ctx.current;
       if (cur?.agent && cur.row.wake === 'autopilot') stopper.abortWork(cur, whoIs(member, interaction.user));
