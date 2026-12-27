@@ -217,7 +217,7 @@ The bot [estimates spend](../src/agent/spend.ts) from token counts. A model call
 |---|---|---|---|
 | `ANTHROPIC_API_KEY` | yes, or next row | | Anthropic API key. |
 | `ANTHROPIC_AUTH_TOKEN` | | | Optional bearer token in place of `ANTHROPIC_API_KEY`. Redacted from logs and Discord text. |
-| `AI_MODEL` | | `claude-sonnet-5-5` | Primary model for the agent loop. |
+| `AI_MODEL` | | `claude-sonnet-5-6` | Primary model for the agent loop. |
 | `AI_EFFORT` | | `medium` | Reasoning effort: `low`, `medium`, `high`, `xhigh`, or `max`. |
 | `AI_MAX_TURNS` | | `25` | Model call limit per instruction (1 to 200). |
 | `AI_MAX_INSTRUCTION_USD` | | `2` | Spend threshold per step (0.01 to 100 USD). The loop checks before each model call. The last call can exceed the threshold. |
@@ -228,7 +228,7 @@ The bot [estimates spend](../src/agent/spend.ts) from token counts. A model call
 | `NOTES_REVIEW_HOUR_UTC` | | unset | UTC hour (0 to 23) for the daily notes review. It uses `ESCALATION_MODEL` when available and only the tools in `REVIEW_TOOLS`. |
 | `AI_MONTHLY_CAP_USD` | | `30` | Monthly UTC spend cap across all guilds (0 to 10000). The log shows it at each start. At 80% of a guild share or the cap, the loop drops to `SMALL_MODEL` with no escalation. |
 | `SPEND_RESET_DAY` | | `1` | Day of the month (1 to 28) when the spend period resets. |
-| `ESCALATION_MODEL` | | `claude-opus-5-5` | Model used after `escalate` and for trigger wakes (`low_hp`, `death`). Set `off` or `none` to disable escalation. |
+| `ESCALATION_MODEL` | | `claude-opus-5-6` | Model used after `escalate` and for trigger wakes (`low_hp`, `death`). Set `off` or `none` to disable escalation. |
 | `SMALL_MODEL` | | `claude-haiku-5-5` | Model that filters channel messages and answers short questions. |
 
 ### Message handling

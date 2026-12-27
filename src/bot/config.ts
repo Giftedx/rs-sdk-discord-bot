@@ -97,10 +97,10 @@ export function loadBotConfig(
   const discordToken = env.DISCORD_TOKEN!;
   const effort = (env.AI_EFFORT || 'medium') as Effort;
   if (!EFFORTS.includes(effort)) throw new ConfigError(`AI_EFFORT must be one of ${EFFORTS.join(', ')}`);
-  const model = env.AI_MODEL || 'claude-sonnet-5-5';
+  const model = env.AI_MODEL || 'claude-sonnet-5-6';
   if (!/^[a-z0-9.-]+$/.test(model)) throw new ConfigError('AI_MODEL must be a model ID');
   // ESCALATION_MODEL=off or none turns escalation off.
-  const escRaw = env.ESCALATION_MODEL || 'claude-opus-5-5';
+  const escRaw = env.ESCALATION_MODEL || 'claude-opus-5-6';
   const escalationModel = /^(off|none)$/i.test(escRaw) ? null : escRaw;
   const smallModel = env.SMALL_MODEL || 'claude-haiku-5-5';
   if (!/^[a-z0-9.-]+$/.test(smallModel)) throw new ConfigError('SMALL_MODEL must be a model ID');

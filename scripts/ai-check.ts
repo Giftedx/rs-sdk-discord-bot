@@ -19,7 +19,7 @@ if (process.argv.slice(2).length > 0) {
   process.exit(2);
 }
 
-const model = process.env.AI_MODEL || 'claude-sonnet-5-5';
+const model = process.env.AI_MODEL || 'claude-sonnet-5-6';
 const dir = mkdtempSync(join(tmpdir(), 'ai-check-'));
 const client = new Anthropic();
 const tools: string[] = [];
