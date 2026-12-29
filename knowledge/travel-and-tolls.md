@@ -1,6 +1,6 @@
 # Travel: boats, the Al Kharid toll gate, and banks
 
-Checked against the server code (vendor/rs-sdk at 10232fe06) and `knowledge/world/travel.json` and `crossings.json`. `lookup_game_data` kind `travel` lists every boat, cart, toll and glider with its NPC, answers and fare.
+Checked against the server code (vendor/rs-sdk at fc108506e) and `knowledge/world/travel.json` and `crossings.json`. `lookup_game_data` kind `travel` lists every boat, cart, toll and glider with its NPC, answers and fare.
 
 ## Al Kharid toll gate
 

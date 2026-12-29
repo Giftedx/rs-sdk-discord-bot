@@ -68,7 +68,7 @@ Anti-goals. These results are failures, even if the bot works:
 
 ## 4. What the design relies on in rs-sdk
 
-These facts come from the [Giftedx fork of rs-sdk](https://github.com/Giftedx/rs-sdk/tree/10232fe06b67521402e6705338ac98976e052e88) at commit `10232fe`. The fork carries MaxBittker's game content and local SDK changes. The action policy test in `src/gamelink/policy.test.ts` compares the allowed action types with the client source.
+These facts come from the [Giftedx fork of rs-sdk](https://github.com/Giftedx/rs-sdk/tree/fc108506ed6a3210abc33fa72277f9b849315871) at commit `fc10850`. The fork carries MaxBittker's game content and local SDK changes. The action policy test in `src/gamelink/policy.test.ts` compares the allowed action types with the client source.
 
 - The SDK never talks to the game server directly. A game client logs in and registers with the gateway under the account name. The SDK opens a second connection to the gateway with the name and the password.
 - One account allows one `control` connection. A new one removes the old one (`server/gateway/gateway.ts`).
