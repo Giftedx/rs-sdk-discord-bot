@@ -1,6 +1,6 @@
 # Armour and weapon levels: what you need to wear or wield
 
-Checked against the server code (vendor/rs-sdk at 10232fe06). Where this page disagrees with
+Checked against the server code (vendor/rs-sdk at fc108506e). Where this page disagrees with
 wiki/skills/defence.md, wiki/skills/ranged.md or wiki/skills/attack.md, this page is correct.
 The wield checks are in `server/content/scripts/levelrequire/scripts/tier*.rs2`. Every check
 uses the base level, so a potion boost does not help. An item with no check needs no level.
