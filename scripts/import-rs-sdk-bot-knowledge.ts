@@ -587,7 +587,14 @@ function questHints(): Map<string, QuestHints> {
       step = step.replace(/ \(e\.g\. [^)]+ live resume\)/g, '');
       if (f === 'quest-cog.ts' && step.startsWith('2. ')) {
         steps.push('2. Descend the tower ladder. Wear Ice Gloves to pick up the hot black cog, then use the black spindle by the ladder. The SDK has no useItemOnGroundItem for pouring water on the cog.');
-      } else if (f === 'quest-blackknight.ts' && step.startsWith('4. ')) {
+      } else if (f === 'quest-elena.ts' && step.startsWith('1. ')) {
+        steps.push('1. Open the house door (2570,3333) before talking to Edmond. Choose "What\'s happened to her?", then "Can I help find her?" (edmond.rs2).');
+      } else if (f === 'quest-elena.ts' && step.startsWith('4. ')) {
+        steps.push('4. Pour up to four buckets on the mud patch. Stop when soft, then dig into the sewer (mud_patch.rs2).');
+      } else if (f === 'quest-elena.ts' && step.startsWith('10. ')) {
+        steps.push('10. Clerk: "I need permission to enter a plague house.", "This is urgent though!" Keep Bravek within 7 tiles. If the clerk says "Bravek will see you now", continue to Bravek: "This is really important though!", "Do you know what is in the cure?" (clerk.rs2, bravek.rs2).');
+      } else if (f === 'quest-blackknight.ts' && step.startsWith('3. ')) {
+        steps.push(step);
         steps.push(
           "4. From the entrance push the wall from (3016,3516). "
           + "Climb up at (3015,3519), up at (3016,3519), then down at (3017,3516). "

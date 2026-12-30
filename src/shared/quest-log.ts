@@ -24,7 +24,7 @@ export interface RawQuest {
   colour: number;
 }
 
-/** The game has 69 quests. A longer list is not the quest list. */
+/** Leave room for new quests while bounding the client payload. */
 const MAX_QUESTS = 200;
 const MAX_NAME = 60;
 /** The journal page has 50 lines of about 60 characters. */

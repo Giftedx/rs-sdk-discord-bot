@@ -378,7 +378,7 @@ export const CARD_SIZES: Readonly<Record<CardKind, { width: number; height: numb
   prayer: { width: 560, height: 480 },
   nearby: { width: 560, height: 900 },
   trade: { width: 560, height: 480 },
-  // Three journal pages and all 69 finished quests.
+  // Three journal pages and all 77 finished quests.
   quests: { width: 560, height: 2500 },
 };
 

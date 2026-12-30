@@ -156,6 +156,11 @@ describe('wield rules', () => {
     expect(slash).toMatch(/Attack 70 or more: .*Abyssal whip/i);
     expect(slash.split('Attack 70')[0]).not.toContain('Abyssal whip');
     expect(unknown).toEqual([]);
+    expect(bySym.get('barrows_dharok_weapon')?.levels).toEqual({ Attack: 70, Strength: 70 });
+    expect(bySym.get('barrows_ahrim_weapon_50')?.levels).toEqual({ Attack: 70, Magic: 70 });
+    expect(bySym.get('barrows_ahrim_body')?.levels).toEqual({ Defence: 70, Magic: 70 });
+    expect(bySym.get('barrows_karil_body_25')?.levels).toEqual({ Defence: 70, Ranged: 70 });
+    expect(bySym.get('dragon_scimitar')?.text).toBe('Attack 60, and the quest Monkey Madness complete');
     expect(Object.keys(rules).length).toBeGreaterThan(300);
     expect(rules['wiki/items/granite-maul.md']).toBe('Attack 50 and Strength 50');
     expect(rules['wiki/items/abyssal-whip.md']).toBe('Attack 70');

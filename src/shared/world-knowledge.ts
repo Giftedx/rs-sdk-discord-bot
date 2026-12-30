@@ -199,7 +199,7 @@ export const questKey = (raw: string): string =>
 
 /** Every name of a quest: the server name, the alias of the data and the common name. */
 export const questNames = (q: Pick<WorldQuest, 'name' | 'alias'> & { id?: string }): string[] =>
-  [q.name, q.alias, q.id !== undefined && Object.hasOwn(COMMON_QUEST_NAMES, q.id) ? COMMON_QUEST_NAMES[q.id] : undefined]
+  [q.name, q.alias, q.id === 'hero' ? "Hero's Quest" : undefined, q.id !== undefined && Object.hasOwn(COMMON_QUEST_NAMES, q.id) ? COMMON_QUEST_NAMES[q.id] : undefined]
     .filter((n): n is string => !!n);
 
 /** The quest that `raw` names, or undefined. "The" at the start and "quest" at the end do not matter. */

@@ -19,7 +19,7 @@ export interface WieldRequirement {
 
 const QUEST: Record<string, string> = {
   dragon_slayer: 'Dragon Slayer', heroes: "Heroes' Quest", legends: "Legends' Quest",
-  zanaris: 'Lost City', regicide: 'Regicide', viking: 'The Fremennik Trials',
+  mm: 'Monkey Madness', zanaris: 'Lost City', regicide: 'Regicide', viking: 'The Fremennik Trials',
 };
 
 function formatWieldText(levels: Partial<Record<WieldSkill, number>>, quest?: string): string {
@@ -36,7 +36,7 @@ export function wieldRequirement(label: string, args: string[]): WieldRequiremen
   const a = args.filter(x => x !== 'last_slot' && x !== '$slot');
   let quest: string | undefined;
   let base = label.replace(/^levelrequire_/, '');
-  const q = /^(dragon_slayer|heroes|legends|zanaris|regicide|viking)_quest_(.+)$/.exec(base);
+  const q = /^(dragon_slayer|heroes|legends|zanaris|regicide|viking|mm)_quest_(.+)$/.exec(base);
   if (q) { quest = QUEST[q[1]!]!; base = q[2]!; }
   const lvl = (raw: string | undefined): number => Number(raw);
   let levels: Partial<Record<WieldSkill, number>>;
@@ -50,6 +50,10 @@ export function wieldRequirement(label: string, args: string[]): WieldRequiremen
     case 'ranged_and_defence': levels = { Ranged: lvl(a[0]), Defence: lvl(a[1]) }; break;
     case 'attack_and_strength': case 'attack_strength': levels = { Attack: lvl(a[0]), Strength: lvl(a[1]) }; break;
     case 'defence_and_strength': levels = { Defence: lvl(a[0]), Strength: lvl(a[0]) }; break;
+    case 'attack_and_strength2': levels = { Attack: lvl(a[0]), Strength: lvl(a[0]) }; break;
+    case 'attack_and_magic_combined': levels = { Attack: lvl(a[0]), Magic: lvl(a[0]) }; break;
+    case 'defence_and_magic': levels = { Defence: lvl(a[0]), Magic: lvl(a[0]) }; break;
+    case 'defence_and_ranged': levels = { Defence: lvl(a[0]), Ranged: lvl(a[0]) }; break;
     case 'iban_staff': levels = { Magic: 50, Attack: 50 }; break;
     default: return null;
   }
@@ -92,7 +96,7 @@ export function readWieldRules(sdkDir: string): { rules: WieldRules; unknown: st
       const block = [head[2]!];
       for (let j = i + 1; j < lines.length && !lines[j]!.startsWith('['); j++) block.push(lines[j]!);
       const text = block.join('\n');
-      const call = /@(levelrequire_[a-z_]+)\(([^)]*)\)/.exec(text);
+      const call = /@(levelrequire_[a-z0-9_]+)\(([^)]*)\)/.exec(text);
       // A failed base-stat check returns before equip. Keep every condition, in script order.
       const inline = /^\s*if\s*\((.*?)\)\s*\{[^{}]*return;\s*\}\s*~equip\(last_slot\);/s.exec(text.replace(/\/\/[^\n]*/g, ''));
       const levels: WieldRequirement['levels'] = {};

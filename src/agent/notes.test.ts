@@ -125,7 +125,7 @@ describe('wiki knowledge', () => {
     // The weapon lists by metal and by type.
     expect(firstLearning('list all the adamant weapons')).toBe('knowledge/weapons-adamant-melee.md');
     expect(firstLearning('best scimitar for attack 56')).toBe('knowledge/weapons-scimitar.md');
-    expect(firstLearning('which bows can I use')).toBe('knowledge/weapons-bows.md');
+    expect(firstLearning('which bows can I use')).toBe('knowledge/weapons-bows-part1.md');
     expect(searchKnowledge(pack, 'what sword can you use at your current stats')).toContain('- Rune sword: Attack 40;');
     // The armour and food pages; "bodies" in a file name finds "body".
     expect(searchKnowledge(pack, 'what body armour can you wear at your current defence')).toContain('[knowledge/best-armour-bodies.md]');
