@@ -1,6 +1,6 @@
 # Agility courses and thieving
 
-Checked against the server code (vendor/rs-sdk at fc108506e). Where this page disagrees with
+Checked against the server code (vendor/rs-sdk at d9ff18e3e). Where this page disagrees with
 wiki/skills/agility.md or wiki/skills/thieving.md, this page is correct.
 
 ## Agility course XP per lap
