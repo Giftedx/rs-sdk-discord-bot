@@ -8,7 +8,7 @@ test('one render serves the whole catalog including the special scrolls and the 
   const art = questArt();
   const quests = worldKnowledge().quests();
   const images = await art(quests);
-  expect(quests).toHaveLength(69);
+  expect(quests).toHaveLength(77);
   expect(images.rosette).toStartWith('data:image/png;base64,');
   const hasFenk = existsSync(new URL('../../vendor/rs-sdk/server/content/scripts/quests/quest_fenk', import.meta.url));
   for (const q of quests) {

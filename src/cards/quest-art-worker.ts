@@ -7,11 +7,19 @@ const root = 'scripts/quests/';
 const scrollModels = (suffix = '') => read(root + 'interfaces/questscroll' + suffix + '.if').split(/^\[/m);
 
 function scrollObjects() {
-  const objects = new Map<string, string>();
-  for (const file of new Bun.Glob(root + '**/*.rs2').scanSync({ cwd: content })) {
+  // The shared scroll sets the telescope in general/scripts/quests.rs2.
+  // Roving Elves passes a variable. Use its default bow for the catalog.
+  const objects = new Map<string, string>([
+    ['itgronigen', 'telescope_dummy'],
+    ['roving', 'roving_crystal_bow_200'],
+  ]);
+  const ids = new Map([['fortress', 'blackknight'], ['creatureoffenkenstrain', 'fenk'], ['ahoy', 'ghostsahoy']]);
+  // The Feud completes in Ali Morrisane's area script.
+  const quests = new Bun.Glob(root + '**/*.rs2').scanSync({ cwd: content });
+  for (const file of [...quests, 'scripts/areas/area_alkharid/scripts/ali_morrisane.rs2']) {
     const calls = read(file).matchAll(/^\s*~send_quest_complete2?\(questlist:(\w+),\s*(\w+),/gm);
     for (const [, component, obj] of calls) {
-      const id = component === 'fortress' ? 'blackknight' : component === 'creatureoffenkenstrain' ? 'fenk' : component;
+      const id = ids.get(component) ?? component;
       if (obj !== 'null') objects.set(id, obj);
     }
   }
@@ -42,9 +50,8 @@ async function render(sealOnly: boolean, assets?: ContentIndex) {
   const defs = definitions('obj', new Set(objects.values()), assets);
   for (const { id, name } of quests) {
     try {
-      // These three quests open custom interfaces instead of displaying the
-      // argument to send_quest_complete. Use the cat, telescope and octopus.
-      if (id === 'fluffs' || id === 'itgronigen' || id === 'tbwt') {
+      // These custom interfaces show the cat and the octopus.
+      if (id === 'fluffs' || id === 'tbwt') {
         const slot = id === 'tbwt' ? 'com_12]' : 'com_4]';
         custom(name, scrollModels('_' + id).find(b => b.startsWith(slot)) ?? '');
         continue;

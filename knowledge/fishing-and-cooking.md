@@ -1,6 +1,6 @@
 # Fishing and cooking
 
-Checked against the server code (vendor/rs-sdk at fc108506e). Where this page disagrees with
+Checked against the server code (vendor/rs-sdk at d9ff18e3e). Where this page disagrees with
 wiki/skills/fishing.md or wiki/skills/cooking.md, this page is correct.
 
 ## Fishing: what the wiki gets wrong

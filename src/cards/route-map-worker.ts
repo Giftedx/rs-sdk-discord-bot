@@ -296,7 +296,7 @@ function draw(points: MapPoint[], view: 'banner' | 'nearby', markers: NearbyMark
     const file = join(content, 'sprites/mapdots.png');
     if (existsSync(file)) {
       const dots = PNG.sync.read(readFileSync(file));
-      if (dots.width === 16 && dots.height === 5) {
+      if (dots.width % 4 === 0 && dots.width / 4 > Math.max(...Object.values(MAP_DOTS)) && dots.height === 5) {
         // Use the client draw order for overlapping tiles. Keep the player's own tile clear.
         for (const { kind, x, z } of markers.sort((a, b) => MAP_DOTS[a.kind] - MAP_DOTS[b.kind])) {
           if (x === end.x && z === end.z) continue;

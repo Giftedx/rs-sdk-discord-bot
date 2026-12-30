@@ -1,6 +1,6 @@
 # Runecrafting
 
-Checked against the server code (vendor/rs-sdk at fc108506e, `skill_runecraft/` and `quest_runemysteries/`).
+Checked against the server code (vendor/rs-sdk at d9ff18e3e, `skill_runecraft/` and `quest_runemysteries/`).
 
 ## Unlock and essence mining
 

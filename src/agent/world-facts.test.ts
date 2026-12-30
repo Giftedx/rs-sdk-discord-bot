@@ -121,7 +121,7 @@ describe('lookupWorldFacts', () => {
 
   test('quest and skill lookups take the names and phrases that players use', () => {
     for (const [query, title] of [
-      ["Cook's Assistant", "## The Cooks' Quest"], ['Heroes’ Quest', "## Hero's Quest"], ['Romeo and Juliet', '## Romeo & Juliet'],
+      ["Cook's Assistant", "## The Cooks' Quest"], ['Heroes’ Quest', "## Heroes Quest"], ['Romeo and Juliet', '## Romeo & Juliet'],
       ['start Dragon Slayer', '## Dragon Slayer'], ['Dragon Slayer requirements', '## Dragon Slayer'], ['Watchtower', '## Watch Tower'],
     ]) expect(lookupWorldFacts('quest', query!)).toContain(title!);
     expect(lookupWorldFacts('quest', 'Sea Slug')).not.toContain('MEASURED');

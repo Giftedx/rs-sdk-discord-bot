@@ -7,7 +7,7 @@ This project uses the work of other projects. This file lists each one, where th
 - Source: <https://github.com/MaxBittker/rs-sdk>
 - Licence: MIT
 - Maintained fork: <https://github.com/Giftedx/rs-sdk>
-- Pinned commit: `fc108506ed6a3210abc33fa72277f9b849315871`
+- Pinned commit: `d9ff18e3ebd72804f8f1b954527d0204b3703b9a`
 
 This repository uses rs-sdk in two places:
 

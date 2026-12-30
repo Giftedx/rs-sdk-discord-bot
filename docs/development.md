@@ -33,7 +33,7 @@ Check that the line for `vendor/rs-sdk` starts with a space and the [pinned revi
 
 The GitHub ZIP omits the SDK. For [sample cards](cards.md#render-the-cards) or [queue tests](#choose-a-check), skip the SDK.
 
-For game files without Git, download the [matching rs-sdk archive](https://github.com/Giftedx/rs-sdk/archive/fc108506ed6a3210abc33fa72277f9b849315871.zip). Extract the contents of its top folder into an empty `vendor/rs-sdk/` folder. Check for these files directly under the project root.
+For game files without Git, download the [matching rs-sdk archive](https://github.com/Giftedx/rs-sdk/archive/d9ff18e3ebd72804f8f1b954527d0204b3703b9a.zip). Extract the contents of its top folder into an empty `vendor/rs-sdk/` folder. Check for these files directly under the project root.
 
 - `vendor/rs-sdk/sdk/formatter.ts`
 - `vendor/rs-sdk/server/engine/package.json`
@@ -163,7 +163,7 @@ Before you change `src/gamelink/game-tab.ts`, run the full `bun test` on your ow
 | `knowledge/` | Game reference pages (`knowledge/*.md`) and structured quest, travel and skill data (`knowledge/world/`). `src/agent/knowledge.ts` also loads `vendor/rs-sdk/learnings/`, indexes `vendor/rs-sdk/wiki/`, and generates item, weapon, armour, and food pages from `src/agent/catalog.ts` and `src/agent/wield.ts`. |
 | `deploy/apparmor/` | The readable copy of the AppArmor profile. |
 | `deploy/systemd/` | The systemd units of the bot, `rs-boxd`, gamelink (`rs-gamelink.service` and `rs-gamelink@.service`), the firewalls (`ufw-rs-egress.conf`), the backup, the weekly restore test, the revision check and the alerts. |
-| `vendor/rs-sdk/` | The Giftedx fork of MaxBittker/rs-sdk, pinned at commit `fc10850`. This project never edits it. Its `sdk/runner.ts` runs every job, and its `learnings/`, `wiki/` and `sdk/API.md` reach the AI as trusted knowledge, so a pin update needs a review of the whole submodule diff ([CONTRIBUTING.md](../CONTRIBUTING.md#rules), rule 2). |
+| `vendor/rs-sdk/` | The Giftedx fork of MaxBittker/rs-sdk, pinned at commit `d9ff18e`. This project never edits it. Its `sdk/runner.ts` runs every job, and its `learnings/`, `wiki/` and `sdk/API.md` reach the AI as trusted knowledge, so a pin update needs a review of the whole submodule diff ([CONTRIBUTING.md](../CONTRIBUTING.md#rules), rule 2). |
 | `docs/` | The guides and the design. |
 | `docs/assets/` | The banner of the README (`banner.svg`), the social preview (`social-preview.png`) that GitHub shows with a shared link, and card samples without game art (`card-*.png`, drawn by `bun run cards` in a copy without `vendor/`). |
 | `src/cards/fonts/` | The two card fonts, Grenze Gotisch and Alegreya Sans, each with its SIL Open Font License. |

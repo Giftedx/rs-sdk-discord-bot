@@ -2019,7 +2019,7 @@ export function safeWaypoints(from: HelperPoint, to: HelperPoint): HelperPoint[]
   // (x < 3060), walk directly, so a Rimmington-Falador or Falador-Lumbridge trip never detours through Varrock.
   // Only the way to the south of Lumbridge needs a point: the shortest one passes the jail.
   const [northEnd, southEnd] = from.z >= to.z ? [from, to] : [to, from];
-  if (northEnd.x < 3060) return southEnd.x >= 3130 && southEnd.z < 3250 ? [NORTH_EAST, to] : [to];
+  if (northEnd.x < 3060) return southEnd.x >= 3130 && southEnd.z < NORTH_Z ? [NORTH_EAST, to] : [to];
   // Edgeville and Barbarian Village are west of this tile: only Varrock needs it.
   const varrockWest = northEnd.x >= 3150 ? [{ x: 3175, z: 3415 }] : [];
 

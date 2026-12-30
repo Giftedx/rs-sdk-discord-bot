@@ -407,14 +407,14 @@ describe('card tab', () => {
     // Three full journal pages and every quest of the game still fit in one picture.
     const steps = Array(6).fill('Some words of a long step. '.repeat(9));
     const page3 = { name: quest.name, done: steps.slice(0, 2), doneCount: 9, next: steps, read: '2 hours ago' };
-    const full = await tab!.draw('quests', { ...SAMPLE_CARDS.quests, active: Array(3).fill(page3), completed: Array(66).fill(quest) });
+    const full = await tab!.draw('quests', { ...SAMPLE_CARDS.quests, active: Array(3).fill(page3), completed: Array(SAMPLE_CARDS.quests.totalQuests! - 3).fill(quest) });
     if (PNG_DIR) writeFileSync(join(PNG_DIR, 'quests-full.png'), full);
     expect(pngSize(full).height).toBeLessThan(CARD_SIZES.quests.height * CARD_DEVICE_SCALE);
     const page = (await browser!.pages()).find(p => p.viewport()?.deviceScaleFactor === CARD_DEVICE_SCALE)!;
     const sizes = await page.evaluate(async entry => {
       const w = window as unknown as { renderCard(k: string, d: unknown, i: object): Promise<number>; clearCard(): void };
       const results = [];
-      for (const count of [27, 68, 100]) {
+      for (const count of [27, 68, 77, 100]) {
         const height = await w.renderCard('quests', { completed: Array(count).fill(entry), totalQuests: count }, {});
         const names = document.querySelectorAll<HTMLElement>('.qn');
         const name = names[0]!;
@@ -423,9 +423,10 @@ describe('card tab', () => {
       w.clearCard();
       return results;
     }, quest);
-    expect(sizes.map(s => s.rows)).toEqual([27, 68, 100]);
+    expect(sizes.map(s => s.rows)).toEqual([27, 68, 77, 100]);
     expect(sizes[0]!.clipped).toBe(false);
     expect(sizes[2]!.clipped).toBe(false);
+    expect(sizes[3]!.clipped).toBe(false);
     expect(sizes[0]!.font).toBeGreaterThanOrEqual(15);
     expect(sizes.every(s => s.height <= CARD_SIZES.quests.height)).toBe(true);
   }, T);

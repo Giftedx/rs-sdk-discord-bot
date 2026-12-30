@@ -9,7 +9,12 @@ import { createQuestBook, questsData, questsText } from './quests';
 describe('the quest card and the quest facts', () => {
   test('old internal quest names resolve to the titles in the game quest list', () => {
     const data = questsData({ finished: [{ name: 'hero', at: 0 }, { name: 'itexam', at: 0 }] }, 0);
-    expect(data.completed.map(q => q.name)).toEqual(['Digsite Quest', "Hero's Quest"]);
+    expect(data.completed.map(q => q.name)).toEqual(['Digsite Quest', "Heroes Quest"]);
+  });
+
+  test('the previous journal title still credits the current quest', () => {
+    const data = questsData({ finished: [{ name: "Hero's Quest", at: 0 }] }, 0);
+    expect(data.completed).toEqual([{ name: 'Heroes Quest', qp: 1 }]);
   });
 
   test('questsData and questsText resolve quest points, sort A-Z, and validate as a quests card', () => {
@@ -41,7 +46,7 @@ describe('the quest card and the quest facts', () => {
 
   test('the public quest total includes Creature of Fenkenstrain once', () => {
     const row = { name: 'Creature of Fenkenstrain', at: Date.UTC(2026, 11, 6) };
-    expect(questsData({ finished: [row] }, 0)).toMatchObject({ questPoints: 2, totalQuests: 69, totalQp: 147 });
+    expect(questsData({ finished: [row] }, 0)).toMatchObject({ questPoints: 2, totalQuests: 77, totalQp: 161 });
   });
 
   test('open quests come first, with the last finished steps and the next ones', () => {
